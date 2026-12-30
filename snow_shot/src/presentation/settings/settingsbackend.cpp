@@ -712,6 +712,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::PinToScreenSettings().mouseWheelZoomMode();
     case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
         return storage::RecordingSettings().microphoneDeviceId();
+    case SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction:
+        return storage::RecordingSettings().microphoneNoiseReduction();
     case SettingsSelectBinding::ScreenRecordingAudioQuality:
         return storage::RecordingSettings().audioQuality();
     case SettingsSelectBinding::ScreenRecordingClarity:
@@ -998,6 +1000,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::PinToScreenSettings().setMouseWheelZoomMode(value.toString());
     case SettingsSelectBinding::ScreenRecordingMicrophoneDevice:
         return storage::RecordingSettings().setMicrophoneDeviceId(value.toString());
+    case SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction:
+        return storage::RecordingSettings().setMicrophoneNoiseReduction(value.toString());
     case SettingsSelectBinding::ScreenRecordingAudioQuality:
         return storage::RecordingSettings().setAudioQuality(value.toString());
     case SettingsSelectBinding::ScreenRecordingClarity:
@@ -3327,6 +3331,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/microphone_device_id"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/microphone_device_id"))},
+            {QStringLiteral("screen_recording/microphone_noise_reduction"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/microphone_noise_reduction"))},
             {QStringLiteral("screen_recording/audio_quality"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/audio_quality"))},

@@ -8,6 +8,10 @@
             <translation>%1 dB</translation>
         </message>
         <message>
+            <source>Adjust gain from -24 to +24 dB. The meter shows the input level after gain and before noise reduction</source>
+            <translation>將增益調整至 -24 到 +24 dB。電平表顯示套用增益後、降噪前的輸入電平</translation>
+        </message>
+        <message>
             <source>Adjust gain from -24 to +24 dB. The track shows the processed audio level</source>
             <translation>將增益調整至 -24 到 +24 dB。滑軌顯示處理後的音訊電平</translation>
         </message>

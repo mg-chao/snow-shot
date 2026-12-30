@@ -143,6 +143,22 @@ uint32_t recordingCaptureBackendPreference(const snow_shot::storage::RecordingSe
 #endif
 }
 
+SnowRecordingMicrophoneNoiseReduction
+recordingMicrophoneNoiseReduction(snow_shot::MicrophoneNoiseReduction level) {
+    using enum snow_shot::MicrophoneNoiseReduction;
+    switch (level) {
+    case Disabled:
+        return SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_DISABLED;
+    case Low:
+        return SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_LOW;
+    case Medium:
+        return SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_MEDIUM;
+    case High:
+        return SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_HIGH;
+    }
+    Q_UNREACHABLE();
+}
+
 uint32_t recordingPlaybackOverlay(const RecordingOptions& options) {
     if (!options.postProcessingEnabled)
         return SNOW_RECORDING_PLAYBACK_OVERLAY_NONE;
@@ -506,6 +522,14 @@ struct ScreenRecordingController::Impl {
             QObject::connect(
                 &storage.configuration(), &snow_shot::storage::ConfigurationStore::valueChanged,
                 &owner, [this](const QString& key, const QJsonValue& value) {
+                    if (key == QStringLiteral("screen_recording/microphone_noise_reduction")) {
+                        // The current session owns its inputs. Metering precedes the filter,
+                        // so changing the next recording's level leaves the preview running.
+                        if (!automationOwned())
+                            setOption(options.microphoneNoiseReduction,
+                                      snow_shot::parseMicrophoneNoiseReduction(value.toString()));
+                        return;
+                    }
                     if (key == QStringLiteral("screen_recording/microphone_device_id")) {
                         // A pending start owns its inputs. An idle preview follows the saved
                         // device even while the toolbar retains the last automation options.
@@ -1734,6 +1758,8 @@ struct ScreenRecordingController::Impl {
             config.struct_size = sizeof(config);
             config.output_format = capture.format;
             config.enable_microphone = sources.microphone;
+            config.microphone_noise_reduction =
+                recordingMicrophoneNoiseReduction(sources.microphoneNoiseReduction);
             config.enable_system_audio = sources.systemAudio;
             config.microphone_gain_db = options.microphoneGainDb;
             config.system_audio_gain_db = options.systemAudioGainDb;
@@ -3513,7 +3539,10 @@ void ScreenRecordingController::prepareForSessionEnd(int timeoutMs) {
 QJsonObject ScreenRecordingController::automationState() const {
     const auto& s = *m_impl;
     auto options = s.automationOptions;
-    const auto currentOptions = s.options.toJson(s.recordingRegion);
+    const auto reduction = s.recordingOptionsEditable() && !s.trimRequested
+                               ? s.options.microphoneNoiseReduction
+                               : s.sessionOutputSettings.inputs.microphoneNoiseReduction;
+    const auto currentOptions = s.options.toJson(s.recordingRegion, reduction);
     for (auto field = currentOptions.begin(); field != currentOptions.end(); ++field)
         options.insert(field.key(), field.value());
     const QStringList states{QStringLiteral("idle"), QStringLiteral("recording"),

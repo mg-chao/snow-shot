@@ -102,6 +102,7 @@ enum class SettingsSelectBinding {
     PinMiddleClickAction,
     ScreenRecordingClarity,
     ScreenRecordingMicrophoneDevice,
+    ScreenRecordingMicrophoneNoiseReduction,
     ScreenRecordingAudioQuality,
     ScreenRecordingFrameRate,
     AnimatedImageClarity,

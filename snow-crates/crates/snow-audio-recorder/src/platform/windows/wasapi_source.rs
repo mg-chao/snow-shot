@@ -732,7 +732,7 @@ impl WasapiSource {
                     }
                     unsafe { slice::from_raw_parts(data_ptr, byte_count) }
                 };
-                let meta = pending_metadata_for_wasapi_chunk(
+                let mut meta = pending_metadata_for_wasapi_chunk(
                     &mut self.clock,
                     read_at,
                     qpc_position,
@@ -741,6 +741,9 @@ impl WasapiSource {
                     self.runtime.native_format.sample_rate,
                     flags,
                 );
+                // A reopened endpoint starts a new capture interval even when
+                // WASAPI omits its own discontinuity flag on the first buffer.
+                meta.discontinuity |= self.last_input.is_none();
                 // A fallback based on read time cannot establish how far capture has progressed.
                 if meta.qpc_position_100ns.is_some() {
                     self.capture_end = meta.capture_time;

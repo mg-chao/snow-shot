@@ -1,3 +1,4 @@
+#include "snow_shot/microphonenoisereduction.h"
 #include "snow_shot/globalmouseactivationkeys.h"
 #include "snow_shot/image/screenshotselectioneffect.h"
 #include "snow_shot/mouseoperations.h"
@@ -357,6 +358,17 @@ constexpr SchemaString kRecordingFormatChoices[] = {u"mp4",  u"m4a",  u"gif",
                                                     u"apng", u"webp", u"choose_at_export"};
 constexpr SchemaAllowedValues kRecordingFormatAllowed = {kRecordingFormatChoices,
                                                          std::size(kRecordingFormatChoices)};
+constexpr SchemaString noiseReductionString(QStringView id) {
+    return {id.utf16(), static_cast<quint16>(id.size())};
+}
+constexpr auto kMicrophoneNoiseLevels = [] {
+    std::array<SchemaString, microphoneNoiseReductionIds.size()> levels{};
+    for (std::size_t i = 0; i < levels.size(); ++i)
+        levels[i] = noiseReductionString(microphoneNoiseReductionIds[i]);
+    return levels;
+}();
+constexpr SchemaAllowedValues kMicrophoneNoiseAllowed = {kMicrophoneNoiseLevels.data(),
+                                                         kMicrophoneNoiseLevels.size()};
 constexpr SchemaString kRecordingAudioQualities[] = {u"medium", u"high", u"highest"};
 constexpr SchemaAllowedValues kRecordingAudioQualityAllowed = {kRecordingAudioQualities,
                                                                std::size(kRecordingAudioQualities)};
@@ -1092,6 +1104,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"screen_recording/encoder", stringDefault(u"h264"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed26},
     {u"screen_recording/microphone_device_id", stringDefault(u""), ConfigurationValueKind::String},
+    {u"screen_recording/microphone_noise_reduction",
+     stringDefault(
+         noiseReductionString(microphoneNoiseReductionId(defaultMicrophoneNoiseReduction))),
+     ConfigurationValueKind::String, nullptr, &kMicrophoneNoiseAllowed},
     {u"screen_recording/audio_quality", stringDefault(u"high"), ConfigurationValueKind::String,
      nullptr, &kRecordingAudioQualityAllowed},
     {u"screen_recording/video_quality", integerDefault(80), ConfigurationValueKind::Integer,

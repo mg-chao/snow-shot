@@ -58,6 +58,11 @@ Screen color restoration uses nalgebra (Apache-2.0) for fixed-size matrix
 inversion and validation. Its license and resolved dependencies are included
 in the generated Rust dependency notice bundle.
 
+Microphone noise reduction uses [nnnoiseless](https://github.com/jneem/nnnoiseless)
+(BSD-3-Clause), a Rust port of Xiph.Org's RNNoise with an embedded speech model.
+Its copyright notices, license and dependency notices are included in the generated
+Rust dependency bundle.
+
 Recording crop speed control uses FFmpeg's libavfilter audio buffer and tempo
 filters for streaming pitch-preserving audio. These components are covered by
 the existing FFmpeg license notices in the generated vcpkg dependency bundle.

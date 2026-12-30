@@ -1321,17 +1321,29 @@ void builtInCatalogIsCompleteAndValid() {
                      [&](const auto& item) { return item.id == videoQuality->id; });
     require(!itemIds.contains(QStringLiteral("screen-recording.mouse-effects-frame-rate")),
             "mouse effects frame rate belongs only in the effect settings dialog");
-    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 4 &&
+    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 5 &&
                 std::next(videoQualityPosition)->configurationKey ==
                     QStringLiteral("screen_recording/microphone_device_id") &&
                 std::next(videoQualityPosition, 2)->configurationKey ==
-                    QStringLiteral("screen_recording/audio_quality") &&
+                    QStringLiteral("screen_recording/microphone_noise_reduction") &&
                 std::next(videoQualityPosition, 3)->configurationKey ==
+                    QStringLiteral("screen_recording/audio_quality") &&
+                std::next(videoQualityPosition, 4)->configurationKey ==
                     QStringLiteral("screen_recording/separate_audio_tracks") &&
                 storage::ConfigurationSchema::defaultValue(
-                    std::next(videoQualityPosition, 2)->configurationKey)
+                    std::next(videoQualityPosition, 3)->configurationKey)
                         .toString() == QStringLiteral("high"),
-            "microphone, audio quality and separate tracks follow video quality in order");
+            "microphone device and noise reduction precede audio quality and separate tracks");
+    const auto& reduction =
+        std::get<settings::SettingsSelectDefinition>(std::next(videoQualityPosition, 2)->payload);
+    QStringList reductionValues;
+    for (const auto& option : reduction.options)
+        reductionValues.append(option.value.toString());
+    require(reduction.binding ==
+                    settings::SettingsSelectBinding::ScreenRecordingMicrophoneNoiseReduction &&
+                reductionValues == QStringList{QStringLiteral("disabled"), QStringLiteral("low"),
+                                               QStringLiteral("medium"), QStringLiteral("high")},
+            "microphone suppression levels appear in order of increasing strength");
     const auto& microphone =
         std::get<settings::SettingsSelectDefinition>(std::next(videoQualityPosition)->payload);
     require(microphone.source == settings::SettingsSelectSource::LocalDevices &&

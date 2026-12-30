@@ -13,7 +13,8 @@ use snow_recording_runtime::DirectRecordingSession;
 #[cfg(target_os = "macos")]
 use snow_recording_runtime::macos::DirectSession as DirectRecordingSession;
 use snow_recording_runtime::{
-    CancellationToken, DirectRecordingConfig, RecordingRegion, RecordingState, ScreenRecorderError,
+    CancellationToken, DirectRecordingConfig, MicrophoneNoiseReduction, RecordingAudioConfig,
+    RecordingAudioMode, RecordingRegion, RecordingState, ScreenRecorderError,
 };
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -751,6 +752,7 @@ pub struct SnowCaptureDirectRecordingConfig {
     playback_overlay: u32,
     animation_source: u32,
     merge_consecutive_text: u32,
+    microphone_noise_reduction: u32,
     microphone_device_id_utf8: *const c_char,
     temporary_directory_utf8: *const c_char,
 }
@@ -762,7 +764,7 @@ struct OptionsHeader {
     struct_size: u32,
 }
 
-pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 29;
+pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 30;
 // All recording options begin with the same two u32 fields. Read only that
 // header until the caller's version and allocation size have been checked.
 unsafe fn read_options<T: Copy>(options: *const T, version: u32, label: &str) -> Result<T, String> {
@@ -1074,6 +1076,45 @@ unsafe fn parse_font(
     .map(Some)
 }
 
+fn parse_recording_audio(
+    config: &SnowCaptureDirectRecordingConfig,
+    format: ExportFormat,
+) -> Result<RecordingAudioConfig, String> {
+    if config.enable_microphone > 1 || config.enable_system_audio > 1 {
+        return Err("direct recording audio enable flags must be zero or one".into());
+    }
+    let supported = !format.is_animated_image();
+    let microphone = supported && config.enable_microphone != 0;
+    Ok(RecordingAudioConfig {
+        system: supported && config.enable_system_audio != 0,
+        microphone,
+        microphone_device_id: if microphone {
+            microphone_device_id(config.microphone_device_id_utf8)?
+        } else {
+            None
+        },
+        mode: match config.audio_mode {
+            0 => RecordingAudioMode::Mixed,
+            1 => RecordingAudioMode::Separate,
+            value => return Err(format!("invalid recording audio mode: {value}")),
+        },
+        bitrate_kbps: if config.audio_bitrate_kbps == 0 {
+            RecordingAudioConfig::default().bitrate_kbps
+        } else {
+            u16::try_from(config.audio_bitrate_kbps).map_err(|_| "invalid audio bitrate")?
+        },
+        system_gain_db: config.system_audio_gain_db,
+        microphone_gain_db: config.microphone_gain_db,
+        noise_reduction: match config.microphone_noise_reduction {
+            0 => MicrophoneNoiseReduction::Disabled,
+            1 => MicrophoneNoiseReduction::Low,
+            2 => MicrophoneNoiseReduction::Medium,
+            3 => MicrophoneNoiseReduction::High,
+            value => return Err(format!("invalid microphone noise reduction level: {value}")),
+        },
+    })
+}
+
 fn parse_direct_recording_config(
     config: &SnowCaptureDirectRecordingConfig,
 ) -> Result<DirectRecordingConfig, String> {
@@ -1083,19 +1124,11 @@ fn parse_direct_recording_config(
     if config.retain_capture_identity > 1 {
         return Err("invalid capture identity flag".into());
     }
-    if config.enable_microphone > 1 || config.enable_system_audio > 1 {
-        return Err("direct recording audio enable flags must be zero or one".into());
-    }
     let output_path = path_from_utf8(config.output_file_utf8, "direct recording output file")?;
     if output_path.as_os_str().is_empty() {
         return Err("direct recording output file is empty".into());
     }
     let format = parse_output_format(config.output_format)?;
-    let audio_mode = match config.audio_mode {
-        0 => snow_recording_runtime::RecordingAudioMode::Mixed,
-        1 => snow_recording_runtime::RecordingAudioMode::Separate,
-        value => return Err(format!("invalid recording audio mode: {value}")),
-    };
     let common = DirectRecordingConfig {
         temporary_directory: if config.temporary_directory_utf8.is_null() {
             None
@@ -1116,21 +1149,7 @@ fn parse_direct_recording_config(
             1 => true,
             _ => return Err("invalid animation source flag".into()),
         },
-        audio_mode,
-        audio_bitrate_kbps: if config.audio_bitrate_kbps == 0 {
-            160
-        } else {
-            u16::try_from(config.audio_bitrate_kbps).map_err(|_| "invalid audio bitrate")?
-        },
-        system_audio_gain_db: config.system_audio_gain_db,
-        microphone_gain_db: config.microphone_gain_db,
-        enable_microphone: config.enable_microphone != 0 && !format.is_animated_image(),
-        microphone_device_id: if config.enable_microphone != 0 && !format.is_animated_image() {
-            microphone_device_id(config.microphone_device_id_utf8)?
-        } else {
-            None
-        },
-        enable_system_audio: config.enable_system_audio != 0 && !format.is_animated_image(),
+        audio: parse_recording_audio(config, format)?,
         ..DirectRecordingConfig::audio_only(output_path)
     };
     if format == ExportFormat::M4a {
@@ -1776,6 +1795,7 @@ mod tests {
         assert_eq!(
             parse_direct_recording_config(&raw)
                 .unwrap()
+                .audio
                 .microphone_device_id,
             None
         );
@@ -1783,6 +1803,7 @@ mod tests {
         assert_eq!(
             parse_direct_recording_config(&raw)
                 .unwrap()
+                .audio
                 .microphone_device_id,
             None
         );
@@ -1790,25 +1811,54 @@ mod tests {
         raw.microphone_device_id_utf8 = id.as_ptr();
         let parsed = parse_direct_recording_config(&raw).unwrap();
         drop(id);
-        assert_eq!(parsed.microphone_device_id.as_deref(), Some("usb-🎙"));
+        assert_eq!(parsed.audio.microphone_device_id.as_deref(), Some("usb-🎙"));
         raw.microphone_device_id_utf8 = c"\xff".as_ptr();
         assert!(parse_direct_recording_config(&raw).is_err());
         raw.enable_microphone = 0;
         assert_eq!(
             parse_direct_recording_config(&raw)
                 .unwrap()
+                .audio
                 .microphone_device_id,
             None
         );
     }
 
     #[test]
+    fn microphone_noise_reduction_is_validated_for_video_and_audio_only() {
+        for (format, file) in [(0, c"recording.mp4"), (4, c"recording.m4a")] {
+            let mut raw = direct_config(file);
+            raw.output_format = format;
+            for (value, level) in [
+                (0, MicrophoneNoiseReduction::Disabled),
+                (1, MicrophoneNoiseReduction::Low),
+                (2, MicrophoneNoiseReduction::Medium),
+                (3, MicrophoneNoiseReduction::High),
+            ] {
+                raw.microphone_noise_reduction = value;
+                assert_eq!(
+                    parse_direct_recording_config(&raw)
+                        .unwrap()
+                        .audio
+                        .noise_reduction,
+                    level
+                );
+            }
+            raw.microphone_noise_reduction = 4;
+            assert!(
+                parse_direct_recording_config(&raw)
+                    .unwrap_err()
+                    .contains("noise reduction")
+            );
+        }
+    }
+
+    #[test]
     fn direct_audio_mode_is_validated() {
-        use snow_recording_runtime::RecordingAudioMode;
         let mut config = direct_config(c"recording.mp4");
         config.audio_mode = 1;
         assert_eq!(
-            parse_direct_recording_config(&config).unwrap().audio_mode,
+            parse_direct_recording_config(&config).unwrap().audio.mode,
             RecordingAudioMode::Separate
         );
         config.audio_mode = 2;
@@ -1819,7 +1869,7 @@ mod tests {
         );
         config.audio_mode = 0;
         assert_eq!(
-            parse_direct_recording_config(&config).unwrap().audio_mode,
+            parse_direct_recording_config(&config).unwrap().audio.mode,
             RecordingAudioMode::Mixed
         );
     }
@@ -1830,8 +1880,8 @@ mod tests {
         config.system_audio_gain_db = 24;
         config.microphone_gain_db = -24;
         let parsed = parse_direct_recording_config(&config).unwrap();
-        assert_eq!(parsed.system_audio_gain_db, 24);
-        assert_eq!(parsed.microphone_gain_db, -24);
+        assert_eq!(parsed.audio.system_gain_db, 24);
+        assert_eq!(parsed.audio.microphone_gain_db, -24);
         for (system, microphone) in [(25, 0), (-25, 0), (0, 25), (0, -25)] {
             config.system_audio_gain_db = system;
             config.microphone_gain_db = microphone;
@@ -2018,7 +2068,7 @@ mod tests {
                 assert_eq!(parsed.format, ExportFormat::M4a);
                 assert_eq!(parsed.temporary_directory, Some(PathBuf::new()));
                 assert_eq!(
-                    parsed.audio_bitrate_kbps,
+                    parsed.audio.bitrate_kbps,
                     if rate == 0 { 160 } else { rate as u16 }
                 );
             }
@@ -2079,7 +2129,11 @@ mod tests {
 
     #[test]
     fn direct_recording_exclusion_abi_layout() {
-        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 29);
+        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 30);
+        assert_eq!(
+            std::mem::offset_of!(SnowCaptureDirectRecordingConfig, microphone_noise_reduction),
+            356
+        );
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, merge_consecutive_text),
             352
@@ -2454,6 +2508,7 @@ mod tests {
             preset: 1,
             encoder_preference: 1,
             enable_microphone: 1,
+            microphone_noise_reduction: 1,
             microphone_device_id_utf8: ptr::null(),
             temporary_directory_utf8: ptr::null(),
             enable_system_audio: 1,
@@ -2572,7 +2627,7 @@ mod tests {
         assert_eq!(parsed.preset, VideoEncodingSpeed::VeryFast);
         assert_eq!(parsed.quality, 63);
         assert!(parsed.prefer_hardware_encoder);
-        assert!(parsed.enable_microphone && parsed.enable_system_audio && parsed.show_cursor);
+        assert!(parsed.audio.microphone && parsed.audio.system && parsed.show_cursor);
         assert_eq!(parsed.mouse_trail_rgba, [0x11, 0x22, 0x33, 0x44]);
         assert_eq!(parsed.mouse_click_rgba, [0xAA, 0xBB, 0xCC, 0x80]);
     }
@@ -2598,8 +2653,8 @@ mod tests {
         config.output_format = 3;
         let parsed = parse_direct_recording_config(&config).unwrap();
         assert_eq!(parsed.format, ExportFormat::Webp);
-        assert!(!parsed.enable_microphone);
-        assert!(!parsed.enable_system_audio);
+        assert!(!parsed.audio.microphone);
+        assert!(!parsed.audio.system);
     }
     #[test]
     fn direct_config_rejects_reserved_bytes_unknown_enums_and_invalid_sizes() {

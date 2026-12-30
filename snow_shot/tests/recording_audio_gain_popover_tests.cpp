@@ -130,6 +130,8 @@ void gainAndMeterAreIndependent() {
     require(slider->minimum() == -24 && slider->maximum() == 24 && slider->value() == 0 &&
                 slider->singleStep() == 1 && slider->pageStep() == 6,
             "gain range and midpoint are deterministic");
+    require(slider->accessibleDescription().contains(u"after gain and before noise reduction"),
+            "the microphone slider explains which signal the meter shows");
     require(content->findChild<adqt::widgets::AdControlScaleScope*>(),
             "popup has independent scale scope");
     popup.setGainDb(6);

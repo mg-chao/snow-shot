@@ -8,6 +8,10 @@
             <translation>%1 дБ</translation>
         </message>
         <message>
+            <source>Adjust gain from -24 to +24 dB. The meter shows the input level after gain and before noise reduction</source>
+            <translation>Регулируйте усиление от -24 до +24 дБ. Индикатор показывает уровень входного сигнала после усиления и до шумоподавления</translation>
+        </message>
+        <message>
             <source>Adjust gain from -24 to +24 dB. The track shows the processed audio level</source>
             <translation>Регулируйте усиление от -24 до +24 дБ. Шкала показывает уровень обработанного звука</translation>
         </message>

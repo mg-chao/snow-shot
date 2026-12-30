@@ -215,6 +215,7 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
         if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
             key != u"screenshot_ui/toolbar_tooltip_delay" &&
             key != u"screen_recording/merge_consecutive_text" &&
+            key != u"screen_recording/microphone_noise_reduction" &&
             !historyViewModeKeys().contains(key) && !selectionOffsetKeys().contains(key) &&
             !key.startsWith(u"silent_execution/") && key != u"image_editing/crop_effect" &&
             key != u"screenshot_shortcuts/open_in_another_app")
@@ -510,6 +511,18 @@ void cloudSyncConfiguration() {
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
     const auto mouseRateKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
     const auto microphoneKey = QStringLiteral("screen_recording/microphone_device_id");
+    const auto reductionKey = QStringLiteral("screen_recording/microphone_noise_reduction");
+    require(ConfigurationSchema::defaultValue(reductionKey) == QStringLiteral("low") &&
+                !ConfigurationSchema::normalize(reductionKey, QStringLiteral("max")).valid &&
+                !ConfigurationSchema::normalize(reductionKey, 1).valid &&
+                !unique.contains(reductionKey),
+            "microphone noise reduction is local and defaults to Low in both editions");
+    for (const auto& level : {QStringLiteral("disabled"), QStringLiteral("low"),
+                              QStringLiteral("medium"), QStringLiteral("high")}) {
+        const auto normalized = ConfigurationSchema::normalize(reductionKey, level);
+        require(normalized.valid && normalized.value == level,
+                "each microphone noise reduction level has a stable value");
+    }
     const auto deviceId = QStringLiteral(" USB 01 ");
     require(ConfigurationSchema::defaultValue(microphoneKey) == QStringLiteral("") &&
                 ConfigurationSchema::normalize(microphoneKey, deviceId).value == deviceId &&

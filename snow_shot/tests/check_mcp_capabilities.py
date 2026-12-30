@@ -62,7 +62,8 @@ def check_surface_contracts(matrix):
     for name, (path, enum) in sources.items():
         actual = enum_members(read(path), enum)
         if MINI and name == "settings_custom_renderers":
-            actual -= {"CustomAiModels", "TextTranslationConfigurations"}
+            # The enum is shared. These settings are gated in settingscatalog.cpp.
+            actual -= {"CustomAiModels", "TextTranslationConfigurations", "CloudSettingsSync"}
         reviewed = set(coverage[name]["members"])
         assert actual == reviewed, f"{name}: review new={actual-reviewed}, removed={reviewed-actual}"
     rust_tools = enum_members(read("rust/snow-shot-mcp/src/schemas.rs"), "CanvasTool")

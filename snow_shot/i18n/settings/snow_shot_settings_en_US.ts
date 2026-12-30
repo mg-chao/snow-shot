@@ -1116,6 +1116,25 @@
         </message>
     </context>
     <context>
+        <name>MicrophoneNoiseReduction</name>
+        <message>
+            <source>Disabled</source>
+            <translation>Disabled</translation>
+        </message>
+        <message>
+            <source>High</source>
+            <translation>High</translation>
+        </message>
+        <message>
+            <source>Low</source>
+            <translation>Low</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>Medium</translation>
+        </message>
+    </context>
+    <context>
         <name>MouseOperationRow</name>
         <message>
             <source>Keyboard modifiers</source>
@@ -3977,6 +3996,10 @@
             <translation>Microphone device</translation>
         </message>
         <message>
+            <source>Microphone noise reduction</source>
+            <translation>Microphone noise reduction</translation>
+        </message>
+        <message>
             <source>Middle mouse button action</source>
             <translation>Middle mouse button action</translation>
         </message>
@@ -4603,6 +4626,10 @@
         <message>
             <source>Redo</source>
             <translation>Redo</translation>
+        </message>
+        <message>
+            <source>Reduce background noise and keyboard clicks in microphone recordings</source>
+            <translation>Reduce background noise and keyboard clicks in microphone recordings</translation>
         </message>
         <message>
             <source>Remember last used tool</source>

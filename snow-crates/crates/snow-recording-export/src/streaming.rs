@@ -1752,9 +1752,6 @@ impl StreamingEncoder {
         audio.push_pcm(timestamp_ms, samples, output, &mut self.report)
     }
 
-    pub fn has_audio_track(&self, track_id: &str) -> bool {
-        self.audio.iter().any(|audio| audio.track_id == track_id)
-    }
     /// Exact PCM admission in the track's input sample-rate time base.
     pub fn push_audio_track_pcm_i16_at_frame(
         &mut self,

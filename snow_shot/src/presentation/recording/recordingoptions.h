@@ -51,6 +51,7 @@ struct RecordingOptions {
     QString postProcessingEffect;
     bool microphoneEnabled;
     QString microphoneDeviceId;
+    MicrophoneNoiseReduction microphoneNoiseReduction;
     bool systemAudioEnabled;
     int systemAudioGainDb;
     int microphoneGainDb;
@@ -90,6 +91,9 @@ struct RecordingOptions {
             .microphoneEnabled =
                 options.value(QStringLiteral("microphone")).toBool(settings.microphoneEnabled()),
             .microphoneDeviceId = settings.microphoneDeviceId(),
+            .microphoneNoiseReduction = parseMicrophoneNoiseReduction(
+                options.value(QStringLiteral("microphone_noise_reduction"))
+                    .toString(settings.microphoneNoiseReduction())),
             .systemAudioEnabled =
                 options.value(QStringLiteral("system_audio")).toBool(settings.systemAudioEnabled()),
             .systemAudioGainDb = options.value(QStringLiteral("system_audio_gain_db"))
@@ -143,7 +147,7 @@ struct RecordingOptions {
 
     [[nodiscard]] RecordingInputs inputs() const {
         return RecordingInputs::resolve(outputFormat, microphoneEnabled, systemAudioEnabled,
-                                        microphoneDeviceId);
+                                        microphoneDeviceId, microphoneNoiseReduction);
     }
 
     [[nodiscard]] bool needsInputMonitoringPermission() const {
@@ -152,7 +156,8 @@ struct RecordingOptions {
                 mouseTrailColor.alpha() != 0 || mouseClickColor.alpha() != 0);
     }
 
-    [[nodiscard]] QJsonObject toJson(const QRect& recordingRegion) const {
+    [[nodiscard]] QJsonObject toJson(const QRect& recordingRegion,
+                                     MicrophoneNoiseReduction effectiveReduction) const {
         return {
             {QStringLiteral("region"),
              QJsonArray{recordingRegion.x(), recordingRegion.y(), recordingRegion.width(),
@@ -163,6 +168,8 @@ struct RecordingOptions {
             {QStringLiteral("progress_bar_size"), progressBarSize},
             {QStringLiteral("progress_bar_color"), storage::colorToRgbaString(progressBarColor)},
             {QStringLiteral("microphone"), microphoneEnabled},
+            {QStringLiteral("microphone_noise_reduction"),
+             microphoneNoiseReductionId(effectiveReduction).toString()},
             {QStringLiteral("system_audio"), systemAudioEnabled},
             {QStringLiteral("system_audio_gain_db"), systemAudioGainDb},
             {QStringLiteral("microphone_gain_db"), microphoneGainDb},

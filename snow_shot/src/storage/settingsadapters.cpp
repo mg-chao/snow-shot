@@ -2718,6 +2718,14 @@ bool RecordingSettings::setMicrophoneDeviceId(const QString& id) const {
     return cache().setValue(QStringLiteral("screen_recording/microphone_device_id"), id);
 }
 
+QString RecordingSettings::microphoneNoiseReduction() const {
+    return cache().value(QStringLiteral("screen_recording/microphone_noise_reduction")).toString();
+}
+
+bool RecordingSettings::setMicrophoneNoiseReduction(const QString& level) const {
+    return cache().setValue(QStringLiteral("screen_recording/microphone_noise_reduction"), level);
+}
+
 QString RecordingSettings::audioQuality() const {
     return cache().value(QStringLiteral("screen_recording/audio_quality")).toString();
 }

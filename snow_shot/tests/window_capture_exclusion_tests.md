@@ -75,12 +75,12 @@ accepted window list, so a failed removal cannot block resume on a destroyed pop
 Independent-window capture rejects nonempty filters. Windows continues to use display affinity.
 The macOS lists do not implement filtering for Windows backends.
 
-Stream configuration version is 2. Direct recording configuration version 6
-introduced exclusions; current callers use version 11, which adds independent
-`system_audio_gain_db` and `microphone_gain_db` fields in the range -24..24 dB.
-Versions 1 through 10 remain supported and default both gains to 0 dB.
-Recompile users of the expanded unversioned desktop/monitor/region configurations.
-Previous version decoding remains bounded by the supplied version and struct size.
+Stream configuration version is 2. Use `SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION`
+and the matching structure size for direct recording. Version 30 includes
+`microphone_noise_reduction`. Set it explicitly when checking gain, as Snow Shot
+defaults to Low and zero-initialized C configurations disable the filter.
+`system_audio_gain_db` and `microphone_gain_db` accept values from -24 to 24 dB.
+Recompile callers when the structure layout changes.
 
 Build and run the relevant checks:
 
@@ -125,7 +125,14 @@ one machine does not qualify other OS versions or mixed-display configurations.
 
 Run on Windows with DXGI and WGC, and on macOS 15+ with ScreenCaptureKit. Use a
 constant-level source, enable system audio and microphone, and inspect the exported
-MP4 as well as the live UI. Repeat with mixed audio and separate audio tracks.
+MP4 as well as the live UI. Disable noise reduction to isolate gain. Repeat with
+mixed audio and separate audio tracks.
+
+- Repeat with Low, Medium and High for MP4 and M4A. Speak at normal and quiet
+  levels over a steady fan and intermittent typing. Compare the post-gain meter
+  and the exported microphone track. Verify that the speaker track is unchanged.
+  Pause, resume, reconnect the microphone and stop during a syllable. Check for
+  missing audio, clicks at boundaries and a shifted endpoint.
 
 - In ready, recording and paused states, hover each enabled audio button. Gain
   starts at 0 dB in the middle; −12/+12 dB lowers/raises the processed peak and the

@@ -1116,6 +1116,25 @@
         </message>
     </context>
     <context>
+        <name>MicrophoneNoiseReduction</name>
+        <message>
+            <source>Disabled</source>
+            <translation>Отключено</translation>
+        </message>
+        <message>
+            <source>High</source>
+            <translation>Сильное</translation>
+        </message>
+        <message>
+            <source>Low</source>
+            <translation>Слабое</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>Среднее</translation>
+        </message>
+    </context>
+    <context>
         <name>MouseOperationRow</name>
         <message>
             <source>Keyboard modifiers</source>
@@ -3977,6 +3996,10 @@
             <translation>Микрофон для записи</translation>
         </message>
         <message>
+            <source>Microphone noise reduction</source>
+            <translation>Шумоподавление микрофона</translation>
+        </message>
+        <message>
             <source>Middle mouse button action</source>
             <translation>Действие средней кнопкой мыши</translation>
         </message>
@@ -4603,6 +4626,10 @@
         <message>
             <source>Redo</source>
             <translation>Повторить</translation>
+        </message>
+        <message>
+            <source>Reduce background noise and keyboard clicks in microphone recordings</source>
+            <translation>Уменьшить фоновый шум и стук клавиш при записи с микрофона</translation>
         </message>
         <message>
             <source>Remember last used tool</source>

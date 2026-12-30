@@ -71,8 +71,6 @@ mod benchmark {
             playback_source: false,
             animation_source: false,
             webcam: None,
-            audio_mode: Default::default(),
-            audio_bitrate_kbps: 160,
             format,
             loop_animated_images: true,
             video: VideoEncodeConfig {
@@ -85,7 +83,7 @@ mod benchmark {
             fps,
             codec: VideoCodec::H264,
             execution: ExportExecutionMode::SoftwareOnly,
-            audio: None,
+            audio: Default::default(),
         };
         Ok((capture, config, Duration::from_secs(seconds.parse()?)))
     }

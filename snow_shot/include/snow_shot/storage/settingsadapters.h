@@ -700,6 +700,8 @@ class RecordingSettings final {
     bool setEncoder(const QString& encoder) const;
     [[nodiscard]] QString microphoneDeviceId() const;
     bool setMicrophoneDeviceId(const QString& id) const;
+    [[nodiscard]] QString microphoneNoiseReduction() const;
+    bool setMicrophoneNoiseReduction(const QString& level) const;
     [[nodiscard]] QString audioQuality() const;
     bool setAudioQuality(const QString& quality) const;
     [[nodiscard]] int videoQuality() const;

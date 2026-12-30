@@ -166,7 +166,7 @@ typedef struct SnowCaptureExclusions {
 } SnowCaptureExclusions;
 #endif
 
-#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 29u
+#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 30u
 
 /* Strings are bounded UTF-8 key names, copied during session creation. */
 typedef struct SnowCaptureKeyboardLabel {
@@ -180,6 +180,13 @@ typedef enum SnowCaptureRecordingAudioMode {
     SNOW_CAPTURE_RECORDING_AUDIO_MIXED = 0,
     SNOW_CAPTURE_RECORDING_AUDIO_SEPARATE = 1
 } SnowCaptureRecordingAudioMode;
+
+typedef enum SnowRecordingMicrophoneNoiseReduction {
+    SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_DISABLED = 0,
+    SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_LOW = 1,
+    SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_MEDIUM = 2,
+    SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_HIGH = 3
+} SnowRecordingMicrophoneNoiseReduction;
 
 /* RGBA values use 0xRRGGBBAA packing. A zero alpha disables the effect. */
 typedef struct SnowCaptureDirectRecordingConfig {
@@ -280,6 +287,8 @@ typedef struct SnowCaptureDirectRecordingConfig {
     uint32_t animation_source;
     /* Group consecutive printable keystrokes in one keycap (0 or 1). */
     uint32_t merge_consecutive_text;
+    /* SnowRecordingMicrophoneNoiseReduction, applied after metering and before mixing. */
+    uint32_t microphone_noise_reduction;
     /* Optional UTF-8 input ID, copied during creation. NULL or empty follows the default.
        An unavailable preferred input falls back only at startup. */
     const char* microphone_device_id_utf8;
