@@ -767,6 +767,7 @@ set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/capturehistorytypes.h
     include/snow_shot/storage/configurationarchive.h
     include/snow_shot/storage/cloudsyncconfiguration.h
+    include/snow_shot/storage/localshortcutconfiguration.h
     include/snow_shot/storage/shortcutmigration.h
     include/snow_shot/storage/configurationstore.h
     include/snow_shot/platform/applicationpath.h
@@ -792,6 +793,7 @@ set(SNOW_SHOT_STORAGE_SOURCES
     src/storage/cloudsyncconfiguration.cpp
     src/storage/configurationstore.cpp
     src/storage/configurationschema.cpp
+    src/storage/localshortcutconfiguration.cpp
     src/storage/shortcutmigration.cpp
     include/snow_shot/storage/screenshottoolbarlayout.h
     src/storage/screenshottoolbarlayout.cpp
@@ -844,6 +846,8 @@ add_library(snow_shot_shortcuts STATIC
     include/snow_shot/shortcuts/shortcutresolver.h
     src/shortcuts/physicalkeyboard_p.h
     src/shortcuts/physicalkeyboard.cpp
+    include/snow_shot/shortcuts/localshortcutcatalog.h
+    src/shortcuts/localshortcutcatalog.cpp
     include/snow_shot/shortcuts/screenshotshortcut.h
     src/shortcuts/localshortcutcontext.cpp
     src/shortcuts/shortcutresolver.cpp
@@ -1099,6 +1103,7 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     include/snow_shot/presentation/components/settingscustomwidget.h
     include/snow_shot/presentation/components/settingspagewidget.h
     include/snow_shot/presentation/shortcutdisplaytext.h
+    include/snow_shot/presentation/shortcutremovalconflict.h
     include/snow_shot/presentation/components/actionrow.h
     include/snow_shot/presentation/components/shortcutkeyrow.h
     include/snow_shot/presentation/components/shortcutconfigurationbutton.h
@@ -8324,6 +8329,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-screen-recording-shortcut-tests --auto-hide-shortcuts-only -platform offscreen)
     set_tests_properties(snow-shot-recording-auto-hide-shortcut-tests PROPERTIES
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 60 SNOW_TEST_CROSS_PLATFORM TRUE)
+    add_test(NAME snow-shot-recording-shortcut-priority-tests
+        COMMAND snow-shot-screen-recording-shortcut-tests --shortcut-priority-only -platform offscreen)
+    set_tests_properties(snow-shot-recording-shortcut-priority-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-recording-modal-shortcut-tests
         COMMAND snow-shot-screen-recording-shortcut-tests --modal-shortcuts-only -platform offscreen)
     set_tests_properties(snow-shot-recording-modal-shortcut-tests PROPERTIES
@@ -14517,6 +14528,16 @@ if(SNOW_SHOT_BUILD_TESTS)
             set(_schema_suffix "_mini")
             set(_schema_test snow-shot-mini-configuration-schema-tests)
         endif()
+        string(REPLACE "configuration-schema" "local-shortcut-priority"
+            _priority_test "${_schema_test}")
+        add_executable(${_priority_test} tests/local_shortcut_priority_tests.cpp)
+        snow_shot_set_source_dependency_edition(${_priority_test} ${_schema_edition})
+        target_link_libraries(${_priority_test} PRIVATE
+            snow_shot_storage${_schema_suffix} snow_shot_edition_${_schema_edition} Qt6::Core)
+        add_test(NAME ${_priority_test} COMMAND ${_priority_test})
+        set_tests_properties(${_priority_test} PROPERTIES LABELS "unit" TIMEOUT 30
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
         add_executable(${_schema_test} tests/configuration_schema_tests.cpp)
         snow_shot_set_source_dependency_edition(${_schema_test} ${_schema_edition})
         target_link_libraries(${_schema_test} PRIVATE

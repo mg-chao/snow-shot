@@ -7,6 +7,7 @@
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/globalactiontraits.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/radialmenusettings.h"
 
 #include "antd_icons.h"
@@ -891,11 +892,11 @@ void builtInCatalogIsCompleteAndValid() {
     require(itemIds.remove(QStringLiteral("system.memory-optimization-policy")),
             "supported platforms must contain the memory optimization policy");
 #endif
-    require(itemIds.contains(QStringLiteral("screenshot-shortcut.print")) &&
+    require(itemIds.contains(QStringLiteral("general-shortcut.print")) &&
                 !itemIds.contains(QStringLiteral("pin-to-screen-shortcut.print")),
             "printing must expose a single shared shortcut setting");
     require(itemIds.contains(QStringLiteral("screenshot-output.cloud-upload")) &&
-                itemIds.contains(QStringLiteral("screenshot-shortcut.upload_to_cloud")) &&
+                itemIds.contains(QStringLiteral("general-shortcut.upload_to_cloud")) &&
                 !itemIds.contains(QStringLiteral("pin-to-screen-shortcut.upload_to_cloud")),
             "cloud upload must expose its configuration and a single shared shortcut");
     require(itemIds.contains(QStringLiteral("pin-to-screen.confirm-before-closing-window")) &&
@@ -1800,14 +1801,36 @@ void builtInCatalogIsCompleteAndValid() {
                     QStringLiteral("Application shortcuts") &&
                 settingsGroup->pages.at(7).id == QStringLiteral("nav.shortcuts-mouse"),
             "Application shortcuts must expose the renamed title, route, and navigation");
+    using Category = snow_shot::shortcuts::LocalShortcutCategory;
+    QSet<Category> displayedCategories;
+    for (const auto& section : applicationShortcutsPage->sections) {
+        require(!section.items.isEmpty(), "each shortcut category has a settings row");
+        const auto category =
+            std::get<settings::SettingsLocalShortcutDefinition>(section.items.first().payload)
+                .category;
+        require(!displayedCategories.contains(category), "each shortcut category appears once");
+        displayedCategories.insert(category);
+        QSet<QString> displayedIds;
+        for (const auto& row : section.items) {
+            const auto& local = std::get<settings::SettingsLocalShortcutDefinition>(row.payload);
+            require(local.category == category && !displayedIds.contains(local.shortcutId) &&
+                        row.configurationKey ==
+                            snow_shot::shortcuts::localShortcutKey(category, local.shortcutId),
+                    "every shortcut row uses its section's category and canonical storage key");
+            displayedIds.insert(local.shortcutId);
+        }
+        const auto& ids = storage::localShortcutIds(category);
+        require(displayedIds == QSet<QString>(ids.cbegin(), ids.cend()),
+                "each shortcut section must exactly match its storage category");
+    }
     const auto* drawingShortcuts =
-        catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("drawing-shortcuts"));
+        catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("annotation-shortcuts"));
     const auto* shared =
-        catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("shared-shortcuts"));
+        catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("general-shortcuts"));
     const auto* screenshotShortcuts =
         catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("screenshot-shortcuts"));
-    const auto* otherShortcutSection =
-        catalog.section(QStringLiteral("shortcuts-mouse"), QStringLiteral("other-shortcuts"));
+    const auto* otherShortcutSection = catalog.section(
+        QStringLiteral("shortcuts-mouse"), QStringLiteral("image-recognition-shortcuts"));
     const auto* pinToScreenShortcuts = catalog.section(QStringLiteral("shortcuts-mouse"),
                                                        QStringLiteral("pin-to-screen-shortcuts"));
     const auto* recordingShortcuts = catalog.section(QStringLiteral("shortcuts-mouse"),
@@ -1828,11 +1851,13 @@ void builtInCatalogIsCompleteAndValid() {
                         QStringLiteral("screen-recording-shortcut.") + recordingActions.at(index) &&
                     item.configurationKey == QStringLiteral("screen_recording_shortcuts/") +
                                                  recordingActions.at(index) &&
-                    std::get<settings::SettingsLocalShortcutDefinition>(item.payload).scope ==
-                        settings::SettingsLocalShortcutScope::ScreenRecording,
+                    std::get<settings::SettingsLocalShortcutDefinition>(item.payload).category ==
+                        snow_shot::shortcuts::LocalShortcutCategory::ScreenRecording,
                 "recording shortcut fields must use stable IDs and a dedicated local scope");
     }
-    require(recordingShortcuts->items.at(4).title.translated() ==
+    require(recordingShortcuts->items.first().title.translated() ==
+                    QStringLiteral("Stop recording") &&
+                recordingShortcuts->items.at(4).title.translated() ==
                     QStringLiteral("Previous recording area") &&
                 recordingShortcuts->items.at(5).title.translated() ==
                     QStringLiteral("Next recording area"),
@@ -1897,11 +1922,14 @@ void builtInCatalogIsCompleteAndValid() {
             const auto& item = section->items.at(index++);
             const auto id = QString::fromLatin1(row.id);
             const auto& local = std::get<settings::SettingsLocalShortcutDefinition>(item.payload);
-            require(item.id == QStringLiteral("screenshot-shortcut.") + id &&
-                        item.configurationKey == QStringLiteral("screenshot_shortcuts/") + id &&
+            const auto category = section == shared ? Category::General : Category::Screenshot;
+            const auto prefix = section == shared ? QStringLiteral("general-shortcut.")
+                                                  : QStringLiteral("screenshot-shortcut.");
+            require(item.id == prefix + id &&
+                        item.configurationKey ==
+                            snow_shot::shortcuts::localShortcutKey(category, id) &&
                         item.title.translated() == QString::fromLatin1(row.title) &&
-                        local.scope == settings::SettingsLocalShortcutScope::Screenshot &&
-                        local.shortcutId == id && local.isShared() == (section == shared) &&
+                        local.category == category && local.shortcutId == id &&
                         !itemIds.contains(QStringLiteral("pin-to-screen-shortcut.") + id),
                     qPrintable(QStringLiteral("one stable shortcut row for %1").arg(id)));
         }
@@ -1910,10 +1938,11 @@ void builtInCatalogIsCompleteAndValid() {
     verifyRows(screenshotShortcuts, screenshotRows);
     require(
         shared->title.translated() == QStringLiteral("General actions") &&
-            shared->reset == settings::SettingsSectionReset::SharedShortcuts &&
-            shared->items.first().description.translated().contains(QStringLiteral("Enter")) &&
+            shared->reset == settings::SettingsSectionReset::GeneralShortcuts &&
+            shared->items.first().description.translated() ==
+                QStringLiteral("Available in screenshots, pinned images and Image editing") &&
             shared->items.at(2).description.translated().contains(QStringLiteral("pinned images")),
-        "The General actions section has its own reset and explains special keyboard behavior");
+        "The General actions section has its own reset and describes the supported windows");
     const QStringList playbackShortcutIds{
         QStringLiteral("toggle_playback"),         QStringLiteral("next_frame"),
         QStringLiteral("previous_frame"),          QStringLiteral("decrease_playback_speed"),
@@ -1932,32 +1961,34 @@ void builtInCatalogIsCompleteAndValid() {
             item.id == QStringLiteral("pin-to-screen-shortcut.") + playbackShortcutIds.at(index) &&
             item.configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/") + playbackShortcutIds.at(index) &&
-            std::get<settings::SettingsLocalShortcutDefinition>(item.payload).scope ==
-                settings::SettingsLocalShortcutScope::PinToScreen;
+            std::get<settings::SettingsLocalShortcutDefinition>(item.payload).category ==
+                snow_shot::shortcuts::LocalShortcutCategory::PinToScreen;
     }
-    require(applicationShortcutsPage != nullptr &&
-                applicationShortcutsPage->sections.size() ==
+    require(
+        applicationShortcutsPage != nullptr &&
+            applicationShortcutsPage->sections.size() ==
 #ifdef Q_OS_WIN
-                    7 &&
+                7 &&
 #else
-                    6 &&
+                6 &&
 #endif
-                applicationShortcutsPage->sections.at(0).id ==
-                    QStringLiteral("screenshot-shortcuts") &&
-                applicationShortcutsPage->sections.at(1).id == QStringLiteral("shared-shortcuts") &&
-                applicationShortcutsPage->sections.at(2).id == QStringLiteral("other-shortcuts"),
-            "Screenshots, General actions and Image recognition must be the first three sections");
+            applicationShortcutsPage->sections.at(0).id == QStringLiteral("screenshot-shortcuts") &&
+            applicationShortcutsPage->sections.at(1).id == QStringLiteral("general-shortcuts") &&
+            applicationShortcutsPage->sections.at(2).id ==
+                QStringLiteral("image-recognition-shortcuts"),
+        "Screenshots, General actions and Image recognition must be the first three sections");
     require(
         everyShortcutSectionUsesTwoColumns && drawingShortcuts != nullptr &&
             drawingShortcuts->items.size() == 21 &&
             drawingShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
-            drawingShortcuts->items.at(2).id == QStringLiteral("drawing-shortcut.speech_bubble") &&
+            drawingShortcuts->items.at(2).id ==
+                QStringLiteral("annotation-shortcut.speech_bubble") &&
             drawingShortcuts->items.at(2).title.translated() == QStringLiteral("Speech bubble") &&
             drawingShortcuts->items.at(2).configurationKey ==
                 QStringLiteral("drawing_shortcuts/speech_bubble") &&
             std::get<settings::SettingsLocalShortcutDefinition>(
                 drawingShortcuts->items.at(2).payload)
-                    .scope == settings::SettingsLocalShortcutScope::Drawing &&
+                    .category == snow_shot::shortcuts::LocalShortcutCategory::Annotation &&
             pinToScreenShortcuts != nullptr && pinToScreenShortcuts->items.size() == 41 &&
             pinToScreenShortcuts->items.at(29).configurationKey ==
                 QStringLiteral("pin_to_screen_shortcuts/batch_select_all") &&
@@ -2039,7 +2070,7 @@ void builtInCatalogIsCompleteAndValid() {
                     .iconFactory() == snow_shot::presentation::icons::custom::outlined::Mouse() &&
             std::get<settings::SettingsLocalShortcutDefinition>(
                 pinToScreenShortcuts->items.constFirst().payload)
-                    .scope == settings::SettingsLocalShortcutScope::PinToScreen &&
+                    .category == snow_shot::shortcuts::LocalShortcutCategory::PinToScreen &&
             otherShortcutSection != nullptr && otherShortcutSection->items.size() == 5 &&
             otherShortcutSection->items.at(2).configurationKey ==
                 QStringLiteral("screenshot_shortcuts/text_recognition") &&
@@ -2050,33 +2081,34 @@ void builtInCatalogIsCompleteAndValid() {
             otherShortcutSection->itemLayout ==
                 settings::SettingsSectionItemLayout::TwoColumnGrid &&
             otherShortcutSection->title.translated() == QStringLiteral("Image recognition") &&
-            drawingShortcuts->items.at(10).id == QStringLiteral("drawing-shortcut.magnifier") &&
+            drawingShortcuts->items.at(10).id == QStringLiteral("annotation-shortcut.magnifier") &&
             drawingShortcuts->items.at(10).title.translated() == QStringLiteral("Magnifier") &&
             drawingShortcuts->items.at(10).configurationKey ==
                 QStringLiteral("drawing_shortcuts/magnifier") &&
-            drawingShortcuts->items.at(16).id == QStringLiteral("drawing-shortcut.reset_canvas") &&
+            drawingShortcuts->items.at(16).id ==
+                QStringLiteral("annotation-shortcut.reset_canvas") &&
             drawingShortcuts->items.at(16).title.translated() == QStringLiteral("Reset canvas") &&
             drawingShortcuts->items.at(16).configurationKey ==
                 QStringLiteral("drawing_shortcuts/reset_canvas") &&
             drawingShortcuts->items.at(18).configurationKey ==
                 QStringLiteral("drawing_shortcuts/cycle_annotation_tool_options") &&
-            drawingShortcuts->items.at(19).id == QStringLiteral("screenshot-shortcut.undo") &&
-            drawingShortcuts->items.at(20).id == QStringLiteral("screenshot-shortcut.redo") &&
+            drawingShortcuts->items.at(19).id == QStringLiteral("annotation-shortcut.undo") &&
+            drawingShortcuts->items.at(20).id == QStringLiteral("annotation-shortcut.redo") &&
             drawingShortcuts->items.at(4).configurationKey ==
                 QStringLiteral("drawing_shortcuts/distance") &&
-            drawingShortcuts->items.at(5).id == QStringLiteral("drawing-shortcut.bracket") &&
+            drawingShortcuts->items.at(5).id == QStringLiteral("annotation-shortcut.bracket") &&
             drawingShortcuts->items.at(5).title.translated() ==
                 QStringLiteral("Symbol annotation") &&
             drawingShortcuts->items.at(5).configurationKey ==
                 QStringLiteral("drawing_shortcuts/bracket") &&
-            drawingShortcuts->items.at(6).id == QStringLiteral("drawing-shortcut.angle") &&
+            drawingShortcuts->items.at(6).id == QStringLiteral("annotation-shortcut.angle") &&
             drawingShortcuts->items.at(6).title.translated() ==
                 QStringLiteral("Angle annotation") &&
             drawingShortcuts->items.at(6).configurationKey ==
                 QStringLiteral("drawing_shortcuts/angle") &&
             std::get<settings::SettingsLocalShortcutDefinition>(
                 drawingShortcuts->items.at(6).payload)
-                    .scope == settings::SettingsLocalShortcutScope::Drawing &&
+                    .category == snow_shot::shortcuts::LocalShortcutCategory::Annotation &&
             std::get<settings::SettingsLocalShortcutDefinition>(
                 drawingShortcuts->items.at(6).payload)
                     .iconFactory() ==
@@ -2085,8 +2117,9 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("drawing_shortcuts/line") &&
             drawingShortcuts->items.at(11).configurationKey ==
                 QStringLiteral("drawing_shortcuts/spotlight") &&
-            drawingShortcuts->items.constFirst().id == QStringLiteral("drawing-shortcut.select") &&
-            drawingShortcuts->items.at(1).id == QStringLiteral("drawing-shortcut.shape"),
+            drawingShortcuts->items.constFirst().id ==
+                QStringLiteral("annotation-shortcut.select") &&
+            drawingShortcuts->items.at(1).id == QStringLiteral("annotation-shortcut.shape"),
         "Application shortcuts must use two columns and preserve local shortcut definitions");
 
     for (const QString& id :
@@ -2103,8 +2136,8 @@ void builtInCatalogIsCompleteAndValid() {
                          });
         require(item != pinToScreenShortcuts->items.cend() &&
                     item->id == QStringLiteral("pin-to-screen-shortcut.") + id &&
-                    std::get<settings::SettingsLocalShortcutDefinition>(item->payload).scope ==
-                        settings::SettingsLocalShortcutScope::PinToScreen,
+                    std::get<settings::SettingsLocalShortcutDefinition>(item->payload).category ==
+                        snow_shot::shortcuts::LocalShortcutCategory::PinToScreen,
                 "image processing shortcuts must expose configurable settings in the pinned scope");
     }
 
@@ -3521,6 +3554,27 @@ void searchIndexIsGeneratedAndRanked() {
     require(!nextLaunchUpdates.isEmpty() &&
                 nextLaunchUpdates.constFirst().location.itemId == QStringLiteral("updates.mode"),
             "next-launch updates must be searchable by their option label");
+    const auto shortcutResult = [&](const QString& query, const QString& section,
+                                    const QString& item) {
+        const auto results = index.search(query);
+        return std::any_of(results.cbegin(), results.cend(), [&](const auto& result) {
+            return result.location ==
+                   settings::SettingsLocation{QStringLiteral("shortcuts-mouse"), section, item};
+        });
+    };
+    require(shortcutResult(QStringLiteral("General action shortcut"),
+                           QStringLiteral("general-shortcuts"),
+                           QStringLiteral("general-shortcut.print")) &&
+                shortcutResult(QStringLiteral("Image recognition shortcut"),
+                               QStringLiteral("image-recognition-shortcuts"),
+                               QStringLiteral("image-recognition-shortcut.text_recognition")) &&
+                shortcutResult(QStringLiteral("Annotation shortcut"),
+                               QStringLiteral("annotation-shortcuts"),
+                               QStringLiteral("annotation-shortcut.undo")) &&
+                shortcutResult(QStringLiteral("Stop recording"),
+                               QStringLiteral("screen-recording-shortcuts"),
+                               QStringLiteral("screen-recording-shortcut.export")),
+            "search resolves local action names and aliases to their current categories");
     const auto selectedText = index.search(QStringLiteral("Translate selected text"));
     require(!selectedText.isEmpty() &&
                 selectedText.constFirst().location ==
@@ -3984,9 +4038,11 @@ void registryCompilesOwnedIndexesAndProviderPlans() {
         case settings::SettingsFieldKind::LocalShortcut: {
             const auto& payload =
                 std::get<settings::SettingsLocalShortcutDefinition>(descriptor.definition->payload);
-            require(registry.fieldForLocalShortcut(payload.scope, payload.shortcutId) ==
-                        &descriptor,
-                    "local shortcut bindings must resolve through the registry index");
+            require(registry.fieldForLocalShortcut(payload.category, payload.shortcutId) ==
+                            &descriptor &&
+                        registry.fieldForConfigurationKey(descriptor.configurationKey) ==
+                            &descriptor,
+                    "local shortcut and configuration lookups must resolve to the same field");
             break;
         }
         case settings::SettingsFieldKind::MouseOperation:
@@ -4495,11 +4551,11 @@ int main(int argc, char** argv) {
             const auto* item = catalog.item({QStringLiteral("shortcuts-mouse"),
                                              QStringLiteral("pin-to-screen-shortcuts"),
                                              QStringLiteral("pin-to-screen-shortcut.") + id});
-            require(item &&
-                        item->configurationKey == QStringLiteral("pin_to_screen_shortcuts/") + id &&
-                        std::get<settings::SettingsLocalShortcutDefinition>(item->payload).scope ==
-                            settings::SettingsLocalShortcutScope::PinToScreen,
-                    "batch shortcut fields use the existing configurable pinned shortcut scope");
+            require(
+                item && item->configurationKey == QStringLiteral("pin_to_screen_shortcuts/") + id &&
+                    std::get<settings::SettingsLocalShortcutDefinition>(item->payload).category ==
+                        snow_shot::shortcuts::LocalShortcutCategory::PinToScreen,
+                "batch shortcut fields use the existing configurable pinned shortcut scope");
         }
         return 0;
     }

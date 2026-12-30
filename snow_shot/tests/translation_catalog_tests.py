@@ -53,6 +53,19 @@ class TranslationCatalogTests(unittest.TestCase):
     def test_repository_catalogs_are_complete_and_canonical(self):
         catalogs.check(PROJECT / "i18n")
 
+    def test_windows_application_filter_is_kept_in_all_settings_catalogs(self):
+        source = "Applications (*.exe)"
+        for locale in catalogs.LOCALES:
+            with self.subTest(locale=locale):
+                path = PROJECT / "i18n" / "settings" / f"snow_shot_settings_{locale}.ts"
+                root = ET.parse(path).getroot()
+                translation = root.findtext(
+                    f"./context[name='SpecificAppsSettings']/message[source='{source}']/translation")
+                self.assertIsNotNone(translation)
+                self.assertTrue(translation.endswith(" (*.exe)"))
+                if locale != "en_US":
+                    self.assertNotEqual(translation, source)
+
     def test_ui_copy_omits_final_periods_but_allows_ellipses(self):
         # The English Quick text selection description has fixed punctuation.
         quick_selection = ("Drag to select text directly in a pinned window even when "

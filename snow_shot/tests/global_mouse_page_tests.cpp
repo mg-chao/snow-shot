@@ -211,17 +211,21 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
                         const snow_shot::shortcuts::ShortcutBindingList&) override {
         return false;
     }
-    snow_shot::shortcuts::ShortcutBindingList localShortcuts(settings::SettingsLocalShortcutScope,
-                                                             const QString&) const override {
+    snow_shot::shortcuts::ShortcutBindingList
+    localShortcuts(snow_shot::shortcuts::LocalShortcutCategory, const QString&) const override {
         return {};
     }
     presentation::GlobalShortcutValidationResult
-    validateLocalShortcut(settings::SettingsLocalShortcutScope, const QString&,
+    validateLocalShortcut(snow_shot::shortcuts::LocalShortcutCategory, const QString&,
                           const snow_shot::shortcuts::ShortcutBinding& shortcut) const override {
         return {shortcut.portableText, true, presentation::GlobalShortcutFailureReason::None,
                 shortcut};
     }
-    bool applyLocalShortcuts(settings::SettingsLocalShortcutScope, const QString&,
+    bool applyShortcutTransfer(const QString&,
+                               const snow_shot::presentation::ShortcutEdit&) override {
+        return false;
+    }
+    bool applyLocalShortcuts(snow_shot::shortcuts::LocalShortcutCategory, const QString&,
                              const snow_shot::shortcuts::ShortcutBindingList&) override {
         return false;
     }

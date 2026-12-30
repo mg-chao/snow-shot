@@ -5,6 +5,7 @@
 #include "snow_shot/presentation/shortcutupdates.h"
 #include "snow_shot/shortcuts/pinnedshortcutcontext.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
+#include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/presentation/pinnedgeometry.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/screenshotpinnededitcontroller.h"
@@ -330,8 +331,7 @@ void ScreenshotPinnedEditController::reloadEditorShortcuts() {
         snow_shot::presentation::WindowShortcutManager::Binding binding;
         binding.id = QStringLiteral("pinned.screenshot.") + actionId;
         binding.shortcuts = snow_shot::shortcuts::resolveShortcuts(it.value());
-        binding.priority =
-            snow_shot::presentation::WindowShortcutManager::StandardPriority::ScreenshotShortcut;
+        const auto* command = snow_shot::shortcuts::screenshotShortcut(actionId);
         binding.canActivate = [this](const auto& context) {
             return m_editMode && !m_pinnedWindow.isClosing() && !m_pinnedWindow.m_printPending &&
                    !m_pinnedWindow.property("saveDialogOpen").toBool() &&
@@ -343,8 +343,8 @@ void ScreenshotPinnedEditController::reloadEditorShortcuts() {
         binding.activate = [this, actionId](const auto&) {
             return m_toolbarWindow->palette()->activateScreenshotShortcut(actionId);
         };
-        m_screenshotShortcutBindings.insert(actionId,
-                                            m_shortcutManager.addBinding(this, std::move(binding)));
+        m_screenshotShortcutBindings.insert(
+            actionId, m_shortcutManager.addLocalBinding(this, command, std::move(binding)));
     }
 }
 
@@ -379,6 +379,12 @@ void ScreenshotPinnedEditController::ensureToolbar() {
                                                          QRectF(m_canvas.rect()).center()));
             });
         toolbar->setHistoryState(m_canvas.canvasHistoryState());
+        connect(toolbar, &ScreenshotToolPalette::visibleContentChanged, this,
+                [this, toolbar, optionsActive = toolbar->toolOptionsShortcutContext()]() mutable {
+                    const bool active = toolbar->toolOptionsShortcutContext();
+                    if (std::exchange(optionsActive, active) != active && m_editMode)
+                        m_pinnedWindow.refreshPinnedShortcutDisplays();
+                });
         connect(toolbar, &ScreenshotToolPalette::undoRequested, this,
                 [this]() { applyHistory(false); });
         connect(toolbar, &ScreenshotToolPalette::redoRequested, this,

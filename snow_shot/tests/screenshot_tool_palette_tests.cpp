@@ -4548,6 +4548,51 @@ void groupedActionOptionsShowShortcutTooltips() {
     require(allTooltipsVisible, "grouped action tooltips must remain visible while menus are open");
 }
 
+void multiRegionShortcutsRefreshWithoutChangingTools() {
+    using Context = snow_shot::shortcuts::LocalShortcutContext;
+    const snow_shot::storage::ScreenshotShortcutSettings settings;
+    const auto original = settings.allShortcuts();
+    const auto pin = QStringLiteral("pin_to_screen");
+    const auto duplicate = QStringLiteral("duplicate_latest_region");
+    require(settings.setShortcuts(duplicate, {QStringLiteral("F8")}) &&
+                settings.setShortcuts(pin, {QStringLiteral("F8"), QStringLiteral("F9")}),
+            "Pin and Duplicate can share an alias across selection modes");
+    ScreenshotToolPalette::Options options;
+    options.actions = ScreenshotToolPalette::PinAction | ScreenshotToolPalette::CopyAction |
+                      ScreenshotToolPalette::CancelAction;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Move);
+    auto* button = palette.findChild<QWidget*>(QStringLiteral("screenshotPinToScreenButton"));
+    const auto label = QStringLiteral("Pin to screen");
+    const auto both = shortcutTooltip(label, {QStringLiteral("F8"), QStringLiteral("F9")});
+    palette.setScreenshotShortcutContext(Context::ScreenshotMoving);
+    require(button && button->toolTip() == both, "Pin advertises both moving aliases");
+    palette.setScreenshotShortcutContext(Context::ScreenshotMultiRegion);
+    require(button->toolTip() == shortcutTooltip(label, {QStringLiteral("F9")}),
+            "Duplicate owns F8 while multiple regions are being edited");
+    palette.setScreenshotShortcutContext(Context::ScreenshotMoving);
+    require(button->toolTip() == both,
+            "leaving multi-region mode restores Pin without rebinding or changing tools");
+
+    const snow_shot::storage::DrawingShortcutSettings drawing;
+    const auto& cycle = snow_shot::shortcuts::kCycleAnnotationToolOptions;
+    const auto previous = drawing.shortcuts(cycle);
+    require(drawing.setShortcuts(cycle, {QStringLiteral("F8")}),
+            "cycle tool options shares the same alias in annotation");
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Shape);
+    palette.setScreenshotShortcutContext(Context::ScreenshotEditing);
+    palette.setStyleToolbarVisible(true);
+    require(palette.toolOptionsShortcutContext() &&
+                button->toolTip() == shortcutTooltip(label, {QStringLiteral("F9")}),
+            "a newly opened options panel claims F8 before the next overlay update");
+    palette.setScreenshotShortcutContext(Context{Context::ScreenshotEditing, true});
+    palette.setStyleToolbarVisible(false);
+    require(!palette.toolOptionsShortcutContext() && button->toolTip() == both,
+            "closing the panel immediately returns F8 to Pin");
+    require(drawing.setShortcuts(cycle, previous) && settings.setAllShortcutsAtomic(original),
+            "restore toolbar shortcuts");
+}
+
 void screenshotActionTooltipsUseConfiguredShortcuts() {
     ScreenshotToolPalette::Options options;
     options.showHistoryActions = true;
@@ -4606,6 +4651,15 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
                 copy->toolTip() ==
                     shortcutTooltip(QStringLiteral("Copy to clipboard"), {QStringLiteral("Enter")}),
             "the screenshot badge keeps Enter alongside two, one or zero configurable shortcuts");
+    const auto enter = QStringLiteral("Enter");
+    const auto undoId = QStringLiteral("undo");
+    require(shortcutSettings.setShortcuts(undoId, {enter}) &&
+                undo->toolTip() == shortcutTooltip(QStringLiteral("Undo"), {enter}) &&
+                copy->toolTip() == QStringLiteral("Copy to clipboard"),
+            "an explicit Undo shortcut must remove the implicit Copy badge immediately");
+    require(shortcutSettings.setShortcuts(undoId, originalShortcuts.value(undoId)) &&
+                copy->toolTip() == shortcutTooltip(QStringLiteral("Copy to clipboard"), {enter}),
+            "restoring Undo must restore the implicit Copy badge");
     require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"),
                                           {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
             "pin shortcut fixture must support a non-default mapping");
@@ -4660,6 +4714,14 @@ void screenshotActionTooltipsFollowStorageChangesWithoutRetranslation() {
         shortcutSettings.allShortcuts();
     const snow_shot::shortcuts::ShortcutBindingMap originalDrawingShortcuts =
         drawingSettings.allShortcuts();
+    auto* copy = controlWithTooltip(palette, "Copy to clipboard");
+    const auto label = QStringLiteral("Copy to clipboard");
+    const auto ctrlC = QStringLiteral("Ctrl+C");
+    const auto enter = QStringLiteral("Enter");
+    require(copy && drawingSettings.setShortcuts(QStringLiteral("shape"), {enter}) &&
+                shape->toolTip() == shortcutTooltip(QStringLiteral("Shape"), {enter}) &&
+                copy->toolTip() == shortcutTooltip(label, {ctrlC}),
+            "an annotation override must move the Enter hint from Copy to Shape");
     require(
         shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"), {QStringLiteral("Alt+F")}),
         "pin shortcut fixture must support a non-default mapping");
@@ -4667,9 +4729,28 @@ void screenshotActionTooltipsFollowStorageChangesWithoutRetranslation() {
             "shape shortcut fixture must support a non-default mapping");
     require(pin->toolTip() ==
                     shortcutTooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Alt+F")}) &&
+                copy->toolTip() == shortcutTooltip(label, {ctrlC, enter}) &&
                 shape->toolTip() ==
                     shortcutTooltip(QStringLiteral("Shape"), {QStringLiteral("Ctrl+2")}),
             "toolbar tooltips must follow storage changes without a retranslation event");
+    const auto shared = QStringLiteral("F6");
+    const auto pinLabel = QStringLiteral("Pin to screen");
+    const auto shapeLabel = QStringLiteral("Shape");
+    const auto pinAlias = QStringLiteral("Alt+F");
+    const auto shapeAlias = QStringLiteral("Ctrl+2");
+    require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"), {pinAlias, shared}) &&
+                drawingSettings.setShortcuts(QStringLiteral("shape"), {shapeAlias, shared}) &&
+                pin->toolTip() == shortcutTooltip(pinLabel, {pinAlias, shared}) &&
+                shape->toolTip() == shortcutTooltip(shapeLabel, {shapeAlias}),
+            "before editing only Pin advertises the shared shortcut");
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Shape);
+    require(pin->toolTip() == shortcutTooltip(pinLabel, {pinAlias}) &&
+                shape->toolTip() == shortcutTooltip(shapeLabel, {shapeAlias, shared}),
+            "editing moves only the shared shortcut badge to Shape");
+    palette.clearActiveTool();
+    require(pin->toolTip() == shortcutTooltip(pinLabel, {pinAlias, shared}) &&
+                shape->toolTip() == shortcutTooltip(shapeLabel, {shapeAlias}),
+            "leaving editing restores the original shortcut badges");
     require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"), {}),
             "pin shortcut fixture must support clearing the mapping");
     require(pin->toolTip() == QStringLiteral("Pin to screen"),
@@ -10712,6 +10793,13 @@ void annotationShortcutCyclesPrimaryOptions() {
                 palette.creationStyleDefaults().rectangle.shape ==
                     SnowCanvasRectangleShape::Diamond,
             "cycling Shape must skip a disabled option and update its creation style");
+    auto* rectangle = buttonWithLabel("Rectangle");
+    require(rectangle, "Shape must expose the Rectangle option");
+    rectangle->setEnabled(false);
+    require(palette.toolOptionsShortcutContext() && !palette.canActivateDrawingShortcut(shortcut),
+            "a Shape panel with one usable option still reserves its shortcut");
+    rectangle->setEnabled(true);
+    ellipse->setEnabled(true);
 
     palette.setActiveTool(Tool::Distance);
     using Unit = SnowCanvasDistanceUnit;
@@ -10743,7 +10831,8 @@ void annotationShortcutCyclesPrimaryOptions() {
                 !palette.activateDrawingShortcut(shortcut),
             "cycling is inapplicable when the style toolbar is hidden");
     palette.setActiveTool(Tool::Text);
-    require(!palette.canActivateDrawingShortcut(shortcut) &&
+    require(!palette.toolOptionsShortcutContext() &&
+                !palette.canActivateDrawingShortcut(shortcut) &&
                 !palette.activateDrawingShortcut(shortcut),
             "unsupported tools must leave the shortcut unhandled");
 }
@@ -25174,6 +25263,7 @@ int main(int argc, char** argv) try {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--screenshot-actions-tooltips-only"))) {
+        multiRegionShortcutsRefreshWithoutChangingTools();
         screenshotActionTooltipsUseConfiguredShortcuts();
         screenshotActionTooltipsFollowStorageChangesWithoutRetranslation();
         moveToolPresentationUsesTheOwningShortcutScope();

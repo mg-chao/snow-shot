@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTINTERACTIONSTATE_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTINTERACTIONSTATE_H
 
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/presentation/screenshotrecognitionmode.h"
 #include "snow_shot/presentation/screenshotselectiongeometry.h"
 #include "snow_shot/presentation/screenshotselectioneffectgeometry.h"
@@ -183,6 +184,8 @@ class ScreenshotInteractionState final {
     selectionViewport(const ScreenshotSelectionModel& selection,
                       std::optional<QRect> scrollingViewport = std::nullopt) const;
     [[nodiscard]] bool selecting() const;
+    [[nodiscard]] snow_shot::shortcuts::LocalShortcutContext
+    shortcutContext(bool multiRegionEditing, bool toolOptions) const;
     [[nodiscard]] bool preselectionActive(const ScreenshotSelectionModel& selection) const;
     [[nodiscard]] bool cursorMovementEnabled() const;
     [[nodiscard]] bool guidesAvailable() const;

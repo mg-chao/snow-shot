@@ -85,6 +85,8 @@ void ScreenshotToolbarPresenter::repositionForContentChange(
 void ScreenshotToolbarPresenter::updateSelectionToolbarState(
     const ScreenshotToolbarPresentationState& state, bool reposition) {
     if (auto* toolbar = m_overlayCoordinator.toolbar()) {
+        if (auto* palette = toolbar->palette())
+            palette->setScreenshotShortcutContext(state.shortcutContext);
         toolbar->setSelectionBackgroundOpacityState(state.backgroundOpacityPercent,
                                                     state.backgroundOpacityAvailable);
         toolbar->setSelectionBackgroundBlurPercent(state.backgroundBlurPercent);

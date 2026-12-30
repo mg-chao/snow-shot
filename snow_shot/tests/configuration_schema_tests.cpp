@@ -2,6 +2,7 @@
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/shortcutmigration.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/shortcuts/screenshotshortcut.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
@@ -509,6 +510,31 @@ void nativeDefaultsRemainIntact(const QString& movies, const QString& pictures) 
 #endif
 }
 
+void shortcutDefaultsRespectBindingRules() {
+    for (const auto& entry : ConfigurationSchema::entries()) {
+        if (entry.valueKind != snow_shot::storage::ConfigurationValueKind::ShortcutList)
+            continue;
+        bool valid = false;
+        bool changed = false;
+        const auto bindings =
+            ConfigurationSchema::shortcutBindings(entry.key, entry.defaultValue, &valid, &changed);
+        require(valid && !changed &&
+                    snow_shot::shortcuts::shortcutBindingsToJson(bindings) == entry.defaultValue,
+                "factory shortcuts must load without dropping or rewriting bindings");
+    }
+    const auto constrain =
+        QStringLiteral("screenshot_shortcuts/keep_selection_width_and_height_consistent");
+    const QJsonArray shift{QStringLiteral("Shift")};
+    const auto defaults = ConfigurationSchema::shortcutBindings(
+        constrain, ConfigurationSchema::defaultValue(constrain));
+    require(defaults.size() == 1 && defaults.first().portableText == QStringLiteral("Shift") &&
+                defaults == ConfigurationSchema::shortcutBindings(constrain, shift) &&
+                ConfigurationSchema::shortcutBindings(QStringLiteral("global_shortcuts/screenshot"),
+                                                      shift)
+                    .isEmpty(),
+            "standalone Shift is a selection default and cannot be a global shortcut");
+}
+
 void cloudSyncConfiguration() {
     using namespace snow_shot::storage;
     const auto& keys = cloudSettingKeys();
@@ -518,17 +544,34 @@ void cloudSyncConfiguration() {
         ConfigurationSchema::currentVersion() == 14 &&
             ConfigurationSchema::defaultValue(copy) ==
                 ConfigurationSchema::normalize(copy, QJsonArray{QStringLiteral("Ctrl+C")}).value,
-        "v14 reserves Enter and leaves only Ctrl+C in the Copy setting");
+        "the implicit screenshot Enter must stay out of the shared Copy default");
+    QMap<snow_shot::shortcuts::LocalShortcutCategory, int> counts;
+    for (const auto& action : snow_shot::shortcuts::localShortcuts()) {
+        const auto key = action.key();
+        if (const auto* entry = ConfigurationSchema::entry(key)) {
+            if (action.category == snow_shot::shortcuts::LocalShortcutCategory::WindowsContextMenu)
+                continue;
+            require(unique.contains(key) && cloudSettingPlatformSpecific(key) &&
+                        entry->valueKind == ConfigurationValueKind::ShortcutList,
+                    "all application shortcuts retain platform-specific cloud keys");
+            ++counts[action.category];
+        }
+    }
+    using Category = snow_shot::shortcuts::LocalShortcutCategory;
+    require(counts.value(Category::General) == 12 && counts.value(Category::Annotation) == 21 &&
+                counts.value(Category::ImageRecognition) ==
+                    (snow_shot::app::edition::isMini ? 2 : 5),
+            "Full and Mini expose every shortcut in the appropriate settings category");
     QSet<QString> registered;
-    for (const auto& action : snow_shot::shortcuts::screenshotShortcuts) {
+    for (const auto& action : snow_shot::shortcuts::screenshotShortcuts()) {
         require(!registered.contains(action.key()) &&
                     action.targets != snow_shot::shortcuts::ShortcutTargets{},
                 "each shortcut has one registration descriptor with at least one target");
         registered.insert(action.key());
-        if (action.section != snow_shot::shortcuts::ShortcutSection::Shared)
+        if (action.category != snow_shot::shortcuts::LocalShortcutCategory::General)
             continue;
         const auto id = action.id;
-        const auto key = QStringLiteral("screenshot_shortcuts/") + id;
+        const auto key = action.key();
         const auto old = QStringLiteral("pin_to_screen_shortcuts/") + id;
         require(unique.contains(key) && cloudSettingPlatformSpecific(key) &&
                     ConfigurationSchema::contains(key) && !unique.contains(old) &&
@@ -1045,6 +1088,7 @@ int main(int argc, char** argv) {
     translationTextSizeIsValidatedAndPersisted();
 #endif
     nativeDefaultsRemainIntact(movies, pictures);
+    shortcutDefaultsRespectBindingRules();
     entryReferencesAndCopiesRemainIndependent();
     desktopToolLayouts();
     cloudSyncConfiguration();

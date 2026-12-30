@@ -2208,10 +2208,6 @@
             <translation>Автозапуск</translation>
         </message>
         <message>
-            <source>Available in all three windows. Enter also copies in the screenshot window</source>
-            <translation>Доступно во всех трёх окнах. В окне скриншота для копирования также можно нажать Enter</translation>
-        </message>
-        <message>
             <source>Available in screenshots and Image editing</source>
             <translation>Доступно при создании скриншотов и редактировании изображений</translation>
         </message>
@@ -2414,6 +2410,10 @@
         <message>
             <source>Center right</source>
             <translation>Справа по центру</translation>
+        </message>
+        <message>
+            <source>Change the shortcut for %1 or %2 before removing %3</source>
+            <translation>Прежде чем удалить %3, измените сочетание клавиш для «%1» или «%2»</translation>
         </message>
         <message>
             <source>Check automatically</source>
@@ -3336,10 +3336,6 @@
             <translation>Экспортировать результат распознавания как изображение</translation>
         </message>
         <message>
-            <source>Export recording content</source>
-            <translation>Экспортировать запись</translation>
-        </message>
-        <message>
             <source>Export settings</source>
             <translation>Экспорт настроек</translation>
         </message>
@@ -3482,6 +3478,10 @@
         <message>
             <source>General</source>
             <translation>Общие</translation>
+        </message>
+        <message>
+            <source>General action shortcut</source>
+            <translation>Сочетание клавиш для общего действия</translation>
         </message>
         <message>
             <source>General actions</source>
@@ -3654,6 +3654,10 @@
         <message>
             <source>Image recognition</source>
             <translation>Распознавание изображений</translation>
+        </message>
+        <message>
+            <source>Image recognition shortcut</source>
+            <translation>Сочетание клавиш для распознавания изображений</translation>
         </message>
         <message>
             <source>Image rendering</source>
@@ -5248,6 +5252,14 @@
             <translation>Задать уровни масштаба в процентах для колеса мыши</translation>
         </message>
         <message>
+            <source>Set up to two shortcuts for this annotation action</source>
+            <translation>Задайте до двух сочетаний клавиш для этого действия разметки</translation>
+        </message>
+        <message>
+            <source>Set up to two shortcuts for this image recognition action</source>
+            <translation>Задайте до двух сочетаний клавиш для этого действия распознавания изображений</translation>
+        </message>
+        <message>
             <source>Set up to two shortcuts for this pinned window action</source>
             <translation>Назначьте до двух сочетаний клавиш для этого действия с закреплённым окном</translation>
         </message>
@@ -5258,10 +5270,6 @@
         <message>
             <source>Set up to two shortcuts for this screenshot action</source>
             <translation>Назначьте до двух сочетаний клавиш для этого действия со скриншотом</translation>
-        </message>
-        <message>
-            <source>Set up to two shortcuts for this screenshot annotation tool</source>
-            <translation>Назначьте до двух сочетаний клавиш для этого инструмента разметки скриншота</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -5296,10 +5304,6 @@
             <translation>Общие настройки экспорта изображений для окон скриншотов и закреплённых окон</translation>
         </message>
         <message>
-            <source>Shared shortcut</source>
-            <translation>Общая горячая клавиша</translation>
-        </message>
-        <message>
             <source>Sharp</source>
             <translation>Резкое</translation>
         </message>
@@ -5310,10 +5314,6 @@
         <message>
             <source>Shortcut hint opacity</source>
             <translation>Непрозрачность подсказок горячих клавиш</translation>
-        </message>
-        <message>
-            <source>Shortcut keys for annotation tools</source>
-            <translation>Горячие клавиши инструментов разметок</translation>
         </message>
         <message>
             <source>Shortcut keys for image recognition tools</source>
@@ -5332,8 +5332,12 @@
             <translation>Горячие клавиши для инструментов скриншота и выделения</translation>
         </message>
         <message>
-            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
-            <translation>Общие горячие клавиши для скриншотов, закреплённых изображений и редактора изображений</translation>
+            <source>Shortcuts for actions available in multiple windows</source>
+            <translation>Сочетания клавиш для действий, доступных в нескольких окнах</translation>
+        </message>
+        <message>
+            <source>Shortcuts for drawing tools, Undo and Redo</source>
+            <translation>Сочетания клавиш для инструментов рисования и команд «Отменить» и «Повторить»</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>
@@ -5630,6 +5634,10 @@
         <message>
             <source>Stitch selected images</source>
             <translation>Склеить выбранные изображения</translation>
+        </message>
+        <message>
+            <source>Stop recording</source>
+            <translation>Остановить запись</translation>
         </message>
         <message>
             <source>Storage and privacy</source>
@@ -6336,13 +6344,17 @@
             <translation>%1 (%2 с)</translation>
         </message>
         <message>
+            <source>%1 shortcut</source>
+            <translation>Горячая клавиша для «%1»</translation>
+        </message>
+        <message>
             <source>%1: %2</source>
             <translation>%1: %2</translation>
         </message>
         <message>
-            <source>&lt;p&gt;Global shortcuts let you trigger configured actions at any time, from any application. If you only want to trigger an action within the screenshot window, configure it under %1 instead.&lt;/p&gt;</source>
+            <source>&lt;p&gt;Global shortcuts work in any app. To use shortcuts only in Snow Shot, configure %1.&lt;/p&gt;</source>
             <extracomment>%1 is a link to the Application shortcuts settings page.</extracomment>
-            <translation>&lt;p&gt;Глобальные горячие клавиши позволяют выполнять настроенные действия в любое время из любого приложения. Если действие нужно выполнять только в окне создания снимка экрана, настройте его в разделе «%1».&lt;/p&gt;</translation>
+            <translation>&lt;p&gt;Глобальные горячие клавиши работают в любом приложении. Для работы только в Snow Shot настройте «%1».&lt;/p&gt;</translation>
         </message>
         <message>
             <source>Already used by another application or action</source>
@@ -6351,6 +6363,10 @@
         <message>
             <source>Cancel</source>
             <translation>Отмена</translation>
+        </message>
+        <message>
+            <source>Could not save shortcuts. Check the assignments and try again</source>
+            <translation>Не удалось сохранить сочетания клавиш. Проверьте назначения и повторите попытку</translation>
         </message>
         <message>
             <source>Delay: %1 seconds</source>
@@ -6389,6 +6405,10 @@ Change the shortcut and try again</source>
             <translation>Зарегистрировано частично</translation>
         </message>
         <message>
+            <source>Reassign</source>
+            <translation>Переназначить</translation>
+        </message>
+        <message>
             <source>Registered</source>
             <translation>Зарегистрировано</translation>
         </message>
@@ -6403,10 +6423,6 @@ Change the shortcut and try again</source>
         <message>
             <source>Set access key for "%1"</source>
             <translation>Назначить клавишу доступа для «%1»</translation>
-        </message>
-        <message>
-            <source>Set shortcut for "%1"</source>
-            <translation>Назначить сочетание клавиш для «%1»</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable

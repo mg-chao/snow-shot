@@ -1,3 +1,4 @@
+#include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/presentation/shortcutupdates.h"
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "widgets/detail/window_modality.h"
@@ -1141,6 +1142,30 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
     snow_shot::presentation::addWindowCloseShortcut(*m_shortcutManager, this,
                                                     [this] { requestUserClose(); });
 #endif
+    m_shortcutManager->setLocalShortcutContext(
+        this, [this]() -> snow_shot::shortcuts::LocalShortcutContext {
+            using Context = snow_shot::shortcuts::LocalShortcutContext;
+            if (isLiveWindow())
+                return Context::PinnedLive;
+            if (animatedImage())
+                return Context::PinnedPlayback;
+            if (!editModeActive())
+                return Context::PinnedView;
+            const auto* toolbar = m_editController->toolbarWindow();
+            return {Context::PinnedEditing, toolbar && toolbar->palette() &&
+                                                toolbar->palette()->toolOptionsShortcutContext()};
+        });
+    const auto bindLocal = [this](const QString& id, ShortcutManager::Binding binding) {
+        const auto* command = snow_shot::shortcuts::pinnedShortcut(id);
+        // A missing live frame or crop temporarily disables the command without
+        // releasing its binding to a lower-priority pin action.
+        binding.canActivate = [this, id,
+                               allowed = std::move(binding.canActivate)](const auto& context) {
+            return liveCommandAllowed(id) && allowed(context);
+        };
+        m_pinnedShortcutBindings.insert(
+            id, m_shortcutManager->addLocalBinding(this, command, std::move(binding)));
+    };
     const auto localCommandsAllowed = [this](const ShortcutManager::ActivationContext& context,
                                              bool allowRecognitionEditor = false) {
         // Qt can omit a tool window from its dialog's native transient-parent chain.
@@ -1176,7 +1201,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
     };
     ShortcutManager::Binding recognition;
     recognition.id = QStringLiteral("pinned.text_recognition");
-    recognition.priority = ShortcutManager::StandardPriority::WindowCommand;
     recognition.canActivate = [this, localCommandsAllowed](const auto& context) {
         return localCommandsAllowed(context) &&
                recognitionModeAvailable(
@@ -1186,12 +1210,10 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         toggleTextRecognitionResults();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("text_recognition"),
-                                    m_shortcutManager->addBinding(this, std::move(recognition)));
+    bindLocal(QStringLiteral("text_recognition"), std::move(recognition));
 
     ShortcutManager::Binding copyRecognition;
     copyRecognition.id = QStringLiteral("pinned.text_recognition_copy");
-    copyRecognition.priority = ShortcutManager::StandardPriority::ScreenshotShortcut;
     copyRecognition.canActivate = [this, localCommandsAllowed](const auto& context) {
         return m_firstContentFramePublished && localCommandsAllowed(context, true) &&
                recognitionModeAvailable(
@@ -1201,9 +1223,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         copyRecognizedText();
         return true;
     };
-    m_pinnedShortcutBindings.insert(
-        QStringLiteral("text_recognition_copy"),
-        m_shortcutManager->addBinding(this, std::move(copyRecognition)));
+    bindLocal(QStringLiteral("text_recognition_copy"), std::move(copyRecognition));
 
     for (const QString& id :
          {QStringLiteral("toggle_playback"), QStringLiteral("next_frame"),
@@ -1211,7 +1231,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
           QStringLiteral("increase_playback_speed"), QStringLiteral("reset_playback_speed")}) {
         ShortcutManager::Binding binding;
         binding.id = QStringLiteral("pinned.") + id;
-        binding.priority = ShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = [this, localCommandsAllowed](const auto& context) {
             return animatedImage() && m_firstContentFramePublished && localCommandsAllowed(context);
         };
@@ -1219,24 +1238,21 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
             executeAnimationCommand(id);
             return true;
         };
-        m_pinnedShortcutBindings.insert(id,
-                                        m_shortcutManager->addBinding(this, std::move(binding)));
+        bindLocal(id, std::move(binding));
     }
 
-    const auto bindCopy = [this, localCommandsAllowed](const QString& key, const QString& id,
-                                                       auto copy,
-                                                       Trigger trigger = Trigger::Command) {
+    const auto bindCopy = [&bindLocal, localCommandsAllowed](const QString& key, const QString& id,
+                                                             auto copy,
+                                                             Trigger trigger = Trigger::Command) {
         ShortcutManager::Binding binding;
         binding.id = id;
         binding.activationTrigger = trigger;
-        binding.priority = ShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = localCommandsAllowed;
         binding.activate = [copy](const auto&) {
             copy();
             return true;
         };
-        m_pinnedShortcutBindings.insert(key,
-                                        m_shortcutManager->addBinding(this, std::move(binding)));
+        bindLocal(key, std::move(binding));
     };
     bindCopy(QStringLiteral("copy_to_clipboard"), QStringLiteral("pinned.copy_current"),
              [this] { copyCurrentViewport(); });
@@ -1248,7 +1264,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding copyText;
     copyText.id = QStringLiteral("pinned.copy_text");
-    copyText.priority = ShortcutManager::StandardPriority::WindowCommand;
     copyText.canActivate = [this, localCommandsAllowed](const auto& context) {
         return localCommandsAllowed(context) && hasBatchClipboardText(commandWindows());
     };
@@ -1256,12 +1271,11 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         copyPinnedWindowText(commandWindows());
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("copy_text_to_clipboard"),
-                                    m_shortcutManager->addBinding(this, std::move(copyText)));
+    bindLocal(QStringLiteral("copy_text_to_clipboard"), std::move(copyText));
 
     ShortcutManager::Binding paste;
     paste.id = QStringLiteral("pinned.paste");
-    paste.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Paste);
+    paste.shortcuts = snow_shot::shortcuts::pasteShortcuts();
     paste.priority = ShortcutManager::StandardPriority::WindowCommand;
     paste.canActivate = [this, localCommandsAllowed](const auto& context) {
         return !isLiveWindow() && m_firstContentFramePublished && !m_originalImage.isNull() &&
@@ -1275,29 +1289,24 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding print;
     print.id = QStringLiteral("pinned.print");
-    print.priority = ShortcutManager::StandardPriority::WindowCommand;
     print.canActivate = localCommandsAllowed;
     print.activate = [this](const auto&) {
         printContent();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("print"),
-                                    m_shortcutManager->addBinding(this, std::move(print)));
+    bindLocal(QStringLiteral("print"), std::move(print));
 
     ShortcutManager::Binding openWith;
     openWith.id = QStringLiteral("pinned.open_in_another_app");
-    openWith.priority = ShortcutManager::StandardPriority::WindowCommand;
     openWith.canActivate = localCommandsAllowed;
     openWith.activate = [this](const auto&) {
         openInAnotherApp();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("open_in_another_app"),
-                                    m_shortcutManager->addBinding(this, std::move(openWith)));
+    bindLocal(QStringLiteral("open_in_another_app"), std::move(openWith));
 
     ShortcutManager::Binding upload;
     upload.id = QStringLiteral("pinned.upload_to_cloud");
-    upload.priority = ShortcutManager::StandardPriority::WindowCommand;
     upload.canActivate = [this, localCommandsAllowed](const auto& context) {
         return localCommandsAllowed(context) && !isClosing() && !m_cloudUploadPreparing &&
                !m_cloudUploadJob && !m_printPending && !property("saveDialogOpen").toBool() &&
@@ -1307,23 +1316,19 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         uploadToCloud();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("upload_to_cloud"),
-                                    m_shortcutManager->addBinding(this, std::move(upload)));
+    bindLocal(QStringLiteral("upload_to_cloud"), std::move(upload));
 
     ShortcutManager::Binding save;
     save.id = QStringLiteral("pinned.save_as_file");
-    save.priority = ShortcutManager::StandardPriority::WindowCommand;
     save.canActivate = localCommandsAllowed;
     save.activate = [this](const auto&) {
         saveAsFile();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("save_as_file"),
-                                    m_shortcutManager->addBinding(this, std::move(save)));
+    bindLocal(QStringLiteral("save_as_file"), std::move(save));
 
     ShortcutManager::Binding quick;
     quick.id = QStringLiteral("pinned.quick_save");
-    quick.priority = ShortcutManager::StandardPriority::WindowCommand;
     quick.canActivate = [this, localCommandsAllowed](const auto& context) {
         return localCommandsAllowed(context) && !isLiveWindow() && !m_quickSavePending &&
                !m_recognitionSavePending && !QApplication::activeModalWidget() &&
@@ -1334,22 +1339,19 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         quickSave();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("quick_save"),
-                                    m_shortcutManager->addBinding(this, std::move(quick)));
+    bindLocal(QStringLiteral("quick_save"), std::move(quick));
 
-    const auto bindDisplayedAction = [this, localCommandsAllowed](const QString& id,
-                                                                  DisplayedAction action) {
-        ShortcutManager::Binding binding;
-        binding.id = QStringLiteral("pinned.") + id;
-        binding.priority = ShortcutManager::StandardPriority::WindowCommand;
-        binding.canActivate = [this, action, localCommandsAllowed](const auto& context) {
-            return localCommandsAllowed(context) &&
-                   displayedActionAvailable(action, displayedPinnedWindows());
+    const auto bindDisplayedAction =
+        [this, &bindLocal, localCommandsAllowed](const QString& id, DisplayedAction action) {
+            ShortcutManager::Binding binding;
+            binding.id = QStringLiteral("pinned.") + id;
+            binding.canActivate = [this, action, localCommandsAllowed](const auto& context) {
+                return localCommandsAllowed(context) &&
+                       displayedActionAvailable(action, displayedPinnedWindows());
+            };
+            binding.activate = [this, action](const auto&) { return runDisplayedAction(action); };
+            bindLocal(id, std::move(binding));
         };
-        binding.activate = [this, action](const auto&) { return runDisplayedAction(action); };
-        m_pinnedShortcutBindings.insert(id,
-                                        m_shortcutManager->addBinding(this, std::move(binding)));
-    };
     bindDisplayedAction(QStringLiteral("batch_select_all"), DisplayedAction::SelectAll);
     bindDisplayedAction(QStringLiteral("batch_image_stitching"), DisplayedAction::Stitch);
     bindDisplayedAction(QStringLiteral("batch_copy_files_to_clipboard"),
@@ -1358,17 +1360,14 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 
     ShortcutManager::Binding drawing;
     drawing.id = QStringLiteral("pinned.drawing_mode");
-    drawing.priority = ShortcutManager::StandardPriority::WindowCommand;
     drawing.canActivate = [this, localCommandsAllowed](const auto& context) {
         return localCommandsAllowed(context) && canEnterEditMode();
     };
     drawing.activate = [this](const auto&) { return toggleEditMode(); };
-    m_pinnedShortcutBindings.insert(QStringLiteral("drawing_mode"),
-                                    m_shortcutManager->addBinding(this, std::move(drawing)));
+    bindLocal(QStringLiteral("drawing_mode"), std::move(drawing));
 
     ShortcutManager::Binding resizeWindow;
     resizeWindow.id = QStringLiteral("pinned.resize_window");
-    resizeWindow.priority = ShortcutManager::StandardPriority::ScreenshotShortcut;
     resizeWindow.canActivate = [this, localCommandsAllowed](const auto& context) {
         return localCommandsAllowed(context) && m_editController != nullptr &&
                m_editController->editMode() && m_editController->toolbarWindow() != nullptr &&
@@ -1380,42 +1379,34 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
                m_editController->toolbarWindow()->palette()->activateToolShortcut(
                    ScreenshotToolPalette::Tool::Move);
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("resize_window"),
-                                    m_shortcutManager->addBinding(this, std::move(resizeWindow)));
+    bindLocal(QStringLiteral("resize_window"), std::move(resizeWindow));
 
     ShortcutManager::Binding thumbnail;
     thumbnail.id = QStringLiteral("pinned.thumbnail_mode");
-    thumbnail.priority = ShortcutManager::StandardPriority::WindowCommand;
     thumbnail.canActivate = localCommandsAllowed;
     thumbnail.activate = [this](const auto&) { return setThumbnailMode(!m_thumbnailMode); };
-    m_pinnedShortcutBindings.insert(QStringLiteral("thumbnail_mode"),
-                                    m_shortcutManager->addBinding(this, std::move(thumbnail)));
+    bindLocal(QStringLiteral("thumbnail_mode"), std::move(thumbnail));
 
     ShortcutManager::Binding hideToTop;
     hideToTop.id = QStringLiteral("pinned.hide_to_top");
-    hideToTop.priority = ShortcutManager::StandardPriority::WindowCommand;
     hideToTop.canActivate = localCommandsAllowed;
     hideToTop.activate = [this](const auto&) {
         toggleHideToTop();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("hide_to_top"),
-                                    m_shortcutManager->addBinding(this, std::move(hideToTop)));
+    bindLocal(QStringLiteral("hide_to_top"), std::move(hideToTop));
 
     ShortcutManager::Binding clickThrough;
     clickThrough.id = QStringLiteral("pinned.toggle_click_through");
-    clickThrough.priority = ShortcutManager::StandardPriority::WindowCommand;
     clickThrough.canActivate = localCommandsAllowed;
     clickThrough.activate = [this](const auto&) {
         toggleClickThrough();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("toggle_click_through"),
-                                    m_shortcutManager->addBinding(this, std::move(clickThrough)));
+    bindLocal(QStringLiteral("toggle_click_through"), std::move(clickThrough));
 
     ShortcutManager::Binding lock;
     lock.id = QStringLiteral("pinned.toggle_lock");
-    lock.priority = ShortcutManager::StandardPriority::WindowCommand;
     lock.canActivate = [this, localCommandsAllowed](const auto& context) {
         return localCommandsAllowed(context) &&
                (m_recognitionSession == nullptr || !m_recognitionSession->editing());
@@ -1424,65 +1415,54 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         toggleLockMode();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("toggle_lock"),
-                                    m_shortcutManager->addBinding(this, std::move(lock)));
+    bindLocal(QStringLiteral("toggle_lock"), std::move(lock));
 
     ShortcutManager::Binding alwaysOnTop;
     alwaysOnTop.id = QStringLiteral("pinned.always_on_top");
-    alwaysOnTop.priority = ShortcutManager::StandardPriority::ContextualFallback;
     alwaysOnTop.canActivate = localCommandsAllowed;
     alwaysOnTop.activate = [this](const auto&) {
         toggleAlwaysOnTop();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("always_on_top"),
-                                    m_shortcutManager->addBinding(this, std::move(alwaysOnTop)));
+    bindLocal(QStringLiteral("always_on_top"), std::move(alwaysOnTop));
 
     ShortcutManager::Binding showBorder;
     showBorder.id = QStringLiteral("pinned.show_border");
-    showBorder.priority = ShortcutManager::StandardPriority::ContextualFallback;
     showBorder.canActivate = localCommandsAllowed;
     showBorder.activate = [this](const auto&) {
         toggleShowBorder();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("show_border"),
-                                    m_shortcutManager->addBinding(this, std::move(showBorder)));
+    bindLocal(QStringLiteral("show_border"), std::move(showBorder));
 
     ShortcutManager::Binding showShadow;
     showShadow.id = QStringLiteral("pinned.show_shadow");
-    showShadow.priority = ShortcutManager::StandardPriority::ContextualFallback;
     showShadow.canActivate = localCommandsAllowed;
     showShadow.activate = [this](const auto&) {
         toggleShowShadow();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("show_shadow"),
-                                    m_shortcutManager->addBinding(this, std::move(showShadow)));
+    bindLocal(QStringLiteral("show_shadow"), std::move(showShadow));
 
     ShortcutManager::Binding closeWindow;
     closeWindow.id = QStringLiteral("pinned.close");
     closeWindow.activationTrigger = Trigger::Release;
-    closeWindow.priority = ShortcutManager::StandardPriority::WindowCommand + 1;
     closeWindow.canActivate = localCommandsAllowed;
     closeWindow.activate = [this](const auto&) {
         requestUserClose();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("close_window"),
-                                    m_shortcutManager->addBinding(this, std::move(closeWindow)));
+    bindLocal(QStringLiteral("close_window"), std::move(closeWindow));
 
     ShortcutManager::Binding destroyWindow;
     destroyWindow.id = QStringLiteral("pinned.destroy");
     destroyWindow.activationTrigger = Trigger::Release;
-    destroyWindow.priority = ShortcutManager::StandardPriority::WindowCommand + 1;
     destroyWindow.canActivate = localCommandsAllowed;
     destroyWindow.activate = [this](const auto&) {
         confirmDestroy();
         return true;
     };
-    m_pinnedShortcutBindings.insert(QStringLiteral("destroy_window"),
-                                    m_shortcutManager->addBinding(this, std::move(destroyWindow)));
+    bindLocal(QStringLiteral("destroy_window"), std::move(destroyWindow));
 
     const struct {
         const char* id;
@@ -1502,7 +1482,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         const QString actionId = QString::fromLatin1(id);
         ShortcutManager::Binding binding;
         binding.id = QStringLiteral("pinned.") + actionId;
-        binding.priority = ShortcutManager::StandardPriority::ContextualFallback;
         if (command == MenuCommand::CloseOtherWindows || command == MenuCommand::CloseAllWindows)
             binding.activationTrigger = Trigger::Release;
         binding.canActivate = [this, command, localCommandsAllowed](const auto& context) {
@@ -1517,8 +1496,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
                 return openImageOutputInEditor();
             return executeMenuCommand(command);
         };
-        m_pinnedShortcutBindings.insert(actionId,
-                                        m_shortcutManager->addBinding(this, std::move(binding)));
+        bindLocal(actionId, std::move(binding));
     }
 
     const char* imageCommands[] = {
@@ -1529,14 +1507,11 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         const QString actionId = QString::fromLatin1(command);
         ShortcutManager::Binding binding;
         binding.id = QStringLiteral("pinned.") + actionId;
-        // Drawing tools keep their configured keys while the editor is active.
-        binding.priority = ShortcutManager::StandardPriority::ContextualFallback;
         binding.canActivate = [this, localCommandsAllowed, actionId](const auto& context) {
             return localCommandsAllowed(context) && imageCommandAvailable(actionId);
         };
         binding.activate = [this, actionId](const auto&) { return executeImageCommand(actionId); };
-        m_pinnedShortcutBindings.insert(actionId,
-                                        m_shortcutManager->addBinding(this, std::move(binding)));
+        bindLocal(actionId, std::move(binding));
     }
 
     snow_shot::presentation::CursorMovementShortcuts cursorMovement;
@@ -1556,7 +1531,6 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
             return moveCursorOnePixel(combined);
         });
         binding.id = QStringLiteral("pinned.") + actionId;
-        binding.priority = ShortcutManager::StandardPriority::ScreenshotShortcut;
         binding.canActivate = [this, localCommandsAllowed](const auto& context) {
             const bool canvasColorSampling =
                 m_editController != nullptr && m_editController->canvasColorSamplingActive();
@@ -1566,8 +1540,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         binding.canActivateOutsideScope = [this](const auto&) {
             return m_editController != nullptr && m_editController->canvasColorSamplingActive();
         };
-        m_pinnedShortcutBindings.insert(actionId,
-                                        m_shortcutManager->addBinding(this, std::move(binding)));
+        bindLocal(actionId, std::move(binding));
     }
 
     ShortcutManager::Binding selectAll;
@@ -1625,16 +1598,7 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
 void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
     const snow_shot::storage::PinToScreenShortcutSettings settings;
     using Manager = snow_shot::presentation::WindowShortcutManager;
-    using Mode = snow_shot::storage::PinnedShortcutMode;
-    const auto mode = animatedImage() ? Mode::Playback : editModeActive() ? Mode::Edit : Mode::View;
-    auto active = settings.activeShortcuts(mode).window;
-    if (isLiveWindow()) {
-        // A live pin can gain or lose a crop without reloading shortcuts. Check it on activation.
-        active.removeIf([this](const auto& entry) {
-            return entry.key() != u"apply_crop" && entry.key() != u"cancel_crop" &&
-                   !liveCommandAllowed(entry.key());
-        });
-    }
+    const auto active = settings.windowShortcuts(m_shortcutManager->localShortcutContext());
 
     snow_shot::shortcuts::ShortcutBindingList movementBindings;
     for (auto it = m_pinnedShortcutBindings.cbegin(); it != m_pinnedShortcutBindings.cend(); ++it) {
@@ -1645,7 +1609,14 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
             movementBindings.append(shortcuts);
     }
     m_surface.platform()->setMoveShortcuts(movementBindings);
+    refreshPinnedShortcutDisplays();
+}
 
+void ScreenshotPinnedWindow::refreshPinnedShortcutDisplays() {
+    // Tool and keyboard layout changes only affect legends. Leave any pending
+    // release or held command intact while updating the menus.
+    const auto visible =
+        snow_shot::storage::visibleLocalShortcuts(m_shortcutManager->localShortcutContext());
     // Menus project the same assignments. Commands without a menu need no entry here.
     const struct {
         const char* id;
@@ -1697,17 +1668,12 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         {"reset_transform", "screenshotPinnedResetTransformAction"},
     };
     for (const auto& action : actions) {
-        const auto shortcuts = active.value(QString::fromLatin1(action.id));
+        const auto shortcuts = visible.value(QString::fromLatin1(action.id));
         m_menuShortcuts.insert(QString::fromLatin1(action.actionObjectName), shortcuts);
         if (action.selectionActionObjectName)
             m_menuShortcuts.insert(QString::fromLatin1(action.selectionActionObjectName),
                                    shortcuts);
     }
-    refreshPinnedShortcutDisplays();
-}
-
-void ScreenshotPinnedWindow::refreshPinnedShortcutDisplays() {
-    // A layout change only affects legends. Rebinding would cancel keys awaiting release.
     refreshMenuShortcutDisplays();
     emit menuShortcutDisplaysChanged();
 }

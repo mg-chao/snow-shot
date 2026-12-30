@@ -254,18 +254,27 @@ class GlobalShortcutManager::Impl {
         GlobalShortcutValidationResult validation = m_backend->validateShortcut(binding);
         validation.binding = binding;
         validation.shortcut = binding.portableText;
-        if (!validation.supported) {
+        if (!validation.supported || !owner) {
             return validation;
         }
-        if (owner) {
-            if (const auto conflictOwner = conflictingAction(*owner, binding)) {
-                auto conflict =
-                    invalidValidation(binding, GlobalShortcutFailureReason::AlreadyInUse);
-                conflict.conflictOwner = *conflictOwner;
-                return conflict;
-            }
+        const auto registered = conflictingAction(*owner, binding);
+        if (!registered)
+            return validation;
+
+        auto conflict = invalidValidation(binding, GlobalShortcutFailureReason::AlreadyInUse);
+        // The registration popup acts on the current winner alone. A transfer
+        // must also release saved contenders that would claim the key next.
+        conflict.conflictOwners.append(*registered);
+        for (const auto action : ALL_ACTIONS) {
+            if (action == *owner || action == *registered || !globalActionSupportedInBuild(action))
+                continue;
+            if (std::ranges::any_of(m_shortcuts[actionIndex(action)], [&](const auto& other) {
+                    return shortcuts::bindingsConflict(other, binding,
+                                                       shortcuts::ShortcutPolicy::Native);
+                }))
+                conflict.conflictOwners.append(action);
         }
-        return validation;
+        return conflict;
     }
 
     std::optional<GlobalShortcutAction>

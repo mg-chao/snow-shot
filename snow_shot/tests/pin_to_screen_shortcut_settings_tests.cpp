@@ -79,28 +79,27 @@ int main(int argc, char** argv) {
     require(pinned.shortcuts(QStringLiteral("show_shadow")) ==
                 snow_shot::shortcuts::ShortcutBindingList{QStringLiteral("Y")},
             "show shadow must default to Y");
-    using Mode = storage::PinnedShortcutMode;
-    const auto view = pinned.activeShortcuts(Mode::View);
-    const auto edit = pinned.activeShortcuts(Mode::Edit);
-    const auto playback = pinned.activeShortcuts(Mode::Playback);
-    require(view.window.contains(QStringLiteral("drawing_mode")) &&
-                !view.window.contains(QStringLiteral("toggle_playback")) &&
-                !view.window.contains(QStringLiteral("resize_window")) &&
-                view.editor.canvas.drawing.isEmpty() &&
-                edit.window.contains(QStringLiteral("resize_window")) &&
-                !edit.editor.canvas.drawing.isEmpty() &&
-                playback.window.contains(QStringLiteral("toggle_playback")) &&
-                !playback.window.contains(QStringLiteral("drawing_mode")) &&
-                !playback.window.contains(QStringLiteral("text_recognition")) &&
-                playback.window.contains(QStringLiteral("quick_save")),
+    using Context = snow_shot::shortcuts::LocalShortcutContext;
+    const auto view = pinned.windowShortcuts(Context::PinnedView);
+    const auto edit = pinned.windowShortcuts(Context::PinnedEditing);
+    const auto playback = pinned.windowShortcuts(Context::PinnedPlayback);
+    require(view.contains(QStringLiteral("drawing_mode")) &&
+                !view.contains(QStringLiteral("toggle_playback")) &&
+                !view.contains(QStringLiteral("resize_window")) &&
+
+                edit.contains(QStringLiteral("resize_window")) &&
+                !storage::pinnedEditorShortcuts().canvas.drawing.isEmpty() &&
+                playback.contains(QStringLiteral("toggle_playback")) &&
+                !playback.contains(QStringLiteral("drawing_mode")) &&
+                !playback.contains(QStringLiteral("text_recognition")) &&
+                playback.contains(QStringLiteral("quick_save")),
             "inactive contexts relinquish their keys while shared commands follow each pin mode");
     const auto screenshotBefore = storage::ScreenshotShortcutSettings().allShortcuts();
     const auto drawingBefore = storage::DrawingShortcutSettings().allShortcuts();
     require(!defaults.contains(QStringLiteral("print")) &&
                 screenshotBefore.value(QStringLiteral("print")) ==
                     snow_shot::shortcuts::ShortcutBindingList{QStringLiteral("Ctrl+P")} &&
-                pinned.activeShortcuts(storage::PinnedShortcutMode::View)
-                        .window.value(QStringLiteral("print")) ==
+                pinned.windowShortcuts(Context::PinnedView).value(QStringLiteral("print")) ==
                     screenshotBefore.value(QStringLiteral("print")),
             "pins read the shared Print shortcut");
     require(defaults.value(QStringLiteral("batch_image_stitching")) ==
@@ -112,7 +111,7 @@ int main(int argc, char** argv) {
         snow_shot::presentation::GlobalShortcutManager globalShortcuts;
         settings::BuiltInSettingsBackend backend(globalShortcuts);
         settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
-        constexpr auto scope = settings::SettingsLocalShortcutScope::PinToScreen;
+        constexpr auto scope = snow_shot::shortcuts::LocalShortcutCategory::PinToScreen;
         require(session.applyLocalShortcuts(scope, QStringLiteral("next_frame"),
                                             {QStringLiteral("Space")}) == false,
                 "simultaneously available playback commands reject conflicting shortcuts");
@@ -188,14 +187,12 @@ int main(int argc, char** argv) {
         }
         const QString editId = QStringLiteral("image_editing");
         const QString editKey = QStringLiteral("screenshot_shortcuts/image_editing");
-        constexpr auto shared = settings::SettingsLocalShortcutScope::Screenshot;
+        constexpr auto shared = snow_shot::shortcuts::LocalShortcutCategory::General;
         const storage::ScreenshotShortcutSettings screenshots;
         const auto savedEdit = customShortcut(unassignedShortcuts.size());
-        require(
-            session.applyLocalShortcuts(shared, editId, savedEdit) &&
-                pinned.activeShortcuts(storage::PinnedShortcutMode::View).window.value(editId) ==
-                    savedEdit,
-            "pins read the shared Image editing binding");
+        require(session.applyLocalShortcuts(shared, editId, savedEdit) &&
+                    pinned.windowShortcuts(Context::PinnedView).value(editId) == savedEdit,
+                "pins read the shared Image editing binding");
         const auto pasteKeys = QKeySequence::keyBindings(QKeySequence::Paste);
         require(!pasteKeys.isEmpty(), "the platform provides a Paste shortcut");
         for (const auto& sequence : pasteKeys) {
@@ -211,14 +208,28 @@ int main(int argc, char** argv) {
                 require(!result.supported && result.failureReason == expected,
                         "pinned image commands reject both unmapped and reserved Paste keys");
             }
+            const auto ocr = QStringLiteral("text_recognition");
+            constexpr auto recognition =
+                snow_shot::shortcuts::LocalShortcutCategory::ImageRecognition;
+            require(!backend.validateLocalShortcut(recognition, ocr, paste).supported &&
+                        !screenshots.setShortcuts(ocr, {paste}),
+                    "a shortcut advertised for OCR must never replace pinned content");
+            if (snow_shot::shortcuts::resolveShortcut(paste).valid()) {
+                const auto ocrKey = QStringLiteral("screenshot_shortcuts/text_recognition");
+                const auto aliases =
+                    snow_shot::shortcuts::shortcutBindingsToJson({paste, QStringLiteral("F8")});
+                const auto repaired =
+                    storage::ConfigurationSchema::migrateLegacyValues({{ocrKey, aliases}}, 14);
+                require(repaired.value(ocrKey) == QJsonArray{aliases.last()},
+                        "recovery removes only the reserved physical alias");
+            }
             auto mixed = savedEdit;
             mixed.append(paste);
             const auto raw = snow_shot::shortcuts::shortcutBindingsToJson(mixed);
             require(!session.applyLocalShortcuts(shared, editId, mixed) &&
                         !screenshots.setShortcuts(editId, mixed) &&
                         !applicationStorage.configuration().setValue(editKey, raw) &&
-                        pinned.activeShortcuts(storage::PinnedShortcutMode::View)
-                                .window.value(editId) == savedEdit,
+                        pinned.windowShortcuts(Context::PinnedView).value(editId) == savedEdit,
                     "a Paste conflict rejects the entire shared assignment and preserves its "
                     "previous keys");
             const auto migrated =

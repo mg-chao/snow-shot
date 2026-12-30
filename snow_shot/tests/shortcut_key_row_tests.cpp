@@ -18,8 +18,6 @@
 
 #include "widgets/alert.h"
 #include "widgets/button.h"
-#include "widgets/button_style.h"
-#include "theme/theme.h"
 #include "widgets/modal.h"
 #include "widgets/popover.h"
 #include "widgets/tooltip.h"
@@ -60,6 +58,7 @@
 
 namespace shortcuts = snow_shot::presentation;
 namespace shortcut_domain = snow_shot::shortcuts;
+using Category = shortcut_domain::LocalShortcutCategory;
 namespace styles = snow_shot::presentation::styles;
 namespace form_fields = snow_shot::presentation::components::form_fields;
 
@@ -118,7 +117,7 @@ void shortcutPopupLayoutRemainsStable() {
         config.title = QStringLiteral("Screenshot");
         config.maxShortcutCount = maxShortcutCount;
         config.showRegistrationStatus = false;
-        config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+        config.localCategory = Category::Screenshot;
         if (count >= 1) {
             config.shortcuts.push_back(binding(QStringLiteral("Ctrl+F1")));
         }
@@ -168,45 +167,53 @@ void shortcutPopupLayoutRemainsStable() {
     }
 }
 
-void sharedShortcutFieldTracksDraftAndCommitsOnAcceptance() {
-    class ShortcutTranslator final : public QTranslator {
-      public:
-        bool isEmpty() const override {
-            return false;
+class ShortcutTranslator final : public QTranslator {
+  public:
+    bool isEmpty() const override {
+        return false;
+    }
+    QString translate(const char* context, const char* source, const char*, int) const override {
+        if (QByteArray(context) == QByteArrayLiteral("SettingsCatalog") &&
+            QByteArray(source) == QByteArrayLiteral("Text recognition")) {
+            return QStringLiteral("Translated recognition");
         }
-        QString translate(const char* context, const char* source, const char*,
-                          int) const override {
-            if (QByteArray(context) == QByteArrayLiteral("ShortcutKeyRow")) {
-                if (QByteArray(source) == QByteArrayLiteral("Set shortcut for \"%1\"")) {
-                    return QStringLiteral("Translated shortcut configuration: %1");
-                }
-                if (QByteArray(source) == QByteArrayLiteral("OK")) {
-                    return QStringLiteral("Translated OK");
-                }
-                if (QByteArray(source) == QByteArrayLiteral("Cancel")) {
-                    return QStringLiteral("Translated Cancel");
-                }
+        if (QByteArray(context) == QByteArrayLiteral("ShortcutKeyRow")) {
+            if (QByteArray(source) == QByteArrayLiteral("%1 shortcut")) {
+                return QStringLiteral("Translated shortcut configuration: %1");
             }
-            if (QByteArray(context) != QByteArrayLiteral("QObject")) {
-                return {};
+            if (QByteArray(source) == QByteArrayLiteral("OK")) {
+                return QStringLiteral("Translated OK");
             }
-            if (QByteArray(source) == QByteArrayLiteral("Add shortcut")) {
-                return QStringLiteral("Translated add key");
+            if (QByteArray(source) == QByteArrayLiteral("Cancel")) {
+                return QStringLiteral("Translated Cancel");
             }
-            if (QByteArray(source) ==
-                QByteArrayLiteral("%1 cannot be used as a recording shortcut, try another key")) {
-                return QStringLiteral("Translated rejection: %1");
-            }
+        }
+        if (QByteArray(context) != QByteArrayLiteral("QObject")) {
             return {};
         }
-    };
+        if (QByteArray(source) == QByteArrayLiteral("Add shortcut")) {
+            return QStringLiteral("Translated add key");
+        }
+        if (QByteArray(source) == QByteArrayLiteral("Delete shortcut")) {
+            return QStringLiteral("Translated delete key");
+        }
+        if (QByteArray(source) ==
+            QByteArrayLiteral("%1 cannot be used as a recording shortcut, try another key")) {
+            return QStringLiteral("Translated rejection: %1");
+        }
+        return {};
+    }
+};
+
+void sharedShortcutFieldTracksDraftAndCommitsOnAcceptance() {
     const auto scheme = styles::ThemeManager::instance().themeColorScheme();
     ShortcutKeyRowConfig config;
     config.title = QStringLiteral("Recording");
+    config.presentation = ShortcutKeyRowConfig::Presentation::CompactFormField;
     config.shortcuts = bindings({QStringLiteral("Ctrl+F1"), QStringLiteral("Ctrl+F4")});
     config.maxShortcutCount = 2;
     config.showRegistrationStatus = false;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::RecordingShortcut;
+    config.localCategory = Category::ScreenRecording;
     int validationCalls = 0;
     config.shortcutValidator =
         [&validationCalls](const shortcut_domain::ShortcutBinding& shortcut) {
@@ -273,33 +280,37 @@ void sharedShortcutFieldTracksDraftAndCommitsOnAcceptance() {
         require(keyButton != nullptr, "the recorded shortcut row must be editable");
         keyButton->click();
         flush();
-        require(edits == 1 && portableText(lastEdit) == QStringList{QStringLiteral("Ctrl+F4")} &&
-                    commits == 0 && saves == 0,
-                "starting a recording must report the changed local draft without saving");
+        require(modal->windowTitle() == QStringLiteral("Recording shortcut"),
+                "the action name in a compact row must not add a colon to the dialog title");
+        require(edits == 0 &&
+                    field->value().value<shortcut_domain::ShortcutBindingList>() ==
+                        config.shortcuts &&
+                    commits == 0 && saves == 0 && !modal->acceptButton()->isEnabled(),
+                "waiting for a replacement must leave the existing binding intact");
         sendKey(content, Qt::Key_F2);
         flush();
-        const QStringList pending{QStringLiteral("Ctrl+F2"), QStringLiteral("Ctrl+F4")};
-        require(
-            edits == 2 && portableText(lastEdit) == pending &&
-                field->value().value<shortcut_domain::ShortcutBindingList>() == lastEdit &&
-                field->item()->isTouched() && field->item()->isDirty() && commits == 0,
-            "the shared draft must include a valid pending recording and previously accepted rows");
+        const QStringList firstEdit{QStringLiteral("Ctrl+F2"), QStringLiteral("Ctrl+F4")};
+        require(edits == 1 && portableText(lastEdit) == firstEdit &&
+                    field->value().value<shortcut_domain::ShortcutBindingList>() == lastEdit &&
+                    field->item()->isTouched() && field->item()->isDirty() && commits == 0,
+                "the shared draft must include the new recording and the other binding");
         sendKey(content, Qt::Key_F2);
         shortcut_domain::ShortcutDisplayService::instance().refresh();
         QFocusEvent focusOut(QEvent::FocusOut);
         QCoreApplication::sendEvent(content, &focusOut);
         flush();
         require(
-            edits == 2 && commits == 0 && saves == 0,
+            edits == 1 && commits == 0 && saves == 0,
             "repeated keys, display refresh, and focus changes must not duplicate edits or commit");
 
         if (!accept) {
             sendKey(content, Qt::Key_F9);
             flush();
-            require(edits == 3 &&
-                        portableText(lastEdit) == QStringList{QStringLiteral("Ctrl+F4")} &&
-                        !field->item()->errorMessages().isEmpty() && commits == 0,
-                    "rejected recordings must leave the shared draft and show inline feedback");
+            require(edits == 1 && portableText(lastEdit) == firstEdit &&
+                        field->value().value<shortcut_domain::ShortcutBindingList>() == lastEdit &&
+                        !field->item()->errorMessages().isEmpty() && commits == 0 &&
+                        !modal->acceptButton()->isEnabled(),
+                    "rejected input must keep the last valid draft and show inline feedback");
             const int validationsBeforeLanguageChange = validationCalls;
             ShortcutTranslator translator;
             QCoreApplication::installTranslator(&translator);
@@ -308,8 +319,16 @@ void sharedShortcutFieldTracksDraftAndCommitsOnAcceptance() {
             flush();
             auto* addButton = content->findChild<adqt::widgets::AdButton*>(
                 QStringLiteral("shortcutConfigAddButton"));
+            const auto deleteButtons = content->findChildren<adqt::widgets::AdButton*>(
+                QStringLiteral("shortcutConfigDeleteButton"));
             require(addButton != nullptr &&
                         addButton->text() == QStringLiteral("Translated add key") &&
+                        deleteButtons.size() == 2 &&
+                        std::ranges::all_of(deleteButtons,
+                                            [](const auto* button) {
+                                                return button->accessibleName() ==
+                                                       QStringLiteral("Translated delete key");
+                                            }) &&
                         field->item()
                             ->errorMessages()
                             .join(QLatin1Char(' '))
@@ -318,7 +337,7 @@ void sharedShortcutFieldTracksDraftAndCommitsOnAcceptance() {
                             QStringLiteral("Translated shortcut configuration: Recording") &&
                         modal->acceptButton()->text() == QStringLiteral("Translated OK") &&
                         modal->rejectButton()->text() == QStringLiteral("Translated Cancel") &&
-                        validationCalls == validationsBeforeLanguageChange && edits == 3 &&
+                        validationCalls == validationsBeforeLanguageChange && edits == 1 &&
                         commits == 0,
                     "language changes must refresh cached custom feedback without validating or "
                     "editing");
@@ -326,27 +345,38 @@ void sharedShortcutFieldTracksDraftAndCommitsOnAcceptance() {
             flush();
             sendKey(content, Qt::Key_F2);
             flush();
-            auto* action = content->findChild<adqt::widgets::AdButton*>(
-                QStringLiteral("shortcutConfigActionButton"));
-            require(action != nullptr && action->isEnabled(),
-                    "a valid pending row must expose its local acceptance action");
-            action->click();
+            require(edits == 1 && portableText(lastEdit) == firstEdit && commits == 0 &&
+                        saves == 0 && modal->acceptButton()->isEnabled(),
+                    "recording the previous shortcut again must clear the error without saving");
+            using adqt::widgets::AdButton;
+            auto* remove =
+                content->findChild<AdButton*>(QStringLiteral("shortcutConfigDeleteButton"));
+            const auto secondary = adqt::icons::IconColors::primary(scheme.map.colorTextSecondary);
+            require(remove && remove->buttonStyle() == AdButton::ButtonStyle::Text &&
+                        remove->accentRole() == AdButton::AccentRole::Neutral &&
+                        remove->iconRef().colors() == secondary &&
+                        remove->accessibleName() == QStringLiteral("Delete shortcut"),
+                    "the accessible delete button must use the secondary text color at rest");
+            QEnterEvent enter(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1));
+            QApplication::sendEvent(remove, &enter);
+            require(remove->accentRole() == AdButton::AccentRole::Danger &&
+                        remove->iconRef().colors().isEmpty(),
+                    "the hovered delete icon must inherit the danger accent");
+            QEvent leave(QEvent::Leave);
+            QApplication::sendEvent(remove, &leave);
+            require(remove->accentRole() == AdButton::AccentRole::Neutral &&
+                        remove->iconRef().colors() == secondary,
+                    "leaving the delete button must restore the secondary text color");
+            remove->click();
             flush();
-            require(
-                edits == 4 && portableText(lastEdit) == pending && commits == 0 && saves == 0,
-                "accepting a recorder row must retain the same draft until the dialog is saved");
-            action = content->findChild<adqt::widgets::AdButton*>(
-                QStringLiteral("shortcutConfigActionButton"));
-            action->click();
-            flush();
-            require(edits == 5 &&
+            require(edits == 2 &&
                         portableText(lastEdit) == QStringList{QStringLiteral("Ctrl+F4")} &&
                         commits == 0,
                     "deleting a local recorder row must emit one shared edit");
             form->resetFields();
             flush();
             require(
-                edits == 5 && commits == 0 &&
+                edits == 2 && commits == 0 &&
                     field->value().value<shortcut_domain::ShortcutBindingList>() ==
                         config.shortcuts &&
                     !field->item()->isTouched() && !field->item()->isDirty(),
@@ -358,10 +388,19 @@ void sharedShortcutFieldTracksDraftAndCommitsOnAcceptance() {
             flush();
             modal->reject();
             require(commits == 0 && saves == 0,
-                    "cancelling with a valid pending shortcut must not commit or save the draft");
+                    "cancelling with a valid shortcut must not commit or save the draft");
         } else {
+            const auto keys = content->findChildren<adqt::widgets::AdButton*>(
+                QStringLiteral("shortcutConfigKeyButton"));
+            require(keys.size() == 2, "both shortcut rows must remain available");
+            keys.last()->click();
+            sendKey(content, Qt::Key_F3);
+            flush();
+            const QStringList bothEdits{QStringLiteral("Ctrl+F2"), QStringLiteral("Ctrl+F3")};
+            require(edits == 2 && portableText(lastEdit) == bothEdits && !commits && !saves,
+                    "switching rows must keep both edits in the draft without saving");
             modal->acceptButton()->click();
-            require(commits == 1 && saves == 1 && portableText(committed) == pending &&
+            require(commits == 1 && saves == 1 && portableText(committed) == bothEdits &&
                         committed == saved,
                     "accepting the dialog must commit exactly the same typed draft that it saves");
         }
@@ -471,7 +510,7 @@ void displayRefreshUpdatesTheSettingsRowAndOpenEditor() {
     const auto scheme = styles::ThemeManager::instance().themeColorScheme();
     ShortcutKeyRowConfig config;
     config.title = QStringLiteral("Screenshot");
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+    config.localCategory = Category::Screenshot;
     config.shortcuts = {binding(QStringLiteral("W"))};
     config.showRegistrationStatus = false;
 
@@ -503,7 +542,7 @@ void displayRefreshUpdatesTheSettingsRowAndOpenEditor() {
 void unavailableShortcutsRemainVisibleInSettings() {
     const auto scheme = styles::ThemeManager::instance().themeColorScheme();
     ShortcutKeyRowConfig config;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+    config.localCategory = Category::Screenshot;
     config.shortcuts = {shortcut_domain::unavailableForeignShortcut()};
     config.showRegistrationStatus = false;
     ShortcutKeyRow row(config, scheme.metricAlias,
@@ -800,9 +839,8 @@ void recorderAcceptsOnlyBackendSupportedShortcuts() {
 
     QString lastValidatedShortcut;
     ShortcutKeyRowConfig config;
-    // Bare Shift is only a legal binding for screenshot shortcuts, not for
-    // global shortcuts; scope the recorder accordingly for the Shift checks.
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+    config.allowModifierOnlyShift = true;
+    config.localCategory = Category::Screenshot;
     config.title = QStringLiteral("Screenshot");
     config.maxShortcutCount = 2;
     config.shortcutValidator =
@@ -850,76 +888,20 @@ void recorderAcceptsOnlyBackendSupportedShortcuts() {
 
     auto* keyButton =
         row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-    auto* actionButton =
-        row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"));
-    require(keyButton != nullptr && actionButton != nullptr, "recorder controls should exist");
-    require(keyButton->property("shortcutValidationState").toString() == QStringLiteral("invalid"),
-            "a backend-rejected key should use the invalid recording state");
-    auto* validationInfo =
-        row.findChild<InfoTooltipIcon*>(QStringLiteral("shortcutConfigValidationTooltipTrigger"));
-    require(validationInfo != nullptr,
-            "the recorder should use the shared validation info tooltip");
-    require(validationInfo->parentWidget() == keyButton && validationInfo->geometry().left() > 0 &&
-                validationInfo->geometry().right() < keyButton->width(),
-            "the recorder info trigger should sit inside the key button after its text");
-    auto* const validationTooltip = validationInfo->tooltipHost();
-    require(keyButton->toolTip().isEmpty() &&
-                validationInfo->tooltipText().contains(QStringLiteral("screenshot shortcut")) &&
-                validationTooltip != nullptr &&
-                validationTooltip->placement() == adqt::widgets::AdTooltip::Placement::Top &&
-                validationTooltip->hoverOpenDelayMs() == 0,
-            "the recorder info icon should own an immediate upward tooltip");
-    require(keyButton->accessibleDescription().contains(QStringLiteral("screenshot shortcut")),
-            "a rejected key should expose an understandable validation reason");
-    require(!actionButton->isEnabled(), "a backend-rejected key must not be confirmable");
+    const auto* field = modal->contentWidget()->findChild<form_fields::FormField*>();
+    require(keyButton && field &&
+                keyButton->property("shortcutValidationState").toString() ==
+                    QStringLiteral("invalid") &&
+                keyButton->accentRole() == adqt::widgets::AdButton::AccentRole::Danger &&
+                keyButton->busy() && !configContent->findChild<InfoTooltipIcon*>(),
+            "a rejected key must keep recording with an error style and no info icon");
+    require(
+        keyButton->toolTip().isEmpty() &&
+            keyButton->accessibleDescription().contains(QStringLiteral("screenshot shortcut")) &&
+            field->item()->errorMessages() == QStringList{keyButton->accessibleDescription()},
+        "a rejected key must expose the same reason inline and to screen readers");
     require(!modal->acceptButton()->isEnabled(),
             "the modal must not commit while the active recording is invalid");
-    require(keyButton->busy(),
-            "a backend-rejected key must keep the busy recording indicator so editing continues");
-
-    for (const auto modifiers : std::array<Qt::KeyboardModifiers, 3>{
-             Qt::NoModifier, Qt::ControlModifier, Qt::ControlModifier | Qt::ShiftModifier}) {
-        PhysicalKeyEvent rejectedEvent(QEvent::KeyPress, Qt::Key_F9, modifiers);
-        QCoreApplication::sendEvent(configContent, &rejectedEvent);
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QApplication::processEvents();
-        keyButton =
-            row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-        validationInfo = row.findChild<InfoTooltipIcon*>(
-            QStringLiteral("shortcutConfigValidationTooltipTrigger"));
-        require(keyButton != nullptr && validationInfo != nullptr && keyButton->busy(),
-                "rejected shortcuts should retain both the spinner and error icon");
-        adqt::widgets::detail::ButtonStyleInput input;
-        input.buttonStyle = keyButton->buttonStyle();
-        input.accentRole = keyButton->accentRole();
-        input.sizeClass = keyButton->sizeClass();
-        input.baseFont = keyButton->font();
-        const auto metrics = adqt::widgets::detail::resolveButtonVisualStyle(
-                                 input, adqt::theme::ThemeManager::instance().resolve(keyButton))
-                                 .metrics;
-        const int inset = metrics.horizontalPadding + metrics.borderWidth;
-        const int spinnerWidth = std::max(10, metrics.font.pixelSize()) + metrics.iconGap;
-        const int gap = validationInfo->property("inlineGap").toInt();
-        const int availableWidth =
-            keyButton->width() - 2 * inset - spinnerWidth - gap - validationInfo->width();
-        const QFontMetricsF fontMetrics(metrics.font);
-        require(
-            fontMetrics.elidedText(keyButton->text(), Qt::ElideRight, availableWidth) ==
-                keyButton->text(),
-            "rejected shortcut text must fit beside the spinner and error icon without elision");
-        keyButton->grab();
-        const int textStart = inset + spinnerWidth;
-        require(validationInfo->x() >= textStart +
-                                           static_cast<int>(std::ceil(
-                                               fontMetrics.horizontalAdvance(keyButton->text()))) +
-                                           gap,
-                "the error icon must follow the entire rejected shortcut text");
-        keyButton->resize(keyButton->width() + 20, keyButton->height());
-        const QRect iconAfterResize = validationInfo->geometry();
-        keyButton->grab();
-        require(validationInfo->geometry() == iconAfterResize,
-                "resizing and painting must agree on the error icon position beside the spinner");
-    }
 
     PhysicalKeyEvent supportedNumpadEvent(QEvent::KeyPress, Qt::Key_1, Qt::KeypadModifier);
     QCoreApplication::sendEvent(configContent, &supportedNumpadEvent);
@@ -927,29 +909,16 @@ void recorderAcceptsOnlyBackendSupportedShortcuts() {
     QApplication::processEvents();
 
     keyButton = row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-    actionButton =
-        row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"));
-    require(keyButton != nullptr && actionButton != nullptr, "recorder controls should rebuild");
+    require(keyButton != nullptr, "recorder controls should rebuild");
     require(lastValidatedShortcut == QStringLiteral("Num+1"),
             "the recorder should preserve the keypad modifier sent to backend validation");
     require(keyButton->text() == displayText(QStringLiteral("Num+1")),
             "a keypad digit should not be displayed as a modifier combination");
     require(keyButton->property("shortcutValidationState").toString() == QStringLiteral("valid") &&
-                keyButton->busy() && actionButton->isEnabled(),
-            "a backend-supported key should recover from an earlier validation error");
-    require(modal->acceptButton()->isEnabled(),
-            "the modal should become confirmable after backend validation succeeds");
-
-    actionButton->click();
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QApplication::processEvents();
-    keyButton = row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-    require(keyButton != nullptr && !keyButton->busy() &&
-                keyButton->text() == displayText(QStringLiteral("Num+1")),
-            "the committed shortcut should retain a clear numpad display");
-
-    keyButton->click();
-    QApplication::processEvents();
+                keyButton->accentRole() == adqt::widgets::AdButton::AccentRole::Success &&
+                keyButton->busy() && field->item()->errorMessages().isEmpty() &&
+                keyButton->accessibleDescription().isEmpty() && modal->acceptButton()->isEnabled(),
+            "a valid replacement must show success, clear the error and enable saving");
 
     PhysicalKeyEvent numpadPlusEvent(QEvent::KeyPress, Qt::Key_Plus, Qt::KeypadModifier);
     QCoreApplication::sendEvent(configContent, &numpadPlusEvent);
@@ -957,10 +926,7 @@ void recorderAcceptsOnlyBackendSupportedShortcuts() {
     QApplication::processEvents();
 
     keyButton = row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-    actionButton =
-        row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"));
-    require(keyButton != nullptr && actionButton != nullptr,
-            "numpad plus should rebuild recorder controls");
+    require(keyButton != nullptr, "numpad plus should rebuild recorder controls");
     require(lastValidatedShortcut == QStringLiteral("Num++"),
             "the recorder should preserve a keypad plus for backend validation");
     require(keyButton->text() == displayText(QStringLiteral("Num++")),
@@ -972,20 +938,10 @@ void recorderAcceptsOnlyBackendSupportedShortcuts() {
     QApplication::processEvents();
 
     keyButton = row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-    actionButton =
-        row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"));
-    require(keyButton != nullptr && actionButton != nullptr &&
-                lastValidatedShortcut == QStringLiteral("Shift") &&
+    require(keyButton != nullptr && lastValidatedShortcut == QStringLiteral("Shift") &&
                 keyButton->text() == displayText(QStringLiteral("Shift")) &&
-                actionButton->isEnabled() && modal->acceptButton()->isEnabled(),
+                modal->acceptButton()->isEnabled(),
             "a bare Shift key must validate and display as Shift without a duplicated modifier");
-
-    actionButton->click();
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QApplication::processEvents();
-    keyButton = row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-    require(keyButton != nullptr && keyButton->text() == displayText(QStringLiteral("Shift")),
-            "a committed bare Shift key must retain its normalized display");
 
     modal->acceptButton()->click();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -999,7 +955,7 @@ void guideShortcutRecorderAcceptsStandaloneAlt() {
     const auto scheme = styles::ThemeManager::instance().themeColorScheme();
     ShortcutKeyRowConfig config;
     config.title = QStringLiteral("Toggle guides");
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+    config.localCategory = Category::Screenshot;
     config.allowModifierOnlyAlt = true;
     config.shortcutValidator = [](const auto& candidate) {
         return shortcuts::GlobalShortcutValidationResult{
@@ -1023,21 +979,14 @@ void guideShortcutRecorderAcceptsStandaloneAlt() {
 
     PhysicalKeyEvent altPress(QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
     QCoreApplication::sendEvent(content, &altPress);
-    auto* actionButton =
-        row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"));
-    require(actionButton != nullptr && !actionButton->isEnabled(),
+    require(!modal->acceptButton()->isEnabled(),
             "Alt press must wait for a standalone release before recording");
     PhysicalKeyEvent altRelease(QEvent::KeyRelease, Qt::Key_Alt, Qt::NoModifier);
     QCoreApplication::sendEvent(content, &altRelease);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QApplication::processEvents();
-    actionButton =
-        row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"));
-    require(actionButton != nullptr && actionButton->isEnabled(),
+    require(modal->acceptButton()->isEnabled(),
             "standalone Alt release must become a valid guide shortcut");
-    actionButton->click();
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QApplication::processEvents();
     modal->acceptButton()->click();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QApplication::processEvents();
@@ -1059,7 +1008,7 @@ void recorderCapturesPhysicalKeysAndRejectsPhysicalDuplicates() {
     ShortcutKeyRowConfig config;
     config.title = QStringLiteral("Screenshot");
     config.maxShortcutCount = 2;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+    config.localCategory = Category::Screenshot;
     shortcut_domain::ShortcutBinding existing{QStringLiteral("Ctrl+C")};
     existing.physicalKeys.insert(platform, c);
     auto reserved = existing;
@@ -1314,14 +1263,18 @@ void printScreenReleaseFollowsPlatformPolicy() {
 
 class PrintScreenRecordingSession {
   public:
-    explicit PrintScreenRecordingSession(ShortcutKeyRowConfig::ValidationScope scope =
-                                             ShortcutKeyRowConfig::ValidationScope::GlobalShortcut,
-                                         const QStringList& initialShortcuts = {}) {
+    explicit PrintScreenRecordingSession(
+        std::optional<Category> scope = std::nullopt, const QStringList& initialShortcuts = {},
+        ShortcutKeyRowConfig::RemovalValidator removalValidator = {}) {
         const auto scheme = styles::ThemeManager::instance().themeColorScheme();
         ShortcutKeyRowConfig config;
         config.title = QStringLiteral("Screenshot");
-        config.validationScope = scope;
-        globalShortcut = scope == ShortcutKeyRowConfig::ValidationScope::GlobalShortcut;
+        config.localCategory = scope;
+        config.removalValidator = std::move(removalValidator);
+        globalShortcut = !scope;
+        config.allowModifierOnlyShift =
+            scope == Category::Screenshot || scope == Category::General ||
+            scope == Category::ImageRecognition || scope == Category::ScreenRecording;
         config.shortcuts = bindings(initialShortcuts);
         config.shortcutValidator = [this](const shortcut_domain::ShortcutBinding& shortcut) {
             validated.push_back(shortcut.portableText);
@@ -1375,6 +1328,107 @@ class PrintScreenRecordingSession {
     QWidget* content = nullptr;
     adqt::widgets::AdModal* modal = nullptr;
 };
+
+void deletingShortcutsWhileRecordingKeepsTheCorrectDraftRow() {
+    using adqt::widgets::AdButton;
+    PrintScreenRecordingSession session(Category::Screenshot, {QStringLiteral("F3")});
+    auto* add = session.content->findChild<AdButton*>(QStringLiteral("shortcutConfigAddButton"));
+    add->click();
+    session.flush();
+    const auto removeButtons = [&] {
+        return session.content->findChildren<AdButton*>(
+            QStringLiteral("shortcutConfigDeleteButton"));
+    };
+    const auto checkAccents = [&](AdButton::AccentRole recordingAccent) {
+        const auto keys =
+            session.content->findChildren<AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
+        require(keys.size() == 2 && keys.first()->accentRole() == AdButton::AccentRole::Neutral &&
+                    keys.last()->accentRole() == recordingAccent,
+                "only the active shortcut should reflect the recording state");
+    };
+    checkAccents(AdButton::AccentRole::Primary);
+    require(removeButtons().size() == 2 && !session.modal->acceptButton()->isEnabled(),
+            "an empty second recording can be discarded without saving");
+    removeButtons().last()->click();
+    session.flush();
+    require(session.modal->acceptButton()->isEnabled() && QWidget::keyboardGrabber() == nullptr &&
+                session.saved.isEmpty(),
+            "discarding the empty row restores the previous draft and releases input");
+    add->click();
+    session.key(QEvent::KeyPress, Qt::Key_F4, Qt::NoModifier);
+    session.flush();
+    checkAccents(AdButton::AccentRole::Success);
+    const auto rows = session.content->findChildren<QWidget*>(QStringLiteral("shortcutConfigRow"));
+    require(rows.size() == 2 && removeButtons().size() == 2 &&
+                rows.last()->findChildren<AdButton*>().size() == 2,
+            "a valid recording has only the key and delete controls");
+    removeButtons().first()->click();
+    session.flush();
+    session.key(QEvent::KeyPress, Qt::Key_F5, Qt::NoModifier);
+    session.flush();
+    require(session.saved.isEmpty() && session.modal->acceptButton()->isEnabled(),
+            "deleting the first row must leave the other recording editable");
+    session.modal->acceptButton()->click();
+    session.flush();
+    require(portableText(session.saved) == QStringList{QStringLiteral("F5")},
+            "the updated second shortcut must now be the only saved binding");
+}
+
+void rejectedRemovalKeepsTheShortcutDraftOpen() {
+    const shortcuts::ShortcutRemovalConflict conflict{{"SettingsCatalog", "Text recognition"},
+                                                      {"SettingsCatalog", "Text translation"},
+                                                      binding(QStringLiteral("W"))};
+    int validations = 0;
+    PrintScreenRecordingSession session(
+        Category::Screenshot, {QStringLiteral("W")}, [&](const auto& next) {
+            ++validations;
+            return next.isEmpty() ? std::optional{conflict} : std::nullopt;
+        });
+    auto* remove = session.content->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("shortcutConfigDeleteButton"));
+    require(remove, "an existing shortcut can be removed");
+    remove->click();
+    session.flush();
+    session.modal->acceptButton()->click();
+    QApplication::processEvents();
+    const auto* field = session.modal->contentWidget()->findChild<form_fields::FormField*>();
+    require(session.modal->isOpen() && field && field->feedbackLabel() &&
+                field->feedbackLabel()->text().contains(conflict.message()),
+            "a conflict on the released shortcut leaves the draft and explanation visible");
+    shortcut_domain::ShortcutDisplayServiceTestAccess::switchLayouts(
+        Qt::Key_W, QStringLiteral("Z"), [&](const QString& legend) {
+            session.flush();
+            require(field->feedbackLabel()->isVisible() &&
+                        field->feedbackLabel()->text().endsWith(legend) && validations == 1,
+                    "the removal error follows the keyboard layout without revalidating");
+        });
+
+    ShortcutTranslator translator;
+    QCoreApplication::installTranslator(&translator);
+    QEvent languageChange(QEvent::LanguageChange);
+    QCoreApplication::sendEvent(field->viewWidget(), &languageChange);
+    session.flush();
+    require(field->feedbackLabel()->isVisible() &&
+                field->feedbackLabel()->text().contains(QStringLiteral("Translated recognition")) &&
+                validations == 1 && session.saved.isEmpty() &&
+                field->value().value<shortcut_domain::ShortcutBindingList>().isEmpty(),
+            "language changes retranslate the removal error without touching the draft");
+    QCoreApplication::removeTranslator(&translator);
+    session.flush();
+
+    auto* add = session.content->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("shortcutConfigAddButton"));
+    require(add && add->isEnabled(), "a rejected removal must leave the draft editable");
+    add->click();
+    session.key(QEvent::KeyPress, Qt::Key_W, Qt::NoModifier);
+    session.flush();
+    require(field->item()->errorMessages().isEmpty() && session.modal->acceptButton()->isEnabled(),
+            "restoring the released key clears the removal error");
+    session.modal->acceptButton()->click();
+    session.flush();
+    require(validations == 2 && portableText(session.saved) == QStringList{QStringLiteral("W")},
+            "confirmation validates and saves the corrected draft");
+}
 
 void printScreenRecordingPreservesEventOrderAndLifecycle() {
     PrintScreenRecordingSession session;
@@ -1474,9 +1528,9 @@ void applicationEnterRecorderUnifiesBothKeys() {
             displayText(QStringLiteral("Num++")) == QStringLiteral("Num++"),
         "Windows shortcut legends keep the main key, native keypad and platform modifier order");
 #endif
-    using Scope = ShortcutKeyRowConfig::ValidationScope;
-    for (const auto scope : {Scope::ScreenshotShortcut, Scope::DrawingShortcut,
-                             Scope::PinnedWindowShortcut, Scope::RecordingShortcut}) {
+    for (const auto scope :
+         {Category::General, Category::Screenshot, Category::ImageRecognition, Category::Annotation,
+          Category::PinToScreen, Category::ScreenRecording}) {
         for (const bool keypad : {false, true}) {
             PrintScreenRecordingSession session(scope);
             session.key(QEvent::KeyPress, keypad ? Qt::Key_Enter : Qt::Key_Return,
@@ -1494,7 +1548,7 @@ void applicationEnterRecorderUnifiesBothKeys() {
         }
     }
 
-    PrintScreenRecordingSession duplicate(Scope::ScreenshotShortcut, {QStringLiteral("Return")});
+    PrintScreenRecordingSession duplicate(Category::Screenshot, {QStringLiteral("Return")});
     auto* saved = duplicate.row->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("shortcutConfigKeyButton"));
     require(saved && saved->text() == QStringLiteral("Enter"),
@@ -1503,11 +1557,11 @@ void applicationEnterRecorderUnifiesBothKeys() {
         ->click();
     duplicate.key(QEvent::KeyPress, Qt::Key_Enter, Qt::KeypadModifier);
     duplicate.flush();
-    auto* feedback = duplicate.row->findChild<InfoTooltipIcon*>(
-        QStringLiteral("shortcutConfigValidationTooltipTrigger"));
-    require(!duplicate.modal->acceptButton()->isEnabled() && feedback &&
-                feedback->tooltipText().contains(QStringLiteral("Enter")) &&
-                !feedback->tooltipText().contains(QStringLiteral("Num")),
+    const auto* field = duplicate.modal->contentWidget()->findChild<form_fields::FormField*>();
+    const auto feedback = field->item()->errorMessages().join(QLatin1Char(' '));
+    require(!duplicate.modal->acceptButton()->isEnabled() &&
+                feedback.contains(QStringLiteral("Enter")) &&
+                !feedback.contains(QStringLiteral("Num")),
             "keypad Enter must conflict with an existing Return and use the unified label");
     duplicate.modal->reject();
     duplicate.flush();
@@ -1552,9 +1606,9 @@ bool sendNativeRecorderMessage(QWidget* window, UINT message, Qt::KeyboardModifi
 #endif
 
 void localShortcutRecordersUseOnlyNormalKeyEvents() {
-    using Scope = ShortcutKeyRowConfig::ValidationScope;
-    for (const Scope scope : {Scope::ScreenshotShortcut, Scope::DrawingShortcut,
-                              Scope::PinnedWindowShortcut, Scope::RecordingShortcut}) {
+    for (const Category scope :
+         {Category::General, Category::Screenshot, Category::ImageRecognition, Category::Annotation,
+          Category::PinToScreen, Category::ScreenRecording}) {
         PrintScreenRecordingSession session(scope);
         for (int recording = 0; recording < 2; ++recording) {
             session.validated.clear();
@@ -1574,32 +1628,32 @@ void localShortcutRecordersUseOnlyNormalKeyEvents() {
             require(session.validated.isEmpty(),
                     "native Print Screen input must not enter local shortcut validation");
 #endif
-            session.key(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier);
-            require(session.validated == QStringList{QStringLiteral("Ctrl+A")} &&
-                        session.modal->acceptButton()->isEnabled(),
-                    "local recorders must retain normal synchronous Qt key recording");
+            session.key(QEvent::KeyPress, recording == 0 ? Qt::Key_A : Qt::Key_B,
+                        Qt::ControlModifier);
+            const auto expected =
+                recording == 0 ? QStringLiteral("Ctrl+A") : QStringLiteral("Ctrl+B");
+            require(session.validated == QStringList{expected} &&
+                        session.modal->acceptButton()->isEnabled() && session.saved.isEmpty(),
+                    "local recorders must validate Qt keys without saving the draft");
             if (recording == 0) {
                 session.flush();
-                session.row
-                    ->findChild<adqt::widgets::AdButton*>(
-                        QStringLiteral("shortcutConfigActionButton"))
-                    ->click();
-                session.flush();
-                session.row
-                    ->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"))
-                    ->click();
+                auto* add = session.content->findChild<adqt::widgets::AdButton*>(
+                    QStringLiteral("shortcutConfigAddButton"));
+                require(add && add->isEnabled(), "a valid first key immediately allows a second");
+                add->click();
                 session.flush();
             }
         }
         session.modal->acceptButton()->click();
         session.flush();
-        require(portableText(session.saved) == QStringList{QStringLiteral("Ctrl+A")},
+        require(portableText(session.saved) ==
+                    QStringList{QStringLiteral("Ctrl+A"), QStringLiteral("Ctrl+B")},
                 "local shortcut recording must retain its existing save behavior");
     }
 }
 
 void sharedRecorderForwardsBareShiftToValidation() {
-    PrintScreenRecordingSession session(ShortcutKeyRowConfig::ValidationScope::SharedShortcut);
+    PrintScreenRecordingSession session(Category::General);
     session.key(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
     session.flush();
     require(session.validated == QStringList{QStringLiteral("Shift")},
@@ -1613,8 +1667,7 @@ void recordingShortcutRecorderAcceptsControlKeysAndEscape() {
           QKeyCombination(Qt::ControlModifier, Qt::Key_C), QKeyCombination(Qt::Key_Escape),
           QKeyCombination(Qt::Key_R), QKeyCombination(Qt::ShiftModifier, Qt::Key_R),
           QKeyCombination(Qt::ShiftModifier, Qt::Key_Shift)}) {
-        PrintScreenRecordingSession session(
-            ShortcutKeyRowConfig::ValidationScope::RecordingShortcut);
+        PrintScreenRecordingSession session(Category::ScreenRecording);
         const auto key = combination.key();
         const auto modifiers = combination.keyboardModifiers();
         const QString expected =
@@ -1638,7 +1691,7 @@ void contextMenuRecorderAcceptsOnlyOneLogicalCharacter() {
     config.title = QStringLiteral("Edit with Snow Shot");
     config.maxShortcutCount = 1;
     config.showRegistrationStatus = false;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::WindowsContextMenu;
+    config.localCategory = Category::WindowsContextMenu;
     config.shortcutValidator = [](const shortcut_domain::ShortcutBinding& attempted) {
         const shortcut_domain::ShortcutBinding canonical{
             shortcut_domain::canonicalMenuAccessKey(attempted.portableText)};
@@ -1696,12 +1749,11 @@ void contextMenuRecorderAcceptsOnlyOneLogicalCharacter() {
     };
     for (const auto combination : invalidKeys) {
         key(combination.key(), combination.keyboardModifiers());
-        auto* feedback = row.findChild<InfoTooltipIcon*>(
-            QStringLiteral("shortcutConfigValidationTooltipTrigger"));
-        require(!modal->acceptButton()->isEnabled() && feedback &&
-                    feedback->accessibleName() ==
-                        QStringLiteral("Invalid context menu access key") &&
-                    feedback->tooltipText().contains(QStringLiteral("without modifier keys")),
+        const auto* keyButton =
+            row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
+        require(!modal->acceptButton()->isEnabled() && keyButton &&
+                    keyButton->accessibleDescription().contains(
+                        QStringLiteral("without modifier keys")),
                 "invalid menu keys keep the dialog open with specific accessible feedback");
     }
     key(Qt::Key_E);
@@ -1727,7 +1779,7 @@ void contextMenuRecorderAcceptsOnlyOneLogicalCharacter() {
     }
     open();
     modal = row.findChild<adqt::widgets::AdModal*>();
-    row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"))->click();
+    row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigDeleteButton"))->click();
     PrintScreenRecordingSession::flush();
     require(modal->acceptButton()->isEnabled(), "a cleared access key can be confirmed");
     modal->acceptButton()->click();
@@ -1737,7 +1789,7 @@ void contextMenuRecorderAcceptsOnlyOneLogicalCharacter() {
 
 void shortcutRecorderCapturesStandardClose() {
 #ifdef Q_OS_MACOS
-    PrintScreenRecordingSession session(ShortcutKeyRowConfig::ValidationScope::DrawingShortcut);
+    PrintScreenRecordingSession session(Category::Annotation);
     int closes = 0;
     shortcuts::installWindowCloseShortcut(session.row.get(), [&] { ++closes; });
     session.key(QEvent::KeyPress, Qt::Key_F4, Qt::ControlModifier);
@@ -1755,7 +1807,6 @@ void shortcutRecorderCapturesStandardClose() {
 }
 
 void shortcutRecordersOwnFocusNavigationKeysWhileRecording() {
-    using Scope = ShortcutKeyRowConfig::ValidationScope;
     enum class Entry { Empty, Existing, Added };
     struct KeyCase {
         Qt::Key key;
@@ -1768,9 +1819,9 @@ void shortcutRecordersOwnFocusNavigationKeysWhileRecording() {
         KeyCase{Qt::Key_Tab, Qt::ControlModifier, QStringLiteral("Ctrl+Tab")},
         KeyCase{Qt::Key_Backtab, Qt::ShiftModifier, QStringLiteral("Shift+Backtab")},
     };
-    for (const Scope scope :
-         {Scope::GlobalShortcut, Scope::SharedShortcut, Scope::ScreenshotShortcut,
-          Scope::DrawingShortcut, Scope::PinnedWindowShortcut, Scope::RecordingShortcut}) {
+    for (const auto scope : std::array<std::optional<Category>, 7>{
+             std::nullopt, Category::General, Category::Screenshot, Category::ImageRecognition,
+             Category::Annotation, Category::PinToScreen, Category::ScreenRecording}) {
         for (const Entry entry : {Entry::Empty, Entry::Existing, Entry::Added}) {
             PrintScreenRecordingSession session(
                 scope, entry == Entry::Empty ? QStringList() : QStringList{QStringLiteral("F3")});
@@ -1814,37 +1865,16 @@ void shortcutRecordersOwnFocusNavigationKeysWhileRecording() {
                         "Tab and Backtab must record once with their modifiers and retain focus");
             }
 
-            const auto actions = session.content->findChildren<adqt::widgets::AdButton*>(
-                QStringLiteral("shortcutConfigActionButton"));
-            const auto commit =
-                std::find_if(actions.cbegin(), actions.cend(), [](const auto* action) {
-                    return action->accentRole() == adqt::widgets::AdButton::AccentRole::Green;
-                });
-            require(commit != actions.cend() && (*commit)->isEnabled(),
-                    "the captured navigation key must be confirmable");
-            (*commit)->click();
-            session.flush();
-            require(QWidget::keyboardGrabber() == nullptr && session.saved.isEmpty(),
-                    "confirming a row must release keyboard input and retain the dialog draft");
-
-            const auto validationsAfterRecording = session.validated.size();
-            for (const auto key : {Qt::Key_Tab, Qt::Key_Backtab}) {
-                session.content->setFocus(Qt::OtherFocusReason);
-                const auto modifiers = key == Qt::Key_Tab ? Qt::NoModifier : Qt::ShiftModifier;
-                session.key(QEvent::KeyPress, key, modifiers);
-                session.key(QEvent::KeyRelease, key, modifiers);
-                session.flush();
-                require(!session.content->hasFocus() &&
-                            session.validated.size() == validationsAfterRecording,
-                        "Tab and Backtab must resume normal focus traversal after recording");
-            }
+            require(session.saved.isEmpty(),
+                    "recording navigation keys must only update the draft");
             session.modal->acceptButton()->click();
             session.flush();
             const QStringList expected =
                 entry == Entry::Added ? QStringList{QStringLiteral("F3"), cases.back().expected}
                                       : QStringList{cases.back().expected};
-            require(portableText(session.saved) == expected,
-                    "captured navigation keys must save through the normal dialog transaction");
+            require(portableText(session.saved) == expected &&
+                        QWidget::keyboardGrabber() == nullptr,
+                    "saving captured navigation keys must release keyboard input");
         }
     }
 }
@@ -1917,12 +1947,9 @@ void nativePrintScreenRecordingPreservesModifiers() {
                 !sendNativeRecorderMessage(window, WM_KEYDOWN, Qt::NoModifier, 'A') &&
                 !sendNativeRecorderMessage(window, WM_CHAR, Qt::NoModifier),
             "the native recorder must pass unrelated windows, keys, and message types through");
-    session.row->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigActionButton"))
-        ->click();
-    session.flush();
-    require(!sendNativeRecorderMessage(window, WM_KEYUP, Qt::NoModifier),
-            "committing a recording row must immediately remove its native capture");
     session.modal->acceptButton()->click();
+    require(!sendNativeRecorderMessage(window, WM_KEYUP, Qt::NoModifier),
+            "saving the dialog must immediately remove its native capture");
     session.flush();
     require(portableText(session.saved) == QStringList{QStringLiteral("Ctrl+Alt+Print")},
             "native combinations must persist through the standard dialog transaction");
@@ -2035,25 +2062,20 @@ void printScreenHookRecordsBeforeRegisteredShortcuts() {
             "returning to the recorder must restore scoped Print Screen capture");
 
     session.flush();
-    auto* commit = session.row->findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("shortcutConfigActionButton"));
-    require(commit != nullptr && commit->isEnabled(), "the current recording must be confirmable");
-    commit->click();
+    require(session.modal->acceptButton()->isEnabled(), "the current recording must be saveable");
+    session.modal->acceptButton()->click();
     session.flush();
     sendChord(VK_LCONTROL, false, false);
     require(waitUntil([&]() { return registeredShortcut.activations == 2; }) &&
                 session.validated.size() == 3,
-            "finishing a row must restore normal global hotkey delivery immediately");
-    session.modal->acceptButton()->click();
-    session.flush();
+            "saving must restore normal global hotkey delivery immediately");
     require(portableText(session.saved) == QStringList{QStringLiteral("Ctrl+Print")},
             "the physical input recording must save through the existing dialog transaction");
 #endif
 }
 
 void cancellingDuplicateScreenshotShortcutReleasesKeyboard() {
-    PrintScreenRecordingSession session(ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut,
-                                        {QStringLiteral("F3")});
+    PrintScreenRecordingSession session(Category::Screenshot, {QStringLiteral("F3")});
     session.row->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"))
         ->click();
     session.supported = false;
@@ -2102,7 +2124,7 @@ void cancellingDuplicateScreenshotShortcutReleasesKeyboard() {
 void closedShortcutEditorCannotReacquireKeyboard() {
     const auto scheme = styles::ThemeManager::instance().themeColorScheme();
     ShortcutKeyRowConfig config;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+    config.localCategory = Category::Screenshot;
     ShortcutKeyRow row(config, scheme.metricAlias,
                        styles::buildMainWindowComponentMetricToken(scheme));
     row.show();
@@ -2127,7 +2149,7 @@ void drawingRecorderUsesLocalValidationLanguage() {
     config.title = QStringLiteral("Shape tool");
     config.maxShortcutCount = 2;
     config.showRegistrationStatus = false;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::DrawingShortcut;
+    config.localCategory = Category::Annotation;
     config.shortcutValidator = [](const shortcut_domain::ShortcutBinding& shortcut) {
         return shortcuts::GlobalShortcutValidationResult{
             shortcut.portableText,
@@ -2161,54 +2183,60 @@ void drawingRecorderUsesLocalValidationLanguage() {
 
     auto* keyButton =
         row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
-    auto* validationInfo =
-        row.findChild<InfoTooltipIcon*>(QStringLiteral("shortcutConfigValidationTooltipTrigger"));
     require(
-        keyButton != nullptr && validationInfo != nullptr &&
+        keyButton && !keyButton->findChild<InfoTooltipIcon*>() &&
             keyButton->property("shortcutValidationState").toString() ==
                 QStringLiteral("invalid") &&
-            validationInfo->accessibleName() == QStringLiteral("Invalid annotation shortcut") &&
-            validationInfo->tooltipText().contains(QStringLiteral("S is already assigned")) &&
-            !validationInfo->tooltipText().contains(QStringLiteral("Windows global shortcut")) &&
-            keyButton->accessibleDescription() == validationInfo->tooltipText(),
+            keyButton->accessibleDescription().contains(QStringLiteral("S is already assigned")) &&
+            !keyButton->accessibleDescription().contains(QStringLiteral("Windows global shortcut")),
         "drawing shortcut conflicts must use local validation and accessibility wording");
     require(keyButton->busy(),
             "a conflicting drawing shortcut must keep the busy recording indicator while editing");
 }
 
-void shortcutConflictCanBeClearedWithoutAcceptingDraft() {
+void shortcutReassignmentCommitsOnlyOnAcceptance() {
     using shortcuts::GlobalShortcutFailureReason;
     using shortcuts::ShortcutConflictOwner;
+    using shortcuts::ShortcutConflictOwners;
     const ShortcutConflictOwner owner{QStringLiteral("drawing_shortcuts/line")};
-    ShortcutConflictOwner currentOwner = owner;
+    const ShortcutConflictOwner secondOwner{QStringLiteral("drawing_shortcuts/arrow")};
+    ShortcutConflictOwners currentOwners{owner};
     const auto occupied = shortcut_domain::recordApplicationShortcut(
         PhysicalKeyEvent(QEvent::KeyPress, Qt::Key_S, Qt::NoModifier));
     QString validated;
+    int validations = 0;
     bool rejectWrite = false;
     int clearAttempts = 0;
     ShortcutKeyRowConfig config;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::ScreenshotShortcut;
+    config.localCategory = Category::Screenshot;
+    config.allowModifierOnlyShift = true;
     config.shortcutValidator = [&](const shortcut_domain::ShortcutBinding& shortcut) {
+        ++validations;
         validated = shortcut.portableText;
-        const bool available =
-            shortcut != occupied || std::holds_alternative<std::monostate>(currentOwner);
+        const bool available = shortcut != occupied || currentOwners.isEmpty();
         return shortcuts::GlobalShortcutValidationResult{
             shortcut.portableText, available,
             available ? GlobalShortcutFailureReason::None
                       : GlobalShortcutFailureReason::AlreadyInUse,
-            shortcut, available ? ShortcutConflictOwner{} : currentOwner};
+            shortcut, available ? ShortcutConflictOwners{} : currentOwners};
     };
     config.conflictTitle = [&](const ShortcutConflictOwner& conflict) {
         return conflict == owner ? QStringLiteral("Line <tool>") : QStringLiteral("Arrow");
     };
-    config.clearConflict = [&](const ShortcutConflictOwner& conflict, const auto& shortcut) {
-        require(conflict == owner && currentOwner == owner && shortcut == occupied,
-                "clear only the displayed binding on its owner");
+    config.commitEdit = [&](const shortcuts::ShortcutEdit& edit) {
+        require(edit.original.isEmpty() &&
+                    edit.bindings == shortcut_domain::ShortcutBindingList{occupied} &&
+                    edit.reassignments.size() == 2 && edit.reassignments.first().owner == owner &&
+                    edit.reassignments.last().owner == secondOwner &&
+                    edit.reassignments.first().binding == occupied &&
+                    edit.reassignments.last().binding == occupied &&
+                    currentOwners == ShortcutConflictOwners{owner, secondOwner},
+                "commit exactly the approved owners and recorded binding");
         ++clearAttempts;
         if (rejectWrite) {
             return false;
         }
-        currentOwner = {};
+        currentOwners.clear();
         return true;
     };
     const auto scheme = styles::ThemeManager::instance().themeColorScheme();
@@ -2232,11 +2260,23 @@ void shortcutConflictCanBeClearedWithoutAcceptingDraft() {
     QApplication::sendEvent(content, &press);
     auto* feedback =
         modal->contentWidget()->findChild<QLabel*>(QStringLiteral("ad-form-item-explain"));
-    require(feedback &&
-                feedback->text().startsWith(QStringLiteral("S is assigned to Line &lt;tool&gt;")) &&
-                feedback->text().endsWith(QStringLiteral("Unbind</a>")) &&
-                !modal->acceptButton()->isEnabled() && QWidget::keyboardGrabber() != content,
-            "a named conflict uses accessible link feedback while keeping the recording invalid");
+    require(
+        feedback &&
+            feedback->text().startsWith(QStringLiteral("S is assigned to Line &lt;tool&gt; <a ")) &&
+            feedback->text().endsWith(QStringLiteral("Reassign</a>")) &&
+            !modal->acceptButton()->isEnabled() && QWidget::keyboardGrabber() != content,
+        "a named conflict uses accessible link feedback while keeping the recording invalid");
+    shortcut_domain::ShortcutDisplayServiceTestAccess::switchLayouts(
+        Qt::Key_S, QStringLiteral("D"), [&](const QString& legend) {
+            PrintScreenRecordingSession::flush();
+            auto* button = content->findChild<adqt::widgets::AdButton*>(
+                QStringLiteral("shortcutConfigKeyButton"));
+            const auto message = legend + QStringLiteral(" is assigned to Line");
+            require(button && button->text() == legend &&
+                        button->accessibleDescription().startsWith(message) &&
+                        feedback->text().startsWith(message) && validations == 1,
+                    "the rejected key, its accessible description and feedback follow the layout");
+        });
 
     for (const auto& [key, modifiers, expected] :
          {std::tuple{Qt::Key_Tab, Qt::NoModifier, "Tab"},
@@ -2277,27 +2317,72 @@ void shortcutConflictCanBeClearedWithoutAcceptingDraft() {
 
     feedback->setFocus();
     QKeyEvent unregister(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-    currentOwner = QStringLiteral("drawing_shortcuts/arrow");
+    currentOwners = {secondOwner};
     QApplication::sendEvent(feedback, &unregister);
     require(clearAttempts == 0 && feedback->text().contains(QStringLiteral("Arrow")),
             "a stale link must revalidate before clearing another action");
 
-    currentOwner = owner;
+    currentOwners = {owner};
     QApplication::sendEvent(content, &press);
-    rejectWrite = true;
+    const QPointer<adqt::widgets::AdButton> originalButton =
+        content->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
     QApplication::sendEvent(feedback, &unregister);
-    require(clearAttempts == 1 && !modal->acceptButton()->isEnabled() &&
-                feedback->text().contains(QStringLiteral("Could not remove this binding")),
-            "a failed write retains the conflict and explains the failure");
-    rejectWrite = false;
-    QApplication::sendEvent(feedback, &unregister);
-    require(clearAttempts == 2 && modal->acceptButton()->isEnabled() && commits == 0 &&
-                !feedback->isVisible(),
-            "clearing the owner reuses the recorded key and waits for confirmation");
+    PrintScreenRecordingSession::flush();
+    require(clearAttempts == 0 && modal->acceptButton()->isEnabled() && commits == 0 &&
+                !feedback->isVisible() && originalButton && originalButton->busy(),
+            "reassignment updates the existing row without modifying the owner");
     modal->rejectButton()->click();
     PrintScreenRecordingSession::flush();
-    require(commits == 0 && std::holds_alternative<std::monostate>(currentOwner),
-            "cancelling the recording does not undo unregistering another action");
+    require(commits == 0 && clearAttempts == 0 && currentOwners == ShortcutConflictOwners{owner},
+            "cancelling leaves the owner unchanged");
+
+    row.findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutKeyButton"))->click();
+    PrintScreenRecordingSession::flush();
+    content = row.findChild<QWidget*>(QStringLiteral("shortcutConfigContent"));
+    modal = row.findChild<adqt::widgets::AdModal*>();
+    require(content && modal, "reopen the cancelled editor");
+    QApplication::sendEvent(content, &press);
+    feedback = modal->contentWidget()->findChild<QLabel*>(QStringLiteral("ad-form-item-explain"));
+    require(feedback && feedback->text().contains(QStringLiteral("Reassign")),
+            "the same key still requires approval");
+    QApplication::sendEvent(feedback, &unregister);
+    QApplication::sendEvent(content, &press);
+    require(modal->acceptButton()->isEnabled(),
+            "repeating the approved alias keeps a single pending release");
+    currentOwners = {secondOwner};
+    QApplication::sendEvent(content, &press);
+    require(!modal->acceptButton()->isEnabled() &&
+                feedback->text().contains(QStringLiteral("Arrow")),
+            "a new owner of the same key needs fresh approval");
+    QApplication::sendEvent(feedback, &unregister);
+    currentOwners = {owner};
+    QApplication::sendEvent(content, &press);
+    require(!modal->acceptButton()->isEnabled() &&
+                feedback->text().contains(QStringLiteral("Line")),
+            "replacing the owner also withdraws the original approval");
+    currentOwners.append(secondOwner);
+    QApplication::sendEvent(feedback, &unregister);
+    require(!modal->acceptButton()->isEnabled() && clearAttempts == 0 &&
+                feedback->text().contains(QStringLiteral("Line")) &&
+                feedback->text().contains(QStringLiteral("Arrow")),
+            "a newly added second owner must be named and approved before saving");
+    QApplication::sendEvent(feedback, &unregister);
+    QApplication::sendEvent(content, &press);
+    require(modal->acceptButton()->isEnabled(),
+            "recording the same key preserves the complete approval exactly once");
+    rejectWrite = true;
+    modal->acceptButton()->click();
+    PrintScreenRecordingSession::flush();
+    require(clearAttempts == 1 && commits == 0 &&
+                currentOwners == ShortcutConflictOwners{owner, secondOwner} &&
+                modal->acceptButton()->isEnabled() &&
+                feedback->text().contains(QStringLiteral("Could not save shortcuts")),
+            "a failed transfer retains the complete draft for retry");
+    rejectWrite = false;
+    modal->acceptButton()->click();
+    PrintScreenRecordingSession::flush();
+    require(clearAttempts == 2 && commits == 1 && currentOwners.isEmpty(),
+            "OK commits the new binding and releases the old owner together");
 }
 
 void savedGlobalConflictExposesActionInStatusPopup() {
@@ -2311,10 +2396,11 @@ void savedGlobalConflictExposesActionInStatusPopup() {
     config.registrationState.status = shortcuts::GlobalShortcutStatus::Failed;
     config.registrationState.bindings = {
         {key.portableText, false, GlobalShortcutFailureReason::AlreadyInUse, 0, key, owner}};
+    shortcuts::ShortcutConflictOwners owners{owner};
     config.shortcutValidator = [&](const shortcut_domain::ShortcutBinding& shortcut) {
         return shortcuts::GlobalShortcutValidationResult{shortcut.portableText, false,
                                                          GlobalShortcutFailureReason::AlreadyInUse,
-                                                         shortcut, owner};
+                                                         shortcut, owners};
     };
     config.conflictTitle = [owner](const ShortcutConflictOwner& conflict) {
         return conflict == ShortcutConflictOwner{owner} ? QStringLiteral("Copy to clipboard")
@@ -2343,6 +2429,13 @@ void savedGlobalConflictExposesActionInStatusPopup() {
             "the registration status icon opens its interactive popup");
     auto* message = popover->contentWidget()->findChild<QLabel*>(
         QStringLiteral("shortcutRegistrationConflictMessage"));
+    owners.prepend(GlobalShortcutAction::ScreenshotSave);
+    require(message &&
+                QMetaObject::invokeMethod(message, "linkActivated",
+                                          Q_ARG(QString, QStringLiteral("0"))) &&
+                !cleared,
+            "a stale popup cannot clear a contender after the native owner changes");
+    owners.removeFirst();
     require(message && message->text().contains(QStringLiteral("Unbind</a>")) &&
                 QMetaObject::invokeMethod(message, "linkActivated",
                                           Q_ARG(QString, QStringLiteral("0"))) &&
@@ -2358,7 +2451,7 @@ void compactTitleAndKeyButtonStylesMatchReference() {
     config.title = QStringLiteral("Shape tool");
     config.shortcuts = {binding(QStringLiteral("Ctrl+Shift+S"))};
     config.showRegistrationStatus = false;
-    config.validationScope = ShortcutKeyRowConfig::ValidationScope::DrawingShortcut;
+    config.localCategory = Category::Annotation;
     config.presentation = ShortcutKeyRowConfig::Presentation::CompactFormField;
 
     ShortcutKeyRow row(config, scheme.metricAlias, mainWindowMetric);
@@ -2604,6 +2697,8 @@ int main(int argc, char** argv) {
     globalRecorderRestoresRegistrationOnEveryExitPath();
     globalRecorderSuspensionSurvivesTransientModalHide();
     printScreenReleaseFollowsPlatformPolicy();
+    deletingShortcutsWhileRecordingKeepsTheCorrectDraftRow();
+    rejectedRemovalKeepsTheShortcutDraftOpen();
     printScreenRecordingPreservesEventOrderAndLifecycle();
     localShortcutRecordersUseOnlyNormalKeyEvents();
     applicationEnterRecorderUnifiesBothKeys();
@@ -2614,7 +2709,7 @@ int main(int argc, char** argv) {
     shortcutRecordersOwnFocusNavigationKeysWhileRecording();
     nativePrintScreenRecordingPreservesModifiers();
     drawingRecorderUsesLocalValidationLanguage();
-    shortcutConflictCanBeClearedWithoutAcceptingDraft();
+    shortcutReassignmentCommitsOnlyOnAcceptance();
     savedGlobalConflictExposesActionInStatusPopup();
     cancellingDuplicateScreenshotShortcutReleasesKeyboard();
     closedShortcutEditorCannotReacquireKeyboard();

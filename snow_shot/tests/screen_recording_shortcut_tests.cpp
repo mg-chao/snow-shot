@@ -8,6 +8,7 @@
 #include "snow_shot/presentation/screenshottoolpalettehost.h"
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
@@ -25,6 +26,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFrame>
+#include <QJsonArray>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QLayout>
@@ -567,19 +569,87 @@ void recordingControlShortcutsFollowButtonsAndSettings() {
     press(toolbar, Qt::Key_F12);
     require(exports == 4 && exportButton->toolTip() == QStringLiteral("Stop recording"),
             "cleared shortcuts must remove bindings and hints");
-    require(settings.setShortcuts(QStringLiteral("export"), {QStringLiteral("F11")}) &&
-                snow_shot::storage::DrawingShortcutSettings().setArrow({QStringLiteral("F11")}),
-            "recording and drawing shortcuts can share keys across scopes");
-    int arrows = 0;
-    QObject::connect(&palette, &ScreenshotToolPalette::arrowRequested, &area, [&]() { ++arrows; });
-    press(toolbar, Qt::Key_F11);
-    require(exports == 5 && arrows == 0,
-            "recording buttons must take priority over drawing actions");
-    palette.setRecordingState(ScreenshotToolPalette::RecordingState::Idle);
-    press(toolbar, Qt::Key_F11);
-    require(exports == 5 && arrows == 1,
-            "unavailable recording buttons must allow drawing fallback");
     require(settings.setAllShortcutsAtomic(defaults), "recording defaults must be restorable");
+}
+
+void recordingShortcutPriorityFollowsSession() {
+    namespace storage = snow_shot::storage;
+    using Status = ScreenshotToolPalette::RecordingSessionStatus;
+    const storage::ScreenRecordingShortcutSettings recording;
+    const storage::DrawingShortcutSettings drawing;
+    const storage::ScreenshotShortcutSettings history;
+    const auto stop = QStringLiteral("export");
+    const auto undo = QStringLiteral("undo");
+    const auto savedStop = recording.shortcuts(stop);
+    const auto savedArrow = drawing.arrow();
+    const auto savedUndo = history.shortcuts(undo);
+    const auto restore = qScopeGuard([&] {
+        require(drawing.setArrow(savedArrow) && history.setShortcuts(undo, savedUndo) &&
+                    recording.setShortcuts(stop, savedStop),
+                "restore recording priority test shortcuts");
+    });
+
+    ScreenRecordingAreaWindow area;
+    ScreenRecordingToolbarWindow toolbar;
+    area.setRecordingRegion(QRect(30, 30, 320, 240));
+    ScreenRecordingShortcutController controller(area, toolbar);
+    auto& palette = *toolbar.palette();
+    int stops = 0;
+    int arrows = 0;
+    int copies = 0;
+    int undos = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingStopRequested, &area,
+                     [&] { ++stops; });
+    QObject::connect(&palette, &ScreenshotToolPalette::arrowRequested, &area, [&] { ++arrows; });
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingCopyRequested, &area,
+                     [&] { ++copies; });
+    QObject::connect(&palette, &ScreenshotToolPalette::undoRequested, &area, [&] { ++undos; });
+    area.show();
+    toolbar.show();
+    focus(toolbar);
+
+    const snow_shot::shortcuts::ShortcutBindingList shared{QStringLiteral("F11")};
+    require(recording.setShortcuts(stop, shared) && drawing.setArrow(shared),
+            "Stop and Arrow can share a shortcut across recording contexts");
+    press(toolbar, Qt::Key_F11);
+    require(stops == 0 && arrows == 1, "Arrow owns F11 before recording starts");
+    palette.clearActiveTool();
+    palette.setRecordingSession(Status::recording());
+    press(area, Qt::Key_F11);
+    palette.setRecordingSession(Status::paused());
+    press(toolbar, Qt::Key_F11);
+    require(stops == 2 && arrows == 1, "Stop owns F11 during recording and while paused");
+    palette.setRecordingSession(Status::pausedStopping());
+    press(toolbar, Qt::Key_F11);
+    require(stops == 2 && arrows == 1, "a pending Stop operation still reserves F11");
+    palette.setRecordingSession(Status::idle());
+    press(toolbar, Qt::Key_F11);
+    require(stops == 2 && arrows == 2, "returning to idle restores the Arrow shortcut");
+
+    QWidget trim;
+    palette.setRecordingTrimPanel(&trim, false);
+    press(toolbar, Qt::Key_F11);
+    press(toolbar, Qt::Key_C, Qt::ControlModifier);
+    require(copies == 1 && arrows == 2 && stops == 2,
+            "trimming enables Copy while excluding both drawing and Stop");
+    palette.setRecordingTrimPanel(&trim, true);
+    press(toolbar, Qt::Key_C, Qt::ControlModifier);
+    require(copies == 1, "busy trim operations must suppress Copy");
+    palette.setRecordingTrimPanel(nullptr, false);
+
+    require(recording.setShortcuts(stop, savedStop) && drawing.setArrow(savedArrow) &&
+                history.setShortcuts(undo, shared) && !drawing.setArrow(shared),
+            "Arrow cannot be assigned a key that always belongs to Undo");
+    // Bypass normal edit validation to exercise a preexisting colliding alias.
+    require(storage::ApplicationStorage::instance().configuration().setValue(
+                QStringLiteral("drawing_shortcuts/arrow"), QJsonArray{QStringLiteral("F11")}),
+            "simulate a saved Undo and Arrow collision");
+    palette.setHistoryState({true, false});
+    press(area, Qt::Key_F11);
+    require(undos == 1 && arrows == 2, "Undo takes precedence over the colliding Arrow tool");
+    palette.setHistoryState({});
+    press(toolbar, Qt::Key_F11);
+    require(undos == 1 && arrows == 2, "an empty Undo stack must never select Arrow");
 }
 
 void recordingModalsBlockSessionShortcuts() {
@@ -1263,8 +1333,8 @@ void recordingShortcutsFollowBothWindowsAndConfiguredKeys() {
     require(redos == 2, "updated history shortcut should work immediately");
 
     require(history.setShortcuts(QStringLiteral("undo"), {QStringLiteral("F11")}) &&
-                drawing.setArrow({QStringLiteral("F11")}),
-            "drawing and history shortcut collision should be configurable");
+                !drawing.setArrow({QStringLiteral("F11")}),
+            "Undo always owns its binding, so assigning it to Arrow must be rejected");
     palette->clearActiveTool();
     const int arrowsBeforeUndo = arrows;
     press(toolbar, Qt::Key_F11);
@@ -1272,8 +1342,8 @@ void recordingShortcutsFollowBothWindowsAndConfiguredKeys() {
             "available history action must take priority over drawing tools");
     palette->clearActiveTool();
     press(toolbar, Qt::Key_F11);
-    require(undos == 3 && arrows == arrowsBeforeUndo + 1,
-            "unavailable history action must fall through to a matching drawing shortcut");
+    require(undos == 3 && arrows == arrowsBeforeUndo,
+            "unavailable history actions must not switch tools");
     require(history.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+Z")}),
             "undo shortcut should restore after testing priority");
 
@@ -1379,6 +1449,7 @@ void recordingAreaHistoryShortcuts() {
     area.setInputMode(ScreenRecordingAreaWindow::InputMode::RegionEditing);
     int previous = 0;
     int next = 0;
+    int screens = 0;
     bool eligible = true;
     ScreenRecordingShortcutController shortcuts(area, toolbar);
     shortcuts.setAreaActions([&] { return eligible; },
@@ -1388,7 +1459,10 @@ void recordingAreaHistoryShortcuts() {
                                  else
                                      ++next;
                              },
-                             {});
+                             [&] {
+                                 ++screens;
+                                 return true;
+                             });
     auto* palette = toolbar.palette();
     auto* settings = palette->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenRecordingExportSettings"));
@@ -1481,7 +1555,14 @@ void recordingAreaHistoryShortcuts() {
     press(area, Qt::Key_Shift, Qt::ShiftModifier);
     require(next == 2 && !area.canRestoreRecordingRegion(), "active region drags block history");
     ScreenRecordingAreaWindowTestAccess::cancelRegionDrag(area);
-    require(palette->activateDrawingShortcut(QStringLiteral("shape")), "select a drawing tool");
+    require(palette->activateDrawingShortcut(QStringLiteral("arrow")), "start annotating");
+    area.setInputMode(ScreenRecordingAreaWindow::InputMode::Drawing);
+    const auto visible = storage::visibleLocalShortcuts(palette->recordingShortcutContext());
+    press(area, Qt::Key_R);
+    require(previous == 5 && palette->activeTool() == ScreenshotToolPalette::Tool::Shape &&
+                visible.value(QStringLiteral("previous_recording_area")).isEmpty() &&
+                !visible.value(QStringLiteral("shape")).isEmpty(),
+            "idle drawing tools take over area history keys in hints and dispatch");
     press(area, Qt::Key_Shift, Qt::ShiftModifier);
     require(next == 2 && !palette->recordingExportSettingsVisible(),
             "history shortcuts require the Export Settings tool");
@@ -1490,6 +1571,13 @@ void recordingAreaHistoryShortcuts() {
     press(area, Qt::Key_Shift, Qt::ShiftModifier);
     require(next == 2, "color sampling and drawing input modes block history");
     area.setInputMode(ScreenRecordingAreaWindow::InputMode::RegionEditing);
+    press(area, Qt::Key_R);
+    require(previous == 6, "returning to area editing restores history ownership");
+    require(!storage::ScreenRecordingShortcutSettings().setShortcuts(
+                QStringLiteral("previous_recording_area"), {QStringLiteral("Ctrl+A")}),
+            "Select current screen always preempts history while editing the recording area");
+    press(area, Qt::Key_A, Qt::ControlModifier);
+    require(screens == 1 && previous == 6, "Select current screen retains its fixed command");
     QLineEdit editor(&area);
     editor.show();
     focus(editor);
@@ -1554,6 +1642,11 @@ int main(int argc, char* argv[]) {
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     require(storage.initialize({executableDirectory, temporary.path(), 60000}).success,
             "isolated recording shortcut settings must initialize");
+    if (app.arguments().contains(QStringLiteral("--shortcut-priority-only"))) {
+        recordingShortcutPriorityFollowsSession();
+        storage.shutdown();
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--modal-shortcuts-only"))) {
         recordingModalsBlockSessionShortcuts();
         storage.shutdown();
@@ -1621,6 +1714,7 @@ int main(int argc, char* argv[]) {
     recordingSelectionEditsAnnotationsAndPreservesPassThrough();
     recordingAnnotationShortcutFollowsBothWindows();
     recordingControlShortcutsFollowButtonsAndSettings();
+    recordingShortcutPriorityFollowsSession();
     recordingModalsBlockSessionShortcuts();
     recordingOptionPopoversOwnKeyboardInput();
     recordingShortcutsFollowBothWindowsAndConfiguredKeys();

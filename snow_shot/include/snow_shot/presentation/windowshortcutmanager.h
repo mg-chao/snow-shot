@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_WINDOWSHORTCUTMANAGER_H
 #define SNOW_SHOT_PRESENTATION_WINDOWSHORTCUTMANAGER_H
 
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 
 #include <QKeyCombination>
@@ -23,8 +24,7 @@ class WindowShortcutManager final : public QObject {
 
     struct StandardPriority {
         static constexpr int ContextualFallback = 100;
-        static constexpr int DrawingShortcut = 200;
-        static constexpr int ScreenshotShortcut = 300;
+        static constexpr int LocalCommand = 300;
         static constexpr int WindowCommand = 400;
     };
 
@@ -58,6 +58,13 @@ class WindowShortcutManager final : public QObject {
         // Held contextual shortcuts may tolerate a narrowly scoped extra
         // modifier (for example Shift followed by Space during a resize).
         Qt::KeyboardModifiers allowedAdditionalModifiers = Qt::NoModifier;
+        // Read-only gesture state, sampled during matching before ownership is
+        // resolved. Availability checks still run only for the selected owner.
+        std::function<Qt::KeyboardModifiers()> gestureModifiers;
+        [[nodiscard]] Qt::KeyboardModifiers additionalModifiers() const {
+            return gestureModifiers ? allowedAdditionalModifiers | gestureModifiers()
+                                    : allowedAdditionalModifiers;
+        }
         std::function<bool(const ActivationContext&)> canActivate = [](const ActivationContext&) {
             return true;
         };
@@ -76,6 +83,10 @@ class WindowShortcutManager final : public QObject {
     explicit WindowShortcutManager(QObject* parent = nullptr);
     ~WindowShortcutManager() override;
 
+    void setLocalShortcutContext(QObject* owner,
+                                 std::function<shortcuts::LocalShortcutContext()> context);
+    [[nodiscard]] shortcuts::LocalShortcutContext localShortcutContext() const;
+
     void addScopeWindow(QWidget* window);
     void removeScopeWindow(QWidget* window);
 
@@ -89,6 +100,9 @@ class WindowShortcutManager final : public QObject {
     [[nodiscard]] bool inputSuspended() const;
 
     [[nodiscard]] BindingHandle addBinding(QObject* owner, Binding binding);
+    // An unresolved catalog entry must never install an unrestricted window command.
+    [[nodiscard]] BindingHandle
+    addLocalBinding(QObject* owner, const shortcuts::LocalShortcut* action, Binding binding);
     // An explicit replacement interrupts an in-flight gesture. Settings refreshes
     // keep it when the effective shortcuts have not changed.
     enum class Update { Replace, Refresh };
@@ -113,6 +127,8 @@ class WindowShortcutManager final : public QObject {
     bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
+    BindingHandle registerBinding(QObject* owner, const shortcuts::LocalShortcut* action,
+                                  Binding binding);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

@@ -665,21 +665,19 @@ void runMcpApplicationTests() {
     require(jobs.list(71).isEmpty(), "synchronous settings patches release reserved job capacity");
 
     {
-        const auto* copy = registry.field(QStringLiteral("screenshot-shortcut.copy_to_clipboard"));
+        const auto* copy = registry.field(QStringLiteral("general-shortcut.copy_to_clipboard"));
         const auto* pinned = registry.field(QStringLiteral("pin-to-screen-shortcut.always_on_top"));
         require(copy && pinned &&
                     !registry.field(QStringLiteral("pin-to-screen-shortcut.copy_to_clipboard")),
                 "MCP exposes the shared Copy field exactly once");
         const auto before = configuration.snapshot();
         for (const auto& key : {QStringLiteral("F13"), QStringLiteral("Num+Enter")}) {
-            const QJsonObject values{{copy->id, QJsonArray{key}},
-                                     {pinned->id, QJsonArray{QStringLiteral("F13")}}};
+            const QJsonObject values{{copy->id, QJsonArray{key}}, {pinned->id, QJsonArray{key}}};
             const auto result = call(QStringLiteral("settings_update"),
                                      {{QStringLiteral("values"), values}}, committed);
-            require(
-                !result.ok && configuration.revision() == committed &&
-                    configuration.snapshot() == before,
-                "MCP rejects conflicting or reserved shared keys without applying part of a batch");
+            require(!result.ok && configuration.revision() == committed &&
+                        configuration.snapshot() == before,
+                    "MCP rejects conflicting shared keys without applying part of a batch");
         }
     }
 
@@ -691,7 +689,7 @@ void runMcpApplicationTests() {
                 backend.applySelectValue(settings::SettingsSelectBinding::ContextMenuMode,
                                          QStringLiteral("images_only")),
             "enable two actions in the isolated Explorer menu");
-    constexpr auto menuScope = settings::SettingsLocalShortcutScope::WindowsContextMenu;
+    constexpr auto menuScope = snow_shot::shortcuts::LocalShortcutCategory::WindowsContextMenu;
     const auto* pinField = registry.fieldForLocalShortcut(menuScope, pinId);
     const auto* editField = registry.fieldForLocalShortcut(menuScope, editId);
     require(pinField && editField, "both Explorer shortcuts are discoverable through MCP");

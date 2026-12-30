@@ -3865,6 +3865,8 @@ void pinnedEditingRecognitionShortcutsUsePaletteCommands(bool hiddenTools = fals
     SnowCanvasWidget canvas{canvasRuntime};
     snow_shot::presentation::WindowShortcutManager manager;
     manager.addScopeWindow(&canvas);
+    manager.setLocalShortcutContext(
+        &canvas, [] { return snow_shot::shortcuts::LocalShortcutContext::PinnedEditing; });
     ScreenshotPinnedEditController controller(window, canvas, manager);
     canvas.show();
     ScreenshotPinnedWindowTestAccess::applyControllerEditMode(controller, true);
@@ -7713,6 +7715,11 @@ void pinnedImageProcessingShortcuts() {
     require(canvas->canvasTool() == SnowCanvasTool::Shape &&
                 window.persistenceSnapshot().imageTransform == beforeDrawing.imageTransform,
             "active drawing shortcuts must take precedence over image transforms");
+    sendShortcut(*canvas, Qt::Key_H);
+    require((canvas->canvasTool() == SnowCanvasTool::RectangleHighlight ||
+             canvas->canvasTool() == SnowCanvasTool::PenHighlight) &&
+                !Access::hideToTop(window).active(),
+            "H selects the highlighter instead of hiding the pin while editing");
     const QString editId = QStringLiteral("image_editing");
     int editRequests = 0;
     int outputEditRequests = 0;
@@ -16778,8 +16785,18 @@ void pinnedHistoryShortcutsFollowSettings() {
         require(canvas->canvasTool() == SnowCanvasTool::Arrow &&
                     pin.shortcuts(copy) == snow_shot::shortcuts::ShortcutBindingList{chord, other},
                 "reentering the editor restores drawing priority without rewriting settings");
-        require(drawing.setArrow(arrow) && pin.setShortcuts(copy, saved),
-                "restore pinned copy and arrow bindings");
+        const auto cycle = QStringLiteral("cycle_annotation_tool_options");
+        const auto originalCycle = drawing.shortcuts(cycle);
+        require(drawing.setArrow(arrow) && drawing.setShortcuts(cycle, {other}) &&
+                    controller->automationSetTool(SnowCanvasTool::Shape) &&
+                    Access::copyOriginalShortcuts(*window) ==
+                        snow_shot::shortcuts::ShortcutBindingList{chord},
+                "the Copy original menu hides only the alias owned by Shape options");
+        controller->activateResizeWindowTool();
+        require(Access::copyOriginalShortcuts(*window) == pin.shortcuts(copy),
+                "leaving Shape options restores the pinned menu hint while editing");
+        require(drawing.setShortcuts(cycle, originalCycle) && pin.setShortcuts(copy, saved),
+                "restore pinned copy and annotation bindings");
     }
 
     {

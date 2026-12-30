@@ -28,6 +28,7 @@
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/drawingcursor.h"
+#include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/windowmemorysettings.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
@@ -201,18 +202,6 @@ bool resetAvailableConfigurationValues(QMap<QString, QJsonValue> values) {
     }
     return storage::ApplicationStorage::instance().configuration().setValues(
         values, storage::ConfigurationWriteOrigin::Reset);
-}
-
-QString localShortcutKey(SettingsLocalShortcutScope scope, const QString& shortcutId) {
-    const QString prefix =
-        scope == SettingsLocalShortcutScope::Screenshot ? QStringLiteral("screenshot_shortcuts/")
-        : scope == SettingsLocalShortcutScope::Drawing  ? QStringLiteral("drawing_shortcuts/")
-        : scope == SettingsLocalShortcutScope::ScreenRecording
-            ? QStringLiteral("screen_recording_shortcuts/")
-        : scope == SettingsLocalShortcutScope::WindowsContextMenu
-            ? QStringLiteral("context_menu_shortcuts/")
-            : QStringLiteral("pin_to_screen_shortcuts/");
-    return prefix + shortcutId;
 }
 
 QString configurationExportDirectory() {
@@ -2239,63 +2228,45 @@ bool BuiltInSettingsBackend::applyShortcuts(GlobalShortcutAction action,
 }
 
 shortcuts::ShortcutBindingList
-BuiltInSettingsBackend::localShortcuts(SettingsLocalShortcutScope scope,
+BuiltInSettingsBackend::localShortcuts(shortcuts::LocalShortcutCategory scope,
                                        const QString& shortcutId) const {
-    if (scope == SettingsLocalShortcutScope::WindowsContextMenu) {
-        if (!storage::ConfigurationSchema::contains(kMenuShortcutPrefix + shortcutId))
-            return {};
-        return shortcuts::shortcutBindingsFromJson(
-            storage::ApplicationStorage::instance().configuration().value(kMenuShortcutPrefix +
-                                                                          shortcutId),
-            false);
-    }
-    if (scope == SettingsLocalShortcutScope::Screenshot) {
-        return storage::ScreenshotShortcutSettings().shortcuts(shortcutId);
-    }
-    if (scope == SettingsLocalShortcutScope::Drawing) {
-        return storage::DrawingShortcutSettings().shortcuts(shortcutId);
-    }
-    if (scope == SettingsLocalShortcutScope::ScreenRecording) {
-        return storage::ScreenRecordingShortcutSettings().shortcuts(shortcutId);
-    }
-    return storage::PinToScreenShortcutSettings().shortcuts(shortcutId);
+    return storage::localShortcutBindings(shortcuts::localShortcutKey(scope, shortcutId));
 }
 
 GlobalShortcutValidationResult
-BuiltInSettingsBackend::validateLocalShortcut(SettingsLocalShortcutScope scope,
+BuiltInSettingsBackend::validateLocalShortcut(shortcuts::LocalShortcutCategory scope,
                                               const QString& shortcutId,
                                               const shortcuts::ShortcutBinding& shortcut) const {
-    const QString key = localShortcutKey(scope, shortcutId);
-    const bool menu = scope == SettingsLocalShortcutScope::WindowsContextMenu;
+    const QString key = shortcuts::localShortcutKey(scope, shortcutId);
+    const bool menu = scope == shortcuts::LocalShortcutCategory::WindowsContextMenu;
     const auto canonical =
         menu ? shortcuts::ShortcutBinding{shortcuts::canonicalMenuAccessKey(shortcut.portableText)}
-             : shortcuts::canonicalBinding(
-                   shortcut, storage::ConfigurationSchema::allowsModifierOnlyShift(key),
-                   key == u"screenshot_shortcuts/toggle_guides",
-                   shortcuts::ShortcutPolicy::Application);
+             : shortcuts::canonicalBinding(shortcut, shortcuts::allowsModifierOnlyShift(key),
+                                           shortcuts::allowsModifierOnlyAlt(key),
+                                           shortcuts::ShortcutPolicy::Application);
     if (canonical.portableText.isEmpty() || !storage::ConfigurationSchema::contains(key))
         return {shortcut.portableText, false, GlobalShortcutFailureReason::InvalidShortcut,
                 canonical};
 
-    const auto validation = storage::validateLocalShortcutChanges(
-        storage::ApplicationStorage::instance().configuration().snapshot(),
-        {{key, shortcuts::shortcutBindingsToJson({canonical})}},
-        menu ? storage::LocalShortcutValidationScope::ChangedValues
-             : storage::LocalShortcutValidationScope::EditedGroups);
+    const auto validation = storage::validateLocalShortcutCandidate(
+        *storage::ApplicationStorage::instance().configuration().localShortcutIndex(), key,
+        canonical);
     if (!validation.valid()) {
         const auto failure =
             validation.failure == storage::LocalShortcutValidation::Failure::AlreadyInUse
                 ? GlobalShortcutFailureReason::AlreadyInUse
                 : GlobalShortcutFailureReason::InvalidShortcut;
-        return {canonical.portableText, false, failure, canonical, validation.conflictKey};
+        return {canonical.portableText, false, failure, canonical,
+                ShortcutConflictOwners(validation.conflictKeys.cbegin(),
+                                       validation.conflictKeys.cend())};
     }
     return {canonical.portableText, true, GlobalShortcutFailureReason::None, canonical};
 }
 
-bool BuiltInSettingsBackend::applyLocalShortcuts(SettingsLocalShortcutScope scope,
+bool BuiltInSettingsBackend::applyLocalShortcuts(shortcuts::LocalShortcutCategory scope,
                                                  const QString& shortcutId,
                                                  const shortcuts::ShortcutBindingList& shortcuts) {
-    if (scope == SettingsLocalShortcutScope::WindowsContextMenu) {
+    if (scope == shortcuts::LocalShortcutCategory::WindowsContextMenu) {
         if (!storage::ConfigurationSchema::contains(kMenuShortcutPrefix + shortcutId) ||
             shortcuts.size() > 1)
             return false;
@@ -2308,7 +2279,98 @@ bool BuiltInSettingsBackend::applyLocalShortcuts(SettingsLocalShortcutScope scop
     // The storage transaction validates the complete replacement against one snapshot.
     const auto value = shortcuts::shortcutBindingsToJson(shortcuts);
     return value.size() == shortcuts.size() &&
-           storage::setLocalShortcutValuesAtomic({{localShortcutKey(scope, shortcutId), value}});
+           storage::setLocalShortcutValuesAtomic(
+               {{shortcuts::localShortcutKey(scope, shortcutId), value}});
+}
+
+namespace {
+QString transferSourceKey(const ShortcutConflictOwner& owner,
+                          const shortcuts::LocalShortcut* target) {
+    if (!target) {
+        const auto* action = std::get_if<GlobalShortcutAction>(&owner);
+        return action && globalActionSupportedInBuild(*action)
+                   ? globalShortcutConfigurationKey(*action)
+                   : QString{};
+    }
+    const auto* key = std::get_if<QString>(&owner);
+    const auto* source = key ? shortcuts::localShortcut(*key) : nullptr;
+    constexpr auto menu = shortcuts::LocalShortcutCategory::WindowsContextMenu;
+    if (!source || (source->category == menu) != (target->category == menu))
+        return {};
+    return *key;
+}
+
+// Suspended native registrations can hide another contender. Check the desired
+// shortcut lists after all approved releases, including disabled commands.
+bool globalTransferAvailable(const storage::ConfigurationStore& configuration,
+                             const QString& targetKey,
+                             const shortcuts::ShortcutBindingMap& changes) {
+    const auto target = changes.value(targetKey);
+    bool known = false;
+    for (const auto& entry : globalActionTraitsCatalog) {
+        if (!globalActionSupportedInBuild(entry.action))
+            continue;
+        const auto key = globalShortcutConfigurationKey(entry.action);
+        if (key == targetKey) {
+            known = true;
+            continue;
+        }
+        const auto other =
+            changes.contains(key) ? changes.value(key) : configuration.shortcutBindings(key);
+        for (const auto& binding : target) {
+            for (const auto& candidate : other)
+                if (shortcuts::bindingsConflict(candidate, binding,
+                                                shortcuts::ShortcutPolicy::Native))
+                    return false;
+        }
+    }
+    return known;
+}
+} // namespace
+
+bool BuiltInSettingsBackend::applyShortcutTransfer(const QString& targetKey,
+                                                   const ShortcutEdit& edit) {
+    auto& configuration = storage::ApplicationStorage::instance().configuration();
+    const auto revision = configuration.revision();
+    if (edit.reassignments.isEmpty() || configuration.shortcutBindings(targetKey) != edit.original)
+        return false;
+
+    const auto* target = shortcuts::localShortcut(targetKey);
+    const auto policy =
+        target ? shortcuts::ShortcutPolicy::Application : shortcuts::ShortcutPolicy::Native;
+    shortcuts::ShortcutBindingMap changes{{targetKey, edit.bindings}};
+    for (const auto& [owner, binding] : edit.reassignments) {
+        const auto source = transferSourceKey(owner, target);
+        if (source.isEmpty() || source == targetKey || !edit.bindings.contains(binding))
+            return false;
+        // Read the latest owner list so an unrelated edit to its other alias survives.
+        if (!changes.contains(source))
+            changes.insert(source, configuration.shortcutBindings(source));
+        const auto removed = changes[source].removeIf(
+            [&](const auto& old) { return shortcuts::bindingsConflict(old, binding, policy); });
+        if (removed != 1)
+            return false;
+    }
+    if (!target && !globalTransferAvailable(configuration, targetKey, changes))
+        return false;
+
+    QMap<QString, QJsonValue> values;
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        const auto encoded = shortcuts::shortcutBindingsToJson(it.value());
+        if (storage::ConfigurationSchema::shortcutBindings(it.key(), encoded) != it.value())
+            return false;
+        values.insert(it.key(), encoded);
+    }
+
+    // Recheck the snapshot under the store's mutation lock. Context-menu
+    // changes must also go through the native shell transaction.
+    return configuration.mutateIfRevision(revision, [&] {
+        if (!target)
+            return configuration.setValues(values);
+        if (target->category == shortcuts::LocalShortcutCategory::WindowsContextMenu)
+            return applyContextMenuSettings(values);
+        return storage::setLocalShortcutValuesAtomic(values);
+    });
 }
 
 quint64 BuiltInSettingsBackend::suspendGlobalShortcuts() {
@@ -2891,10 +2953,10 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
-    case SettingsSectionReset::SharedShortcuts:
+    case SettingsSectionReset::GeneralShortcuts:
     case SettingsSectionReset::ScreenshotEditorShortcuts:
-    case SettingsSectionReset::ScreenshotOtherShortcuts:
-    case SettingsSectionReset::DrawingShortcuts:
+    case SettingsSectionReset::ImageRecognitionShortcuts:
+    case SettingsSectionReset::AnnotationShortcuts:
     case SettingsSectionReset::ScreenRecordingShortcuts:
     case SettingsSectionReset::PinToScreenShortcuts:
         return storage::setLocalShortcutValuesAtomic(sectionDefaults(reset),

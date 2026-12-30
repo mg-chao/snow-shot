@@ -490,6 +490,10 @@
             <translation>無法將 %1 註冊為全域快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
+            <source>%1 cannot be used as a general action shortcut, try another key</source>
+            <translation>%1 無法用作通用操作快速鍵，請嘗試其他按鍵</translation>
+        </message>
+        <message>
             <source>%1 cannot be used as a pinned window shortcut, try another key</source>
             <translation>%1 無法用作固定到螢幕視窗快速鍵，請嘗試其他快速鍵</translation>
         </message>
@@ -502,12 +506,12 @@
             <translation>%1 不能用作截圖快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
-            <source>%1 cannot be used as a shared shortcut, try another key</source>
-            <translation>%1 不能用作共用快速鍵，請嘗試其他按鍵</translation>
-        </message>
-        <message>
             <source>%1 cannot be used as an annotation shortcut, try another key</source>
             <translation>%1 不能用作標註快速鍵，請嘗試其他按鍵</translation>
+        </message>
+        <message>
+            <source>%1 cannot be used as an image recognition shortcut, try another key</source>
+            <translation>%1 無法用作影像辨識快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
             <source>%1 is already assigned</source>
@@ -526,36 +530,12 @@
             <translation>無法解除此繫結</translation>
         </message>
         <message>
+            <source>Delete shortcut</source>
+            <translation>刪除快速鍵</translation>
+        </message>
+        <message>
             <source>Global shortcuts are not supported on this platform</source>
             <translation>此平台不支援全域快速鍵</translation>
-        </message>
-        <message>
-            <source>Invalid annotation shortcut</source>
-            <translation>無效的標註快速鍵</translation>
-        </message>
-        <message>
-            <source>Invalid context menu access key</source>
-            <translation>無效的右鍵選單存取鍵</translation>
-        </message>
-        <message>
-            <source>Invalid global shortcut</source>
-            <translation>無效的全域快速鍵</translation>
-        </message>
-        <message>
-            <source>Invalid pinned window shortcut</source>
-            <translation>無效的固定到螢幕視窗快速鍵</translation>
-        </message>
-        <message>
-            <source>Invalid recording shortcut</source>
-            <translation>無效的螢幕錄製快速鍵</translation>
-        </message>
-        <message>
-            <source>Invalid screenshot shortcut</source>
-            <translation>無效的截圖快速鍵</translation>
-        </message>
-        <message>
-            <source>Invalid shared shortcut</source>
-            <translation>無效的共用快速鍵</translation>
         </message>
         <message>
             <source>Press a letter or digit</source>
@@ -574,6 +554,10 @@
             <translation>無法將此按鍵註冊為全域快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
+            <source>This key cannot be used as a general action shortcut, try another key</source>
+            <translation>此按鍵無法用作通用操作快速鍵，請嘗試其他按鍵</translation>
+        </message>
+        <message>
             <source>This key cannot be used as a pinned window shortcut, try another key</source>
             <translation>此快速鍵無法用作固定到螢幕視窗快速鍵，請嘗試其他快速鍵</translation>
         </message>
@@ -586,12 +570,12 @@
             <translation>此按鍵不能用作截圖快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
-            <source>This key cannot be used as a shared shortcut, try another key</source>
-            <translation>此按鍵不能用作共用快速鍵，請嘗試其他按鍵</translation>
-        </message>
-        <message>
             <source>This key cannot be used as an annotation shortcut, try another key</source>
             <translation>此按鍵不能用作標註快速鍵，請嘗試其他按鍵</translation>
+        </message>
+        <message>
+            <source>This key cannot be used as an image recognition shortcut, try another key</source>
+            <translation>此按鍵無法用作影像辨識快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
             <source>This shortcut is already assigned</source>

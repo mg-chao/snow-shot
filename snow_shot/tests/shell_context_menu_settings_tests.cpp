@@ -33,7 +33,7 @@ const QString kKey = QStringLiteral("system/context_menu_mode");
 const QString kId = QStringLiteral("system.context-menu-mode");
 const QString kOptions = QStringLiteral("system/context_menu_options");
 const QString kShortcutKey = QStringLiteral("context_menu_shortcuts/pin_to_screen");
-constexpr auto kScope = settings::SettingsLocalShortcutScope::WindowsContextMenu;
+constexpr auto kScope = snow_shot::shortcuts::LocalShortcutCategory::WindowsContextMenu;
 constexpr auto kBinding = settings::SettingsSelectBinding::ContextMenuMode;
 
 void require(bool condition, const char* message) {

@@ -1,5 +1,6 @@
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/shortcutupdates.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
@@ -20,6 +21,7 @@ namespace {
 namespace settings = snow_shot::presentation::settings;
 namespace storage = snow_shot::storage;
 namespace shortcuts = snow_shot::shortcuts;
+using Category = shortcuts::LocalShortcutCategory;
 
 void require(bool condition, const char* message) {
     if (!condition) {
@@ -28,9 +30,199 @@ void require(bool condition, const char* message) {
     }
 }
 
+void shortcutTransfersAreAtomic(settings::SettingsRuntimeSession& session) {
+    using snow_shot::presentation::ShortcutEdit;
+    const auto arrow = QStringLiteral("arrow");
+    const auto line = QStringLiteral("line");
+    const auto shape = QStringLiteral("shape");
+    constexpr auto category = Category::Annotation;
+    const auto arrowKey = shortcuts::localShortcutKey(category, arrow);
+    const auto lineKey = shortcuts::localShortcutKey(category, line);
+    const auto shapeKey = shortcuts::localShortcutKey(category, shape);
+    const auto* target = settings::builtInSettingsRegistry().fieldForConfigurationKey(arrowKey);
+    const shortcuts::ShortcutBinding f8{QStringLiteral("F8")};
+    const shortcuts::ShortcutBinding f9{QStringLiteral("F9")};
+    const shortcuts::ShortcutBinding f10{QStringLiteral("F10")};
+    require(target && session.applyLocalShortcuts(category, line, {f8}) &&
+                session.applyLocalShortcuts(category, shape, {f9}),
+            "prepare two transfer sources");
+    const ShortcutEdit edit{
+        session.localShortcuts(category, arrow), {f8, f9}, {{lineKey, f8}, {shapeKey, f9}}};
+    auto& store = storage::ApplicationStorage::instance().configuration();
+    const auto before = store.snapshot();
+    auto stale = edit;
+    stale.reassignments.last().owner = lineKey;
+    require(!session.commitShortcutEdit(target->id, stale) && store.snapshot() == before,
+            "one stale approval must reject the entire transfer");
+    auto replaced = edit;
+    replaced.bindings.removeLast();
+    require(!session.commitShortcutEdit(target->id, replaced) && store.snapshot() == before,
+            "an alias missing from the target draft must not be removed");
+    require(session.applyLocalShortcuts(category, line, {f8, f10}),
+            "a separate edit adds a second alias to the owner");
+    int transactions = 0;
+    int refreshes = 0;
+    QObject observer;
+    snow_shot::presentation::observeShortcutChanges(
+        store, &observer, storage::ScreenshotShortcutSettings::affectsActiveShortcuts,
+        [&] { ++refreshes; });
+    const auto connection =
+        QObject::connect(&store, &storage::ConfigurationStore::valuesCommitted, &store,
+                         [&](auto, const auto&, const auto& values) {
+                             ++transactions;
+                             require(values.size() == 3 && values.contains(arrowKey) &&
+                                         values.contains(lineKey) && values.contains(shapeKey),
+                                     "every observer sees one complete transfer");
+                         });
+    require(session.commitShortcutEdit(target->id, edit) && transactions == 1 && refreshes == 1 &&
+                session.localShortcuts(category, arrow) == edit.bindings &&
+                session.localShortcuts(category, line) == shortcuts::ShortcutBindingList{f10} &&
+                session.localShortcuts(category, shape).isEmpty(),
+            "the two releases and acquisition commit together, preserving unrelated aliases");
+    QObject::disconnect(connection);
+    require(session.reset(settings::SettingsSectionReset::AnnotationShortcuts),
+            "restore the annotation fixture");
+}
+
+void reassignSharedSpaceAfterRejectedEdit(settings::SettingsRuntimeSession& session) {
+    using namespace snow_shot::presentation;
+    constexpr auto pin = Category::PinToScreen;
+    const auto close = QStringLiteral("close_window");
+    const auto drawing = QStringLiteral("drawing_mode");
+    const auto playback = QStringLiteral("toggle_playback");
+    const auto closeKey = shortcuts::localShortcutKey(pin, close);
+    const auto drawingKey = shortcuts::localShortcutKey(pin, drawing);
+    const auto playbackKey = shortcuts::localShortcutKey(pin, playback);
+    const auto* target = settings::builtInSettingsRegistry().fieldForConfigurationKey(closeKey);
+    const auto original = session.localShortcuts(pin, close);
+    const shortcuts::ShortcutBinding f8{QStringLiteral("F8")};
+    const shortcuts::ShortcutBinding space{QStringLiteral("Space")};
+    auto& store = storage::ApplicationStorage::instance().configuration();
+    const auto defaults = store.snapshot();
+
+    require(target && session.validateLocalShortcut(pin, close, f8).supported &&
+                session.applyLocalShortcuts(pin, drawing, {space, f8}),
+            "another command claims the recorded key before OK");
+    require(!session.commitShortcutEdit(target->id, {original, {f8}, {}}) &&
+                session.state(target->id).phase == settings::SettingsWritePhase::Rejected &&
+                session.localShortcuts(pin, close) == shortcuts::ShortcutBindingList{f8},
+            "a rejected ordinary edit leaves a retryable draft");
+
+    const auto validation = session.validateLocalShortcut(pin, close, space);
+    require(!validation.supported &&
+                validation.conflictOwners == ShortcutConflictOwners{drawingKey, playbackKey},
+            "Close needs both pin owners of Space but leaves the selection gesture intact");
+    ShortcutEdit edit{original, {validation.binding}, {}};
+    for (const auto& owner : validation.conflictOwners)
+        edit.reassignments.append({owner, validation.binding});
+    auto partial = edit;
+    partial.reassignments.removeLast();
+    const auto before = store.snapshot();
+    require(!session.commitShortcutEdit(target->id, partial) && store.snapshot() == before &&
+                session.state(target->id).phase == settings::SettingsWritePhase::Rejected,
+            "an incomplete transfer cannot release an alias or clear a rejected draft");
+    require(session.commitShortcutEdit(target->id, edit), "transfer both pin owners together");
+    session.refreshAll();
+    const auto state = session.state(target->id);
+    require(
+        !state.dirty && !state.conflicted && !state.busy && state.error.isEmpty() &&
+            state.phase == settings::SettingsWritePhase::Clean &&
+            state.acceptedValue == state.draftValue &&
+            session.localShortcuts(pin, close) == edit.bindings &&
+            store.shortcutBindings(closeKey) == edit.bindings &&
+            session.localShortcuts(pin, drawing) == shortcuts::ShortcutBindingList{f8} &&
+            session.localShortcuts(pin, playback).isEmpty() &&
+            session.localShortcuts(Category::Screenshot, QStringLiteral("move_entire_selection"))
+                .contains(space),
+        "a transfer replaces the rejected draft and preserves unrelated assignments");
+    require(session.reset(settings::SettingsSectionReset::PinToScreenShortcuts) &&
+                store.snapshot() == defaults,
+            "restore factory pin shortcuts after the transfer");
+}
+
+void globalShortcutTransferChecksDesiredBindings(settings::SettingsRuntimeSession& session) {
+    using namespace snow_shot::presentation;
+    auto& store = storage::ApplicationStorage::instance().configuration();
+    const auto source = GlobalShortcutAction::Screenshot;
+    const auto target = GlobalShortcutAction::ScreenshotCopy;
+    const auto sourceKey = globalShortcutConfigurationKey(source);
+    const auto targetKey = globalShortcutConfigurationKey(target);
+    const auto* field = settings::builtInSettingsRegistry().fieldForConfigurationKey(targetKey);
+    const auto original = store.shortcutBindings(sourceKey);
+    const auto previous = store.shortcutBindings(targetKey);
+    const shortcuts::ShortcutBinding binding{QStringLiteral("Ctrl+Alt+F8")};
+    const ShortcutEdit edit{previous, {binding}, {{source, binding}}};
+    const auto suspension = session.suspendGlobalShortcuts();
+    const auto competing = GlobalShortcutAction::ScreenshotPinToScreen;
+    const auto other = store.shortcutBindings(globalShortcutConfigurationKey(competing));
+    require(field && session.applyShortcuts(source, {binding}) &&
+                session.applyShortcuts(competing, {binding}),
+            "prepare overlapping global requests");
+    const auto before = store.snapshot();
+    require(!session.commitShortcutEdit(field->id, edit) && store.snapshot() == before,
+            "a suspended third contender must not cause a partial global release");
+    require(session.applyShortcuts(competing, other) &&
+                session.commitShortcutEdit(field->id, edit) &&
+                store.shortcutBindings(sourceKey).isEmpty() &&
+                store.shortcutBindings(targetKey) == edit.bindings,
+            "transfer global settings while native registrations are suspended");
+    require(session.applyShortcuts(target, previous) && session.applyShortcuts(source, original),
+            "restore global shortcuts");
+    session.resumeGlobalShortcuts(suspension);
+}
+
+void shortcutsCanBeSharedAcrossModes(settings::SettingsRuntimeSession& session) {
+    const auto arrow = QStringLiteral("arrow");
+    const auto stop = QStringLiteral("export");
+    const shortcuts::ShortcutBindingList keys{QStringLiteral("F11")};
+    require(session.applyLocalShortcuts(Category::Annotation, arrow, keys) &&
+                session.applyLocalShortcuts(Category::ScreenRecording, stop, keys) &&
+                session.localShortcuts(Category::Annotation, arrow) == keys &&
+                session.localShortcuts(Category::ScreenRecording, stop) == keys,
+            "Arrow and Stop recording can share a shortcut without clearing either binding");
+    require(session.reset(settings::SettingsSectionReset::AnnotationShortcuts) &&
+                session.reset(settings::SettingsSectionReset::ScreenRecordingShortcuts),
+            "restore the shared shortcut defaults");
+}
+
+void theRecorderDistinguishesAddingFromReplacing(settings::SettingsRuntimeSession& session) {
+    if (!storage::ConfigurationSchema::contains(
+            QStringLiteral("screenshot_shortcuts/text_translation")))
+        return;
+    constexpr auto recognition = Category::ImageRecognition;
+    const auto move = QStringLiteral("move_tool");
+    const auto moveKey = shortcuts::localShortcutKey(Category::Screenshot, move);
+    const auto text = QStringLiteral("text_recognition");
+    const auto translate = QStringLiteral("text_translation");
+    const auto oldMove = session.localShortcuts(Category::Screenshot, move);
+    const auto oldText = session.localShortcuts(recognition, text);
+    const auto oldTranslation = session.localShortcuts(recognition, translate);
+    const auto f8 = QStringLiteral("F8");
+    const auto f9 = QStringLiteral("F9");
+    require(session.applyLocalShortcuts(Category::Screenshot, move, {f8}) &&
+                session.applyLocalShortcuts(recognition, text, {f8}) &&
+                session.applyLocalShortcuts(recognition, translate, {f8}),
+            "Move masks a tie between two recognition commands");
+    const auto clear = session.localShortcutRemovalConflict(moveKey, {});
+    const auto replace = session.localShortcutRemovalConflict(moveKey, {f9});
+    require(clear && replace && clear->message().contains(QStringLiteral("Text recognition")) &&
+                clear->message().contains(QStringLiteral("Text translation")) &&
+                clear->message().contains(f8) && replace->message() == clear->message(),
+            "a rejected clear or replacement identifies both contenders and the released key");
+    require(session.validateLocalShortcut(Category::Screenshot, move, f9).supported &&
+                !session.localShortcutRemovalConflict(moveKey, {f8, f9}) &&
+                session.applyLocalShortcuts(Category::Screenshot, move, {f8, f9}),
+            "recording another shortcut keeps the first alias available");
+    require(session.applyLocalShortcuts(recognition, translate, oldTranslation) &&
+                !session.localShortcutRemovalConflict(moveKey, {f9}) &&
+                session.applyLocalShortcuts(recognition, text, oldText) &&
+                session.applyLocalShortcuts(Category::Screenshot, move, oldMove),
+            "resolving the underlying tie unblocks the original edit");
+}
+
 void duplicateShortcutSharesOnlyHistoryContexts(settings::SettingsRuntimeSession& session,
                                                 settings::BuiltInSettingsBackend& backend) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::Screenshot;
     const QString id = QStringLiteral("duplicate_latest_region");
     const shortcuts::ShortcutBindingList defaultKeys{QStringLiteral("R")};
     require(session.localShortcuts(scope, id) == defaultKeys,
@@ -53,7 +245,7 @@ void duplicateShortcutSharesOnlyHistoryContexts(settings::SettingsRuntimeSession
 
 void regionOperationShortcutsPersistValidateAndReset(settings::SettingsRuntimeSession& session,
                                                      const QString& configurationPath) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::Screenshot;
     const QString add = QStringLiteral("add_screenshot_region");
     const QString subtract = QStringLiteral("subtract_screenshot_region");
     const shortcuts::ShortcutBindingList addKeys{QStringLiteral("F6"), QStringLiteral("F7")};
@@ -66,8 +258,8 @@ void regionOperationShortcutsPersistValidateAndReset(settings::SettingsRuntimeSe
     const auto prefix = QStringLiteral("screenshot_shortcuts/");
     const auto conflict = session.validateLocalShortcut(scope, subtract, addKeys.front());
     require(!conflict.supported &&
-                conflict.conflictOwner ==
-                    snow_shot::presentation::ShortcutConflictOwner{prefix + add} &&
+                conflict.conflictOwners ==
+                    snow_shot::presentation::ShortcutConflictOwners{prefix + add} &&
                 !session.applyLocalShortcuts(scope, subtract, addKeys) &&
                 storage::ScreenshotShortcutSettings().shortcuts(subtract).isEmpty(),
             "region operation shortcuts must reject conflicting assignments before persistence");
@@ -196,100 +388,136 @@ void globalResetReclaimsSavedShortcuts(settings::SettingsRuntimeSession& session
 #endif
     const auto pin = QStringLiteral("global_shortcuts/pin_clipboard_content");
     const auto pinDefault = store.defaultValue(pin);
-    require(store.setValues({{pin, QJsonArray{}}, {screenshot, pinDefault}}) &&
-                session.reset(Reset::GlobalPinToScreenShortcuts) &&
-                store.value(pin) == pinDefault &&
+    const auto pinBindings = store.shortcutBindings(pin);
+    const auto* target = session.shortcutConflictField(Action::Screenshot);
+    require(target && pinBindings.size() == 1 &&
+                session.commitShortcutEdit(
+                    target->id, {store.shortcutBindings(screenshot),
+                                 pinBindings,
+                                 {{Action::PinClipboardContent, pinBindings.first()}}}) &&
+                store.value(pin) == QJsonArray{} && store.value(screenshot) == pinDefault,
+            "transfer the default Pin shortcut to Screenshot through the shortcut editor");
+    require(session.reset(Reset::GlobalPinToScreenShortcuts, &displaced) &&
+                displaced == QStringList{target->id} && store.value(pin) == pinDefault &&
                 session.shortcutState(Action::Screenshot).shortcuts.isEmpty() &&
                 store.shortcutBindings(recording) == retained,
             "Pin to screen must reclaim its default even from a higher priority action");
 }
 
 void copyShortcutReset(settings::SettingsRuntimeSession& session) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::General;
     const QString id = QStringLiteral("copy_to_clipboard");
     const shortcuts::ShortcutBindingList defaults{QStringLiteral("Ctrl+C")};
     auto& configuration = storage::ApplicationStorage::instance().configuration();
     const auto before = configuration.snapshot();
     require(session.localShortcuts(scope, id) == defaults,
             "only Ctrl+C is configurable by default");
-    for (const auto& enter : {QStringLiteral("Return"), QStringLiteral("Num+Enter")})
-        require(!session.validateLocalShortcut(scope, id, enter).supported &&
-                    !session.applyLocalShortcuts(scope, id, {enter}) &&
-                    configuration.snapshot() == before,
-                "both Enter keys are reserved for screenshot copy");
+    const storage::ScreenshotShortcutSettings screenshot;
+    const QString save = QStringLiteral("save_as_file");
+    const shortcuts::ShortcutBindingList enter{QStringLiteral("Enter")};
+    const shortcuts::ShortcutBindingList withEnter{QStringLiteral("Ctrl+C"), enter.first()};
+    require(screenshot.activeShortcuts().value(id) == withEnter,
+            "unassigned Enter supplements the saved Copy shortcut");
+    const storage::PinToScreenShortcutSettings pinned;
+    const auto nextFrame = QStringLiteral("next_frame");
+    const auto original = pinned.shortcuts(nextFrame);
+    require(pinned.setShortcuts(nextFrame, enter) &&
+                screenshot.activeShortcuts().value(id) == withEnter &&
+                pinned.windowShortcuts(shortcuts::LocalShortcutContext::PinnedView).value(id) ==
+                    defaults &&
+                pinned.setShortcuts(nextFrame, original),
+            "a pin-only Enter assignment and implicit screenshot Copy must stay independent");
+    const auto recorded = session.validateLocalShortcut(scope, save, QStringLiteral("Return"));
+    require(recorded.supported && recorded.binding == enter.first() &&
+                session.applyLocalShortcuts(scope, save, {recorded.binding}) &&
+                session.localShortcuts(scope, save) == enter &&
+                screenshot.activeShortcuts().value(id) == defaults,
+            "Save accepts Return as Enter and overrides the implicit Copy shortcut");
+    const auto conflict = session.validateLocalShortcut(scope, id, QStringLiteral("Num+Enter"));
+    require(!conflict.supported &&
+                conflict.conflictOwners ==
+                    snow_shot::presentation::ShortcutConflictOwners{
+                        QStringLiteral("screenshot_shortcuts/save_as_file")} &&
+                !session.applyLocalShortcuts(scope, id, enter),
+            "an explicitly assigned Enter conflicts with keypad Enter on another shared action");
+    require(session.reset(settings::SettingsSectionReset::GeneralShortcuts) &&
+                configuration.snapshot() == before &&
+                screenshot.activeShortcuts().value(id) == withEnter,
+            "reset restores implicit Enter");
+    const auto keypad = session.validateLocalShortcut(scope, id, QStringLiteral("Num+Enter"));
+    require(keypad.supported && session.applyLocalShortcuts(scope, id, {keypad.binding}) &&
+                session.localShortcuts(scope, id) == enter &&
+                screenshot.activeShortcuts().value(id) == enter,
+            "explicitly assigning keypad Enter to Copy never duplicates it");
     for (const auto& value : {shortcuts::ShortcutBindingList{QStringLiteral("Alt+C")},
                               shortcuts::ShortcutBindingList{}}) {
         require(session.applyLocalShortcuts(scope, id, value) &&
                     session.localShortcuts(scope, id) == value,
                 "screenshot copy must support custom keys and disabling");
-        require(session.reset(settings::SettingsSectionReset::SharedShortcuts) &&
+        require(session.reset(settings::SettingsSectionReset::GeneralShortcuts) &&
                     session.localShortcuts(scope, id) == defaults &&
                     configuration.snapshot() == before,
-                "Shared reset must leave Enter outside the configurable keys");
+                "General reset must restore only the saved Copy default");
     }
     const QString ocrCopy = QStringLiteral("text_recognition_copy");
     const shortcuts::ShortcutBindingList ocrCopyDefault{QStringLiteral("Shift+D")};
     const shortcuts::ShortcutBindingList customOcrCopy{QStringLiteral("F8")};
-    require(session.localShortcuts(scope, ocrCopy) == ocrCopyDefault &&
-                session.applyLocalShortcuts(scope, ocrCopy, customOcrCopy) &&
+    require(session.localShortcuts(Category::ImageRecognition, ocrCopy) == ocrCopyDefault &&
+                session.applyLocalShortcuts(Category::ImageRecognition, ocrCopy, customOcrCopy) &&
                 session.reset(settings::SettingsSectionReset::PinToScreenShortcuts) &&
-                session.localShortcuts(scope, ocrCopy) == customOcrCopy &&
-                session.reset(settings::SettingsSectionReset::ScreenshotOtherShortcuts) &&
-                session.localShortcuts(scope, ocrCopy) == ocrCopyDefault,
+                session.localShortcuts(Category::ImageRecognition, ocrCopy) == customOcrCopy &&
+                session.reset(settings::SettingsSectionReset::ImageRecognitionShortcuts) &&
+                session.localShortcuts(Category::ImageRecognition, ocrCopy) == ocrCopyDefault,
             "the shared OCR copy binding defaults to Shift+D and resets from Image recognition");
 }
 
 void sharedOcrShortcutsRespectPinCommands(settings::SettingsRuntimeSession& session,
                                           settings::BuiltInSettingsBackend& backend) {
-    constexpr auto screenshot = settings::SettingsLocalShortcutScope::Screenshot;
-    constexpr auto pinned = settings::SettingsLocalShortcutScope::PinToScreen;
+    constexpr auto recognition = Category::ImageRecognition;
+    constexpr auto pinned = Category::PinToScreen;
     auto& configuration = storage::ApplicationStorage::instance().configuration();
     const auto original = configuration.snapshot();
     const auto onTop = QStringLiteral("always_on_top");
-    const storage::PinToScreenShortcutSettings pinSettings;
     const auto pinKey = QStringLiteral("pin_to_screen_shortcuts/") + onTop;
     const auto f8 = QStringLiteral("F8");
     const auto f9 = QStringLiteral("F9");
     const auto f10 = QStringLiteral("F10");
     for (const auto& ocr :
          {QStringLiteral("text_recognition"), QStringLiteral("text_recognition_copy")}) {
-        const auto sharedKey = QStringLiteral("screenshot_shortcuts/") + ocr;
+        const auto sharedKey = shortcuts::localShortcutKey(recognition, ocr);
         require(backend.applyLocalShortcuts(pinned, onTop, {f9}),
                 "install the dedicated pin command");
-        const auto conflict = backend.validateLocalShortcut(screenshot, ocr, f9);
-        require(!conflict.supported &&
-                    conflict.conflictOwner ==
-                        snow_shot::presentation::ShortcutConflictOwner{pinKey} &&
-                    !backend.applyLocalShortcuts(screenshot, ocr, {f9}),
-                "shared OCR validation identifies the dedicated pin command that owns the key");
-        require(backend.applyLocalShortcuts(screenshot, ocr, {f8}) &&
-                    !backend.validateLocalShortcut(pinned, onTop, f8).supported &&
-                    !storage::setLocalShortcutValuesAtomic({{pinKey, QJsonArray{f8}}}) &&
-                    backend.localShortcuts(pinned, onTop) == shortcuts::ShortcutBindingList{f9},
-                "assigning a shared OCR shortcut to a pin command is rejected atomically");
+        require(backend.validateLocalShortcut(recognition, ocr, f9).supported &&
+                    backend.applyLocalShortcuts(recognition, ocr, {f9}) &&
+                    backend.applyLocalShortcuts(recognition, ocr, {f8}) &&
+                    backend.validateLocalShortcut(pinned, onTop, f8).supported &&
+                    storage::setLocalShortcutValuesAtomic({{pinKey, QJsonArray{f8}}}) &&
+                    backend.localShortcuts(pinned, onTop) == shortcuts::ShortcutBindingList{f8},
+                "OCR and Always on top can share a key in either assignment order");
         require(storage::setLocalShortcutValuesAtomic(
                     {{sharedKey, QJsonArray{f9}}, {pinKey, QJsonArray{f8, f10}}}) &&
                     backend.applyLocalShortcuts(pinned, QStringLiteral("next_frame"), {f9}),
                 "a cross-scope swap is atomic and animated pins can reuse the static OCR key");
         require(
             configuration.setValues({{sharedKey, QJsonArray{f8, f9}}}) &&
-                backend.localShortcuts(screenshot, ocr) == shortcuts::ShortcutBindingList{f8, f9} &&
-                pinSettings.activeShortcuts(storage::PinnedShortcutMode::View).window.value(ocr) ==
-                    shortcuts::ShortcutBindingList{f9},
+                backend.localShortcuts(recognition, ocr) ==
+                    shortcuts::ShortcutBindingList{f8, f9} &&
+                storage::visibleLocalShortcuts(shortcuts::LocalShortcutContext::PinnedView)
+                        .value(ocr) == shortcuts::ShortcutBindingList{f9},
             "older profiles retain both screenshot keys and prioritize dedicated commands on pins");
-        const auto* owner = session.shortcutConflictField(conflict.conflictOwner);
-        require(
-            owner && session.clearBinding(owner->id, f8) &&
-                backend.localShortcuts(pinned, onTop) == shortcuts::ShortcutBindingList{f10} &&
-                pinSettings.activeShortcuts(storage::PinnedShortcutMode::View).window.value(ocr) ==
-                    shortcuts::ShortcutBindingList{f8, f9},
-            "clearing a local conflict preserves the pin command's other shortcut");
+        const auto* owner =
+            session.shortcutConflictField(snow_shot::presentation::ShortcutConflictOwner{pinKey});
+        require(owner && session.clearBinding(owner->id, f8) &&
+                    backend.localShortcuts(pinned, onTop) == shortcuts::ShortcutBindingList{f10} &&
+                    storage::visibleLocalShortcuts(shortcuts::LocalShortcutContext::PinnedView)
+                            .value(ocr) == shortcuts::ShortcutBindingList{f8, f9},
+                "clearing a local conflict preserves the pin command's other shortcut");
         require(configuration.applySnapshot(original), "restore shortcut settings");
     }
 }
 
 void unmappedShortcutIsInvalid(settings::BuiltInSettingsBackend& backend) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::Screenshot;
     const auto action = QStringLiteral("move_tool");
     const auto key = QStringLiteral("screenshot_shortcuts/move_tool");
     const shortcuts::ShortcutBinding unmapped{QString(QChar(0x00d6))};
@@ -308,7 +536,7 @@ void unmappedShortcutIsInvalid(settings::BuiltInSettingsBackend& backend) {
 }
 
 void ocrCopyRejectsSelectAll(settings::BuiltInSettingsBackend& backend) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::ImageRecognition;
     const auto action = QStringLiteral("text_recognition_copy");
     const auto key = QStringLiteral("screenshot_shortcuts/text_recognition_copy");
     const auto before = storage::ApplicationStorage::instance().configuration().snapshot();
@@ -334,8 +562,8 @@ void ocrCopyRejectsSelectAll(settings::BuiltInSettingsBackend& backend) {
 void printShortcutsReset(settings::SettingsRuntimeSession& session) {
     auto& configuration = storage::ApplicationStorage::instance().configuration();
     const shortcuts::ShortcutBindingList defaults{QStringLiteral("Ctrl+P")};
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
-    constexpr auto reset = settings::SettingsSectionReset::SharedShortcuts;
+    constexpr auto scope = Category::General;
+    constexpr auto reset = settings::SettingsSectionReset::GeneralShortcuts;
     const auto before = configuration.snapshot();
     require(session.localShortcuts(scope, QStringLiteral("print")) == defaults,
             "print shortcuts must initially default to Ctrl+P");
@@ -354,56 +582,56 @@ void printShortcutsReset(settings::SettingsRuntimeSession& session) {
 
 void openInAnotherAppShortcuts(settings::SettingsRuntimeSession& session,
                                const QString& configurationPath) {
-    constexpr auto screenshot = settings::SettingsLocalShortcutScope::Screenshot;
-    constexpr auto pinned = settings::SettingsLocalShortcutScope::PinToScreen;
+    constexpr auto general = Category::General;
+    constexpr auto pinned = Category::PinToScreen;
     const QString id = QStringLiteral("open_in_another_app");
     const shortcuts::ShortcutBindingList binding{QStringLiteral("F8")};
-    const auto onTop = QStringLiteral("always_on_top");
-    require(session.localShortcuts(screenshot, id).isEmpty() &&
-                session.applyLocalShortcuts(screenshot, id, binding) &&
-                !session.validateLocalShortcut(screenshot, QStringLiteral("print"), binding.first())
+    const auto hideAtTop = QStringLiteral("hide_to_top");
+    require(session.localShortcuts(general, id).isEmpty() &&
+                session.applyLocalShortcuts(general, id, binding) &&
+                !session.validateLocalShortcut(general, QStringLiteral("print"), binding.first())
                      .supported &&
-                !session.applyLocalShortcuts(pinned, onTop, binding) &&
+                !session.applyLocalShortcuts(pinned, hideAtTop, binding) &&
                 storage::ApplicationStorage::instance().configuration().flushNow().success,
             "a shared binding blocks both shared and pinned conflicts");
     storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
     require(shortcuts::shortcutBindingsFromJson(
-                reloaded.value(QStringLiteral("screenshot_shortcuts/") + id), false) == binding &&
+                reloaded.value(shortcuts::localShortcutKey(general, id)), false) == binding &&
                 !reloaded.snapshot().contains(QStringLiteral("pin_to_screen_shortcuts/") + id) &&
                 storage::PinToScreenShortcutSettings()
-                        .activeShortcuts(storage::PinnedShortcutMode::View)
-                        .window.value(id) == binding,
+                        .windowShortcuts(shortcuts::LocalShortcutContext::PinnedView)
+                        .value(id) == binding,
             "Open in another app has one binding on disk and on pins");
     require(session.reset(settings::SettingsSectionReset::ScreenshotEditorShortcuts) &&
                 session.reset(settings::SettingsSectionReset::PinToScreenShortcuts) &&
-                session.localShortcuts(screenshot, id) == binding &&
-                session.reset(settings::SettingsSectionReset::SharedShortcuts) &&
-                session.localShortcuts(screenshot, id).isEmpty(),
-            "only Shared reset clears the Open in another app shortcut");
+                session.localShortcuts(general, id) == binding &&
+                session.reset(settings::SettingsSectionReset::GeneralShortcuts) &&
+                session.localShortcuts(general, id).isEmpty(),
+            "only General reset clears the Open in another app shortcut");
     const auto print = QStringLiteral("print");
     const auto quick = QStringLiteral("quick_save");
     const auto next = QStringLiteral("next_frame");
-    require(session.applyLocalShortcuts(pinned, onTop, binding) &&
-                session.applyLocalShortcuts(screenshot, QStringLiteral("pin_to_screen"), binding) &&
-                session.reset(settings::SettingsSectionReset::SharedShortcuts),
+    require(session.applyLocalShortcuts(pinned, hideAtTop, binding) &&
+                session.applyLocalShortcuts(general, QStringLiteral("pin_to_screen"), binding) &&
+                session.reset(settings::SettingsSectionReset::GeneralShortcuts),
             "Pin to screen can share a key with commands exclusive to pinned windows");
-    require(!session.applyLocalShortcuts(screenshot, print, binding) &&
-                session.applyLocalShortcuts(screenshot, print, {}) &&
-                session.applyLocalShortcuts(pinned, onTop, {QStringLiteral("Ctrl+P")}) &&
-                !session.reset(settings::SettingsSectionReset::SharedShortcuts) &&
-                session.localShortcuts(screenshot, print).isEmpty() &&
+    require(!session.applyLocalShortcuts(general, print, binding) &&
+                session.applyLocalShortcuts(general, print, {}) &&
+                session.applyLocalShortcuts(pinned, hideAtTop, {QStringLiteral("Ctrl+P")}) &&
+                !session.reset(settings::SettingsSectionReset::GeneralShortcuts) &&
+                session.localShortcuts(general, print).isEmpty() &&
                 session.applyLocalShortcuts(pinned, next, binding) &&
-                !session.applyLocalShortcuts(screenshot, print, binding) &&
-                !session.applyLocalShortcuts(screenshot, quick, binding) &&
+                !session.applyLocalShortcuts(general, print, binding) &&
+                !session.applyLocalShortcuts(general, quick, binding) &&
                 session.reset(settings::SettingsSectionReset::PinToScreenShortcuts) &&
-                session.reset(settings::SettingsSectionReset::SharedShortcuts),
+                session.reset(settings::SettingsSectionReset::GeneralShortcuts),
             "pin conflicts block shared edits and resets including Quick save during playback");
 }
 
 void selectionTypeShortcutsPersistValidateAndReset(settings::SettingsRuntimeSession& session,
                                                    settings::BuiltInSettingsBackend& backend,
                                                    const QString& configurationPath) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::Screenshot;
     const QStringList ids{QStringLiteral("next_selection_type"),
                           QStringLiteral("previous_selection_type")};
 #ifdef Q_OS_MACOS
@@ -436,7 +664,7 @@ void selectionTypeShortcutsPersistValidateAndReset(settings::SettingsRuntimeSess
         const auto otherDefaults = session.localShortcuts(scope, ids.at(1 - index));
         require(!session.validateLocalShortcut(scope, id, otherDefaults.constFirst()).supported &&
                     !backend.applyLocalShortcuts(scope, id, otherDefaults) &&
-                    !backend.applyLocalShortcuts(scope, id, {QStringLiteral("C")}) &&
+                    !backend.applyLocalShortcuts(scope, id, {QStringLiteral("Alt+W")}) &&
                     !backend.applyLocalShortcuts(scope, id, {QStringLiteral("Backspace")}) &&
                     session.localShortcuts(scope, id) == custom,
                 "conflicting and reserved cycling shortcuts must preserve the existing settings");
@@ -456,7 +684,7 @@ void selectionTypeShortcutsPersistValidateAndReset(settings::SettingsRuntimeSess
 
 void pinWindowShortcutPersistsValidatesAndResets(settings::SettingsRuntimeSession& session,
                                                  const QString& configurationPath) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::Screenshot;
     const QString id = QStringLiteral("pin_window_to_screen");
     const QString fieldId = QStringLiteral("screenshot-shortcut.") + id;
     const shortcuts::ShortcutBindingList defaults{QStringLiteral("Alt+W")};
@@ -472,14 +700,13 @@ void pinWindowShortcutPersistsValidatesAndResets(settings::SettingsRuntimeSessio
     require(session.localShortcuts(scope, id) == defaults &&
                 storage::ScreenshotShortcutSettings().allShortcuts().contains(id),
             "Pin Window to Screen must expose Alt+W as its default screenshot shortcut");
-    require(
-        !session.validateLocalShortcut(scope, QStringLiteral("pin_to_screen"),
-                                       defaults.constFirst())
-                .supported &&
-            !session.applyLocalShortcuts(scope, id, {QStringLiteral("Ctrl+F")}) &&
-            session.state(fieldId).phase == settings::SettingsWritePhase::Rejected &&
-            storage::ScreenshotShortcutSettings().shortcuts(id) == defaults,
-        "the two pin actions must reject conflicting shortcuts without changing stored bindings");
+    require(session.validateLocalShortcut(Category::General, QStringLiteral("pin_to_screen"),
+                                          defaults.constFirst())
+                    .supported &&
+                !session.applyLocalShortcuts(scope, id, {QStringLiteral("Ctrl+R")}) &&
+                session.state(fieldId).phase == settings::SettingsWritePhase::Rejected &&
+                storage::ScreenshotShortcutSettings().shortcuts(id) == defaults,
+            "the two pin actions can share a key but two screenshot-only commands cannot");
     require(session.discard(fieldId) && session.localShortcuts(scope, id) == defaults,
             "discarding a rejected window pin shortcut must restore its accepted binding");
     require(session.applyLocalShortcuts(scope, id, custom) &&
@@ -503,10 +730,10 @@ void pinWindowShortcutPersistsValidatesAndResets(settings::SettingsRuntimeSessio
 void allLocalShortcutSectionsReset(settings::SettingsRuntimeSession& session) {
     const auto& registry = settings::builtInSettingsRegistry();
     auto& configuration = storage::ApplicationStorage::instance().configuration();
-    for (const auto reset : {settings::SettingsSectionReset::SharedShortcuts,
+    for (const auto reset : {settings::SettingsSectionReset::GeneralShortcuts,
                              settings::SettingsSectionReset::ScreenshotEditorShortcuts,
-                             settings::SettingsSectionReset::ScreenshotOtherShortcuts,
-                             settings::SettingsSectionReset::DrawingShortcuts,
+                             settings::SettingsSectionReset::ImageRecognitionShortcuts,
+                             settings::SettingsSectionReset::AnnotationShortcuts,
                              settings::SettingsSectionReset::PinToScreenShortcuts,
                              settings::SettingsSectionReset::ScreenRecordingShortcuts}) {
         // Disabled siblings make preservation observable across scopes and the
@@ -517,7 +744,7 @@ void allLocalShortcutSectionsReset(settings::SettingsRuntimeSession& session) {
             }
             const auto& local =
                 std::get<settings::SettingsLocalShortcutDefinition>(field.definition->payload);
-            require(session.applyLocalShortcuts(local.scope, local.shortcutId, {}),
+            require(session.applyLocalShortcuts(local.category, local.shortcutId, {}),
                     "disable local shortcuts before checking section isolation");
         }
         const auto& indexes = registry.fieldsForReset(reset);
@@ -541,7 +768,7 @@ void allLocalShortcutSectionsReset(settings::SettingsRuntimeSession& session) {
                  {shortcuts::ShortcutBindingList{QStringLiteral("Ctrl+Alt+F11"),
                                                  QStringLiteral("Ctrl+Alt+F12")},
                   shortcuts::ShortcutBindingList{}}) {
-                require(session.applyLocalShortcuts(local.scope, local.shortcutId, value),
+                require(session.applyLocalShortcuts(local.category, local.shortcutId, value),
                         qPrintable(QStringLiteral("customize local shortcut: %1").arg(field.id)));
                 require(session.reset(reset) && configuration.snapshot() == expected,
                         qPrintable(QStringLiteral("reset entire section and preserve siblings: %1")
@@ -552,9 +779,9 @@ void allLocalShortcutSectionsReset(settings::SettingsRuntimeSession& session) {
                         resetField.definition->payload);
                     const auto bindings = shortcuts::shortcutBindingsFromJson(
                         expected.value(resetField.configurationKey),
-                        resetLocal.scope == settings::SettingsLocalShortcutScope::Screenshot, 2,
-                        nullptr, nullptr, resetLocal.shortcutId == QStringLiteral("toggle_guides"));
-                    require(session.localShortcuts(resetLocal.scope, resetLocal.shortcutId) ==
+                        shortcuts::allowsModifierOnlyShift(resetField.configurationKey), 2, nullptr,
+                        nullptr, resetLocal.shortcutId == QStringLiteral("toggle_guides"));
+                    require(session.localShortcuts(resetLocal.category, resetLocal.shortcutId) ==
                                     bindings &&
                                 session.state(resetField.id).phase ==
                                     settings::SettingsWritePhase::Clean,
@@ -566,52 +793,53 @@ void allLocalShortcutSectionsReset(settings::SettingsRuntimeSession& session) {
 }
 
 void conflictingResetRemainsAtomic(settings::SettingsRuntimeSession& session) {
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = Category::General;
     auto& configuration = storage::ApplicationStorage::instance().configuration();
-    require(
-        session.applyLocalShortcuts(scope, QStringLiteral("print"), {}) &&
-            session.applyLocalShortcuts(scope, QStringLiteral("undo"), {QStringLiteral("Ctrl+P")}),
-        "assign print's default key to an Annotation shortcut in the screenshot scope");
+    require(session.applyLocalShortcuts(scope, QStringLiteral("pin_to_screen"), {}) &&
+                session.applyLocalShortcuts(Category::Annotation, QStringLiteral("undo"),
+                                            {QStringLiteral("Ctrl+F")}),
+            "assign Pin to screen's default key to an Annotation shortcut");
     const auto before = configuration.snapshot();
-    require(!session.reset(settings::SettingsSectionReset::SharedShortcuts) &&
+    require(!session.reset(settings::SettingsSectionReset::GeneralShortcuts) &&
                 configuration.snapshot() == before,
             "a conflicting section reset must reject the entire write and preserve siblings");
-    require(session.reset(settings::SettingsSectionReset::DrawingShortcuts) &&
-                session.reset(settings::SettingsSectionReset::SharedShortcuts) &&
-                session.localShortcuts(scope, QStringLiteral("print")) ==
-                    shortcuts::ShortcutBindingList{QStringLiteral("Ctrl+P")},
-            "print reset must succeed after resetting the conflicting sibling section");
+    require(session.reset(settings::SettingsSectionReset::AnnotationShortcuts) &&
+                session.reset(settings::SettingsSectionReset::GeneralShortcuts) &&
+                session.localShortcuts(scope, QStringLiteral("pin_to_screen")) ==
+                    shortcuts::ShortcutBindingList{QStringLiteral("Ctrl+F")},
+            "Pin to screen reset must succeed after resetting the conflicting sibling section");
 }
 
 void annotationResetPreservesPrintShortcut(settings::SettingsRuntimeSession& session) {
-    constexpr auto screenshot = settings::SettingsLocalShortcutScope::Screenshot;
-    constexpr auto drawing = settings::SettingsLocalShortcutScope::Drawing;
+    constexpr auto drawing = Category::Annotation;
     auto& configuration = storage::ApplicationStorage::instance().configuration();
-    const auto redoDefault = session.localShortcuts(screenshot, QStringLiteral("redo"));
-    require(session.applyLocalShortcuts(screenshot, QStringLiteral("redo"), {}) &&
-                session.applyLocalShortcuts(screenshot, QStringLiteral("print"), redoDefault) &&
-                session.applyLocalShortcuts(drawing, QStringLiteral("line"),
-                                            {QStringLiteral("Ctrl+Alt+F10")}),
-            "assign Redo's default to Print while customizing an Annotation tool");
+    const auto redoDefault = session.localShortcuts(drawing, QStringLiteral("redo"));
+    require(
+        session.applyLocalShortcuts(drawing, QStringLiteral("redo"), {}) &&
+            session.applyLocalShortcuts(Category::General, QStringLiteral("print"), redoDefault) &&
+            session.applyLocalShortcuts(drawing, QStringLiteral("line"),
+                                        {QStringLiteral("Ctrl+Alt+F10")}),
+        "assign Redo's default to Print while customizing an Annotation tool");
     const auto before = configuration.snapshot();
     const auto revision = configuration.revision();
     int notifications = 0;
     const auto connection =
         QObject::connect(&configuration, &storage::ConfigurationStore::valueChanged, &session,
                          [&](const QString&, const QJsonValue&) { ++notifications; });
-    require(!session.reset(settings::SettingsSectionReset::DrawingShortcuts) &&
-                configuration.snapshot() == before && configuration.revision() == revision &&
-                notifications == 0,
-            "a Print collision must reject the Annotation reset across both shortcut scopes");
+    require(session.reset(settings::SettingsSectionReset::AnnotationShortcuts) &&
+                configuration.snapshot() != before && configuration.revision() == revision + 1 &&
+                notifications > 0 &&
+                session.localShortcuts(drawing, QStringLiteral("redo")) == redoDefault &&
+                session.localShortcuts(Category::General, QStringLiteral("print")) == redoDefault,
+            "Annotation reset can share Redo with Print because Print still works on a viewed pin");
     QObject::disconnect(connection);
-    require(session.reset(settings::SettingsSectionReset::SharedShortcuts) &&
-                session.localShortcuts(screenshot, QStringLiteral("redo")).isEmpty() &&
-                session.localShortcuts(drawing, QStringLiteral("line")) ==
-                    shortcuts::ShortcutBindingList{QStringLiteral("Ctrl+Alt+F10")},
+    require(session.reset(settings::SettingsSectionReset::GeneralShortcuts) &&
+                session.localShortcuts(drawing, QStringLiteral("redo")) == redoDefault &&
+                session.localShortcuts(drawing, QStringLiteral("line")).isEmpty(),
             "resetting Print must preserve both scopes of the Annotation section");
-    require(session.reset(settings::SettingsSectionReset::DrawingShortcuts) &&
-                session.localShortcuts(screenshot, QStringLiteral("redo")) == redoDefault &&
-                session.localShortcuts(screenshot, QStringLiteral("print")) ==
+    require(session.reset(settings::SettingsSectionReset::AnnotationShortcuts) &&
+                session.localShortcuts(drawing, QStringLiteral("redo")) == redoDefault &&
+                session.localShortcuts(Category::General, QStringLiteral("print")) ==
                     shortcuts::ShortcutBindingList{QStringLiteral("Ctrl+P")},
             "Annotation reset must restore Redo and preserve Print once its default is freed");
 }
@@ -630,6 +858,11 @@ int main(int argc, char** argv) {
         snow_shot::presentation::GlobalShortcutManager manager;
         settings::BuiltInSettingsBackend backend(manager);
         settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
+        shortcutTransfersAreAtomic(session);
+        reassignSharedSpaceAfterRejectedEdit(session);
+        globalShortcutTransferChecksDesiredBindings(session);
+        shortcutsCanBeSharedAcrossModes(session);
+        theRecorderDistinguishesAddingFromReplacing(session);
         duplicateShortcutSharesOnlyHistoryContexts(session, backend);
         regionOperationShortcutsPersistValidateAndReset(
             session, QDir(applicationStorage.configurationDirectory())

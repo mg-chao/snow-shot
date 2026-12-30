@@ -873,8 +873,9 @@ class DrawTemplateOptionActionDelegate final : public QAbstractItemDelegate {
 // buttons after the palette's C++ members have already been destroyed.
 class ScreenshotToolPalette::ShortcutTooltips final : public QObject {
   public:
-    explicit ShortcutTooltips(const Options& options)
-        : m_pinned(options.moveToolPresentation == MoveToolPresentation::ResizeWindow),
+    ShortcutTooltips(ScreenshotToolPalette& palette, const Options& options)
+        : m_palette(palette),
+          m_pinned(options.moveToolPresentation == MoveToolPresentation::ResizeWindow),
           m_screenshot(options.moveToolPresentation == MoveToolPresentation::EditSelection &&
                        options.actionToolsLayoutKind ==
                            snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools) {}
@@ -890,60 +891,74 @@ class ScreenshotToolPalette::ShortcutTooltips final : public QObject {
     void bind(QWidget* button, const Binding& tooltip);
     void clear(QWidget* button);
     void refresh();
+    void setScreenshotContext(snow_shot::shortcuts::LocalShortcutContext context) {
+        m_screenshotContext = context;
+        refreshContext();
+    }
+    void refreshContext() {
+        if (m_context && *m_context != context())
+            refresh();
+    }
     void mirror(QWidget* button, QWidget* source);
 
   private:
     [[nodiscard]] QString shortcutText(const Binding& binding);
-    void loadCanvasShortcuts();
+    [[nodiscard]] snow_shot::shortcuts::LocalShortcutContext context() const;
     void apply(QWidget* button, const Binding& binding);
 
     // Share one effective binding list across all buttons and their menu mirrors.
+    ScreenshotToolPalette& m_palette;
     const bool m_pinned;
     const bool m_screenshot;
-    std::optional<snow_shot::shortcuts::ShortcutBindingMap> m_drawing;
-    snow_shot::shortcuts::ShortcutBindingMap m_pinActions;
+    std::optional<snow_shot::shortcuts::LocalShortcutContext> m_context;
+    std::optional<snow_shot::shortcuts::LocalShortcutContext> m_screenshotContext;
+    snow_shot::shortcuts::ShortcutBindingMap m_windowActions;
 
     // A button can temporarily show a status in place of its shortcut. Keep
     // its destruction connection until the button itself goes away.
     QHash<QWidget*, std::optional<Binding>> m_bindings;
 };
 
-void ScreenshotToolPalette::ShortcutTooltips::loadCanvasShortcuts() {
-    if (m_drawing)
-        return;
-    if (m_pinned) {
-        auto pin = snow_shot::storage::PinToScreenShortcutSettings().activeShortcuts(
-            snow_shot::storage::PinnedShortcutMode::Edit);
-        m_drawing = std::move(pin.editor.canvas.drawing);
-        m_pinActions = std::move(pin.window);
-        m_pinActions.insert(pin.editor.actions);
-        m_pinActions.insert(pin.editor.canvas.history);
-    } else {
-        m_drawing = snow_shot::storage::canvasShortcutBindings().drawing;
+snow_shot::shortcuts::LocalShortcutContext
+ScreenshotToolPalette::ShortcutTooltips::context() const {
+    using Context = snow_shot::shortcuts::LocalShortcutContext;
+    if (m_palette.m_options.showRecordingControls || m_palette.m_options.recordingDrawingMode)
+        return m_palette.recordingShortcutContext();
+    const bool options = m_palette.toolOptionsShortcutContext();
+    if (m_palette.m_options.showGlobalCanvasActions)
+        return {Context::GlobalCanvas, options};
+    if (m_pinned)
+        return {Context::PinnedEditing, options};
+    if (!m_screenshot)
+        return {Context::ImageEditing, options};
+    if (m_screenshotContext) {
+        // The panel can open or close between overlay updates. Its current
+        // visibility determines ownership during annotation.
+        if (m_screenshotContext->mode == Context::ScreenshotEditing)
+            return {Context::ScreenshotEditing, options};
+        return *m_screenshotContext;
     }
+    if (!m_palette.m_activeTool || m_palette.m_activeTool == Tool::Move)
+        return Context::ScreenshotMoving;
+    const auto family = actionFamilyForTool(*m_palette.m_activeTool);
+    if (family == ActionFamily::TextRecognition || family == ActionFamily::TableRecognition ||
+        family == ActionFamily::ImageConversion)
+        return Context::ScreenshotRecognition;
+    return {Context::ScreenshotEditing, options};
 }
 
 QString ScreenshotToolPalette::ShortcutTooltips::shortcutText(const Binding& binding) {
     using namespace snow_shot;
-    const auto& actionId = binding.actionId;
     switch (binding.scope) {
     case ShortcutScope::Drawing:
-        loadCanvasShortcuts();
-        return presentation::formatShortcutListDisplayText(m_drawing->value(actionId));
     case ShortcutScope::Screenshot:
-        if (!m_pinned) {
-            const storage::ScreenshotShortcutSettings settings;
-            return presentation::formatShortcutListDisplayText(
-                m_screenshot ? settings.activeShortcutsFor(actionId)
-                             : settings.shortcuts(actionId));
-        }
-        [[fallthrough]];
     case ShortcutScope::PinToScreen:
-        loadCanvasShortcuts();
-        return presentation::formatShortcutListDisplayText(m_pinActions.value(actionId));
     case ShortcutScope::Recording:
-        return presentation::formatShortcutListDisplayText(
-            storage::ScreenRecordingShortcutSettings().shortcuts(actionId));
+        if (!m_context) {
+            m_context = context();
+            m_windowActions = storage::visibleLocalShortcuts(*m_context);
+        }
+        return presentation::formatShortcutListDisplayText(m_windowActions.value(binding.actionId));
     case ShortcutScope::GlobalCanvas:
         return shortcuts::formatShortcutListDisplayText(storage::GlobalShortcutSettings().bindings(
             presentation::GlobalShortcutAction::GlobalCanvas));
@@ -999,8 +1014,8 @@ void ScreenshotToolPalette::ShortcutTooltips::clear(QWidget* button) {
 }
 
 void ScreenshotToolPalette::ShortcutTooltips::refresh() {
-    m_drawing.reset();
-    m_pinActions.clear();
+    m_context.reset();
+    m_windowActions.clear();
     // A ToolTipChange can release a lazily built menu. Look up each live binding
     // again after dispatch rather than retaining iterators across widget updates.
     const auto buttons = m_bindings.keys();
@@ -1011,7 +1026,7 @@ void ScreenshotToolPalette::ShortcutTooltips::refresh() {
 }
 
 ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* parent)
-    : QWidget(parent), m_shortcutTooltips(std::make_unique<ShortcutTooltips>(options)),
+    : QWidget(parent), m_shortcutTooltips(std::make_unique<ShortcutTooltips>(*this, options)),
       m_wheelRouter(std::make_unique<PaletteWheelRouter>()), m_styleDefaults(options.styleDefaults),
       m_options(effectivePaletteOptions(options)),
       m_moveOptionsToolbarVisible(options.enableMoveOptionsToolbar),
@@ -1171,8 +1186,8 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
         snow_shot::presentation::observeShortcutChanges(
             storage.configuration(), this,
             [](QStringView key) {
-                return key.startsWith(u"screenshot_shortcuts/") ||
-                       key.startsWith(u"drawing_shortcuts/") ||
+                return snow_shot::storage::ScreenshotShortcutSettings::affectsActiveShortcuts(
+                           key) ||
                        key.startsWith(u"pin_to_screen_shortcuts/") ||
                        key.startsWith(u"screen_recording_shortcuts/") ||
                        key == u"global_shortcuts/global_canvas";
@@ -1716,6 +1731,7 @@ void ScreenshotToolPalette::setStyleToolbarVisible(bool visible) {
     if (setSecondaryToolbarVisibility(m_actionToolbarTargetVisible,
                                       visible &&
                                           (m_cropControls || activeToolUsesStyleToolbar()))) {
+        m_shortcutTooltips->refreshContext();
         updateToolbarGeometry();
         update();
         emit visibleContentChanged();
@@ -2213,6 +2229,7 @@ void ScreenshotToolPalette::setActiveTool(Tool tool) {
         return;
     }
     const bool visibilityChanged = applyActiveToolSecondaryToolbarVisibility();
+    m_shortcutTooltips->refreshContext();
     if (visibilityChanged || secondaryContentsEvicted) {
         updateToolbarGeometry();
         update();
@@ -2359,6 +2376,7 @@ bool ScreenshotToolPalette::clearActiveToolState() {
         return false;
     }
     m_activeTool.reset();
+    m_shortcutTooltips->refreshContext();
     setActiveToolButton(nullptr);
     updateHistoryActionAvailability();
     m_activeStyleTool.reset();
@@ -2433,6 +2451,7 @@ void ScreenshotToolPalette::setRecordingSession(RecordingSessionStatus status) {
     }
     m_recordingSession = status;
     updateRecordingControls();
+    m_shortcutTooltips->refreshContext();
     emit recordingSessionChanged();
 }
 
@@ -2457,6 +2476,7 @@ void ScreenshotToolPalette::setRecordingTrimPanel(QWidget* panel, bool busy) {
     }
     m_recordTrimPanel = panel;
     m_recordTrimBusy = busy;
+    m_shortcutTooltips->refreshContext();
     if (changed && !panel) {
         for (auto* button : m_mainPanel->findChildren<adqt::widgets::AdButton*>())
             button->setEnabled(true);
@@ -4857,6 +4877,11 @@ void ScreenshotToolPalette::setGlobalCanvasLaserPointer(bool enabled) {
     }
 }
 
+void ScreenshotToolPalette::setScreenshotShortcutContext(
+    snow_shot::shortcuts::LocalShortcutContext context) {
+    m_shortcutTooltips->setScreenshotContext(context);
+}
+
 void ScreenshotToolPalette::refreshShortcutTooltips() {
     m_shortcutTooltips->refresh();
 }
@@ -6482,6 +6507,7 @@ void ScreenshotToolPalette::showCropControls(const snow_shot::ImageCropEffect& e
     auto* layout = static_cast<QBoxLayout*>(m_cropControls->layout());
     layout->setSpacing(scaledMetric(STYLE_ITEM_SPACING));
     m_styleControlLayouts.push_back(layout);
+    m_activeAnnotationOptions = nullptr;
     m_activeStyleControlsWidget = m_cropControls;
     // The row participates in the palette's normal scaling and eviction lifecycle.
     // No canvas style or tool owns it.
@@ -6799,14 +6825,36 @@ ScreenshotToolPalette::drawingShortcutTool(const QString& toolId) {
     return std::nullopt;
 }
 
-bool ScreenshotToolPalette::annotationOptionsActive() const {
+bool ScreenshotToolPalette::toolOptionsShortcutContext() const {
+    // Disabled controls still own the chord until the tool or panel changes.
     return m_activeTool && m_activeTool == m_activeStyleTool && m_styleToolbarTargetVisible &&
-           m_activeStyleControlsWidget && !m_recordTrimPanel && !recordingDrawingBlocked();
+           m_activeStyleControlsWidget && !m_recordTrimPanel &&
+           (m_activeTool == Tool::Distance || m_activeAnnotationOptions);
+}
+
+snow_shot::shortcuts::LocalShortcutContext ScreenshotToolPalette::recordingShortcutContext() const {
+    using Context = snow_shot::shortcuts::LocalShortcutContext;
+    if (m_recordTrimPanel)
+        return Context::RecordingTrim;
+    const bool options = toolOptionsShortcutContext();
+    if (m_recordingSession.state() == RecordingState::Idle) {
+        if (recordingExportSettingsVisible())
+            return Context::RecordingArea;
+        return {Context::RecordingDrawing, options};
+    }
+    if (m_recordingSession.state() == RecordingState::Paused)
+        return {Context::RecordingPaused, options};
+    return {Context::RecordingActive, options};
+}
+
+bool ScreenshotToolPalette::annotationOptionsActive() const {
+    return toolOptionsShortcutContext() && !recordingDrawingBlocked();
 }
 
 QAbstractButton* ScreenshotToolPalette::nextAnnotationOptionButton() const {
-    const auto* group = m_activeStyleControlsWidget->findChild<adqt::widgets::AdRadioButtonGroup*>(
-        QStringLiteral("screenshotAnnotationOptionGroup"));
+    const auto* group = m_activeAnnotationOptions.data();
+    if (!group)
+        return nullptr;
     const auto options = screenshotToolPaletteRadioOptions(group);
     if (options.size() < 2)
         return nullptr;
@@ -8182,6 +8230,7 @@ void ScreenshotToolPalette::setRecordingExportSettingsVisible(bool visible) {
     } else {
         static_cast<void>(applyActiveToolSecondaryToolbarVisibility());
     }
+    m_shortcutTooltips->refreshContext();
     markLayoutDirty(true);
     updateToolbarGeometry();
     emit visibleContentChanged();
@@ -8318,6 +8367,7 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
         m_cropControls->disconnect(this);
         m_cropControls = nullptr;
     }
+    m_activeAnnotationOptions = nullptr;
     m_activeStyleControlsWidget = nullptr;
     m_activeStyleTool.reset();
     m_shapeStyleGroupSeparator = nullptr;
@@ -10902,6 +10952,11 @@ bool ScreenshotToolPalette::setStyleControlsActive(Tool tool) {
     m_activeStyleTool = tool;
 
     m_activeStyleControlsWidget = styleControlsForTool(tool);
+    m_activeAnnotationOptions =
+        m_activeStyleControlsWidget
+            ? m_activeStyleControlsWidget->findChild<adqt::widgets::AdRadioButtonGroup*>(
+                  QStringLiteral("screenshotAnnotationOptionGroup"))
+            : nullptr;
     if (m_styleControls != nullptr) {
         m_styleControls->setLineControlsActive(tool == Tool::Line);
         m_styleControls->setBrushControlsActive(tool == Tool::Brush);

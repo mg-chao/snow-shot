@@ -341,20 +341,50 @@ void pinnedOcrShortcutArchiveMigrates(const QTemporaryDir& temporary) {
             "older archives preserve a custom pin OCR shortcut in the shared setting");
 }
 
+void sparseArchivePreservesShortcutsThatDependOnDefaults(const QTemporaryDir& temporary) {
+    const auto move = QStringLiteral("screenshot_shortcuts/move_tool");
+    const auto recognition = QStringLiteral("screenshot_shortcuts/text_recognition");
+    const auto translation = QStringLiteral("screenshot_shortcuts/text_translation");
+    const auto toggle = QStringLiteral("screenshot_shortcuts/toggle_cursor_visibility");
+    const auto moveDefaults = storage::ConfigurationSchema::defaultValue(move).toArray();
+    const QJsonArray ctrlE{moveDefaults.last()};
+    QMap<QString, QJsonValue> saved{{recognition, ctrlE}, {translation, ctrlE}};
+    const auto archive = temporary.filePath(QStringLiteral("sparse-shortcuts.zip"));
+    storage::ConfigurationStore store(temporary.filePath(QStringLiteral("sparse-shortcuts.json")),
+                                      true, true);
+    for (const bool occupyFirstAlias : {false, true}) {
+        if (occupyFirstAlias)
+            saved.insert(toggle, QJsonArray{moveDefaults.first()});
+        require(storage::ConfigurationArchive::write(archive, saved, 14).isEmpty(),
+                "export an archive without an explicit Edit selection command");
+        const auto imported = storage::ConfigurationArchive::read(archive);
+        require(imported.isValid() && imported.values == saved &&
+                    imported.explicitlyImported == QSet<QString>(saved.keyBegin(), saved.keyEnd()),
+                "the implicit owner protects both saved aliases and stays out of the journal");
+        require(store.applySnapshot(imported.values, imported.schemaVersion,
+                                    &imported.explicitlyImported) &&
+                    store.value(move) == (occupyFirstAlias ? ctrlE : moveDefaults) &&
+                    store.value(recognition) == ctrlE && store.value(translation) == ctrlE,
+                "import restores only compatible factory aliases without losing saved commands");
+    }
+}
+
 void sharedShortcutArchiveMigrates(const QTemporaryDir& temporary) {
     const QString copy = QStringLiteral("screenshot_shortcuts/copy_to_clipboard");
     const QString retired = QStringLiteral("pin_to_screen_shortcuts/copy_to_clipboard");
     const QString print = QStringLiteral("screenshot_shortcuts/print");
-    const QString pin = QStringLiteral("pin_to_screen_shortcuts/always_on_top");
+    const QString pin = QStringLiteral("pin_to_screen_shortcuts/previous_frame");
     const auto archive = temporary.filePath(QStringLiteral("legacy-shared.zip"));
     const QJsonArray f8{QStringLiteral("F8")};
     const QJsonArray f9{QStringLiteral("F9")};
-    writeZip(archive, {{QStringLiteral("manifest.json"), manifestBytes(13)},
-                       {QStringLiteral("config.json"),
-                        configurationBytes({{copy, QJsonArray{QStringLiteral("Num+Enter")}},
-                                            {retired, f9},
-                                            {print, f8},
-                                            {pin, QJsonArray{f8.first(), f9.first()}}})}});
+    writeZip(archive,
+             {{QStringLiteral("manifest.json"), manifestBytes(13)},
+              {QStringLiteral("config.json"),
+               configurationBytes({{QStringLiteral("screenshot_shortcuts/copy_to_clipboard"),
+                                    QJsonArray{QStringLiteral("Num+Enter")}},
+                                   {retired, f9},
+                                   {QStringLiteral("screenshot_shortcuts/print"), f8},
+                                   {pin, QJsonArray{f8.first(), f9.first()}}})}});
     const auto imported = storage::ConfigurationArchive::read(archive);
     require(imported.isValid() && imported.values.value(copy) == QJsonArray{} &&
                 imported.explicitlyImported.contains(copy) && !imported.values.contains(retired) &&
@@ -372,9 +402,10 @@ void sharedShortcutArchiveMigrates(const QTemporaryDir& temporary) {
     writeZip(second,
              {{QStringLiteral("manifest.json"), manifestBytes(13)},
               {QStringLiteral("config.json"),
-               configurationBytes({{save, storage::ConfigurationSchema::defaultValue(save)},
+               configurationBytes({{QStringLiteral("screenshot_shortcuts/save_as_file"),
+                                    storage::ConfigurationSchema::defaultValue(save)},
                                    {oldSave, QJsonArray{QStringLiteral("Return"), f9.first()}},
-                                   {print, f8},
+                                   {QStringLiteral("screenshot_shortcuts/print"), f8},
                                    {pin, QJsonArray{f8.first(), 7}}})}});
     const auto mixed = storage::ConfigurationArchive::read(second);
     require(mixed.isValid() && mixed.explicitlyImported.contains(save) &&
@@ -391,6 +422,43 @@ void sharedShortcutArchiveMigrates(const QTemporaryDir& temporary) {
                 roundTrip.values.value(copy) == QJsonArray{} &&
                 roundTrip.values.value(pin) == imported.values.value(pin),
             "re-exporting a migrated archive never revives legacy shortcuts");
+
+    const auto current = temporary.filePath(QStringLiteral("explicit-enter.zip"));
+    const auto explicitCopy = storage::ConfigurationSchema::normalize(
+        copy, QJsonArray{QStringLiteral("Ctrl+C"), QStringLiteral("Enter")});
+    require(explicitCopy.valid &&
+                storage::ConfigurationArchive::write(current, {{copy, explicitCopy.value}},
+                                                     storage::ConfigurationSchema::currentVersion())
+                    .isEmpty(),
+            "export the former default as an explicit Copy assignment");
+    const auto restored = storage::ConfigurationArchive::read(current);
+    require(restored.isValid() && restored.values.value(copy) == explicitCopy.value &&
+                restored.explicitlyImported.contains(copy),
+            "a current archive preserves an explicitly assigned Enter alongside Ctrl+C");
+
+    const auto combined = temporary.filePath(QStringLiteral("mixed-shortcut-categories.zip"));
+    const auto undo = QStringLiteral("screenshot_shortcuts/undo");
+    const auto arrow = QStringLiteral("drawing_shortcuts/arrow");
+    const auto recognition = QStringLiteral("screenshot_shortcuts/text_recognition");
+    writeZip(combined,
+             {{QStringLiteral("manifest.json"), manifestBytes(14)},
+              {QStringLiteral("config.json"),
+               configurationBytes(
+                   {{QStringLiteral("screenshot_shortcuts/copy_to_clipboard"), explicitCopy.value},
+                    {QStringLiteral("screenshot_shortcuts/undo"), f8},
+                    {QStringLiteral("drawing_shortcuts/arrow"), QJsonArray{f8.first(), f9.first()}},
+                    {recognition, QJsonArray{}}})}});
+    const auto migrated = storage::ConfigurationArchive::read(combined);
+    require(
+        migrated.isValid() && migrated.values.value(copy) == explicitCopy.value &&
+            migrated.values.value(recognition) == QJsonArray{} &&
+            migrated.values.value(arrow) ==
+                storage::ConfigurationSchema::normalize(arrow, f9).value &&
+            migrated.explicitlyImported.contains(copy) &&
+            migrated.explicitlyImported.contains(undo) &&
+            migrated.explicitlyImported.contains(arrow) &&
+            migrated.explicitlyImported.contains(recognition),
+        "v14 import journals the same keys, honors a current clear and retains the usable alias");
 }
 
 void recognitionModelPreferencesSurviveRestart(const QTemporaryDir& temporary) {
@@ -788,7 +856,7 @@ void pinnedShortcutDefaultsRespectExclusiveContexts(const QTemporaryDir& tempora
         {{}, true, true},
         {{{drawingKey, space}}, true, true},
         {{{playbackKey, space}}, true, true},
-        {{{QStringLiteral("pin_to_screen_shortcuts/resize_window"), space}}, false, true},
+        {{{QStringLiteral("pin_to_screen_shortcuts/resize_window"), space}}, true, true},
         {{{QStringLiteral("pin_to_screen_shortcuts/next_frame"), space}}, true, false},
         {{{QStringLiteral("screenshot_shortcuts/print"), space}}, false, false},
         {{{QStringLiteral("screenshot_shortcuts/quick_save"), space}}, false, false},
@@ -988,6 +1056,7 @@ int main(int argc, char** argv) {
     importsPreserveOmittedDirectories(temporary);
     autoSaveAfterExecutionArchivesMigrateAndRoundTrip(temporary);
     pinnedOcrShortcutArchiveMigrates(temporary);
+    sparseArchivePreservesShortcutsThatDependOnDefaults(temporary);
     sharedShortcutArchiveMigrates(temporary);
     readRejectsInvalidArchives(temporary);
     writeRejectsUnwritableTargets(temporary);

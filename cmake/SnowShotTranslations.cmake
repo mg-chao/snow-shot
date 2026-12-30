@@ -124,7 +124,7 @@ function(snow_shot_add_translations target)
             snow_shot_diagnostics
             snow_shot_updates
         # Include companion-preview sources defined after this translation target.
-        # Preserve macOS-only messages when extracting on Windows as well.
+        # Preserve platform-specific messages when extracting on either host.
         SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/include/snow_shot/presentation/recordinginputs.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/include/snow_shot/presentation/screenshotoriginalimagepreviewwindow.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/ocr/screenshotoriginalimagepreviewwindow.cpp"
@@ -132,6 +132,8 @@ function(snow_shot_add_translations target)
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/update/macosupdateservice.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/update/sparkleupdatedriver.mm"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/update/updateservice.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/applicationpicker.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/applicationpicker.mm"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/nativeprint.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/nativeprint.mm"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/nativeairdrop.mm"
