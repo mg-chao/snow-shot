@@ -422,12 +422,8 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
         emit synchronized();
     }
 
-    QString resetBlockedReason;
-
     settings::SettingsResetResult
     resetSectionWithResults(settings::SettingsSectionReset reset) override {
-        if (!resetBlockedReason.isEmpty())
-            return settings::SettingsResetResult::blocked(resetBlockedReason);
         if (!m_resetAccepted) {
             m_status.lastConfigurationError = QStringLiteral("reset rejected");
             emit synchronized();
@@ -1657,21 +1653,13 @@ void globalMouseCombinationsUseTypedStateAndRejectDuplicates() {
 
     const auto copyId = globalMouseFieldId(Action::ScreenshotCopy);
     backend.setMode(copyId, WriteMode::Pending);
-    require(session.applyGlobalMouseCombination(Action::ScreenshotCopy, {}),
-            "start clearing a gesture before a blocked reset");
-    const auto pending = session.state(copyId);
-    backend.resetBlockedReason = QStringLiteral("gesture already assigned");
-    require(pending.busy && !session.reset(settings::SettingsSectionReset::GlobalMouseScreenshot) &&
-                session.state(copyId) == pending,
-            "an unattempted reset must leave the pending gesture write intact");
-    backend.complete(copyId);
-    flushEvents();
-    require(session.state(copyId).phase == settings::SettingsWritePhase::Clean &&
-                session.globalMouseCombination(Action::ScreenshotCopy).isUnset(),
-            "the pending write must still settle after a blocked reset");
-    backend.resetBlockedReason.clear();
+    require(session.applyGlobalMouseCombination(Action::ScreenshotCopy, {}) &&
+                session.state(copyId).busy,
+            "start clearing a gesture before resetting the section");
     require(session.reset(settings::SettingsSectionReset::GlobalMouseScreenshot),
             "the Screenshot mouse reset must be accepted");
+    backend.complete(copyId);
+    flushEvents();
     for (const Action action : actions) {
         const settings::SettingsFieldState state = session.state(globalMouseFieldId(action));
         require(session.globalMouseCombination(action).isUnset() && !state.dirty && !state.busy &&

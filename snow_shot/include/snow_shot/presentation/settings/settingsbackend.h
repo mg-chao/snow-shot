@@ -73,16 +73,10 @@ struct SettingsResetResult {
     // individual fields so one failed operation does not reject unrelated fields.
     SettingsResetResult(bool accepted) : defaultAccepted(accepted) {}
 
-    // A failed precondition leaves the entire section untouched, including pending drafts.
-    [[nodiscard]] static SettingsResetResult blocked(const QString& reason) {
-        SettingsResetResult result(false);
-        result.blockedReason = reason;
-        return result;
-    }
-
     bool defaultAccepted = false;
-    QString blockedReason{};
     QHash<QString, SettingsFieldResetResult> fields{};
+    // Bindings changed as a side effect, outside the requested section.
+    QStringList displacedConfigurationKeys{};
 
     [[nodiscard]] SettingsFieldResetResult fieldResult(const QString& fieldId) const {
         return fields.value(fieldId, {defaultAccepted, {}});
@@ -241,8 +235,7 @@ class SettingsBackend : public QObject {
     [[nodiscard]] virtual bool
     applyLocalShortcuts(SettingsLocalShortcutScope scope, const QString& shortcutId,
                         const shortcuts::ShortcutBindingList& shortcuts) = 0;
-    [[nodiscard]] virtual bool
-    applyContextMenuShortcutBatch(const QMap<QString, QJsonValue>&) {
+    [[nodiscard]] virtual bool applyContextMenuShortcutBatch(const QMap<QString, QJsonValue>&) {
         return false;
     }
     [[nodiscard]] virtual quint64 suspendGlobalShortcuts() {

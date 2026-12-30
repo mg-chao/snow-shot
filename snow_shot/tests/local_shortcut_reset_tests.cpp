@@ -131,6 +131,79 @@ void screenshotQuickActionShortcutsReset(settings::SettingsRuntimeSession& sessi
             "Screenshot reset persists cleared optional hotkeys");
 }
 
+void globalResetReclaimsSavedShortcuts(settings::SettingsRuntimeSession& session) {
+    using Action = snow_shot::presentation::GlobalShortcutAction;
+    using Reset = settings::SettingsSectionReset;
+    using Bindings = shortcuts::ShortcutBindingList;
+    auto& store = storage::ApplicationStorage::instance().configuration();
+    const auto screenshot = QStringLiteral("global_shortcuts/screenshot");
+    const auto recording = QStringLiteral("global_shortcuts/screen_record");
+    const auto openSettings = QStringLiteral("global_shortcuts/open_settings");
+    const auto delay = QStringLiteral("screenshot/delay_seconds");
+    const auto defaults = store.defaultValue(screenshot);
+    auto alias = storage::ConfigurationSchema::shortcutBindings(screenshot, defaults).first();
+#ifdef Q_OS_MACOS
+    // The same native key can have a different label on another layout.
+    alias.portableText = QStringLiteral("Meta+9");
+#else
+    alias.physicalKeys.insert(shortcuts::ShortcutPlatform::MacOS, 122);
+#endif
+    const Bindings retained{QStringLiteral("F8")};
+    const auto reassigned = shortcuts::shortcutBindingsToJson({alias, retained.first()});
+    QMap<QString, QJsonValue> assignments{
+        {screenshot, QJsonArray{}}, {recording, reassigned}, {openSettings, defaults}, {delay, 7}};
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION && SNOW_SHOT_ENABLE_EXTENDED_FEATURES
+    const auto translate = QStringLiteral("global_shortcuts/translate_selected_text");
+    const auto enabled = QStringLiteral("extended_features/translation_page_enabled");
+    assignments.insert(translate, reassigned);
+    assignments.insert(enabled, false);
+#endif
+    require(store.setValues(assignments), "seed several saved owners of the Screenshot default");
+    QCoreApplication::processEvents();
+    const auto before = store.snapshot();
+    const auto revision = store.revision();
+    QStringList displaced{QStringLiteral("previous-result")};
+    store.suspendWrites(true);
+    const bool rejected = !session.reset(Reset::ScreenshotShortcuts, &displaced);
+    store.suspendWrites(false);
+    require(rejected && displaced.isEmpty() && store.snapshot() == before &&
+                store.revision() == revision,
+            "a rejected reset must preserve every saved binding");
+
+    QList<QStringList> batches;
+    const auto connection =
+        QObject::connect(&store, &storage::ConfigurationStore::valuesApplied, &session,
+                         [&batches](const QStringList& keys) { batches.append(keys); });
+    require(session.reset(Reset::ScreenshotShortcuts, &displaced),
+            "reset the Screenshot shortcut section");
+    QObject::disconnect(connection);
+    const auto* field = session.shortcutConflictField(Action::ScreenRecord);
+    require(store.revision() == revision + 1 && batches.size() == 1 &&
+                batches.first().contains(screenshot) && batches.first().contains(recording) &&
+                batches.first().contains(openSettings) && store.value(screenshot) == defaults &&
+                store.value(openSettings) == QJsonArray{} &&
+                store.value(delay) == store.defaultValue(delay) &&
+                session.shortcutState(Action::ScreenRecord).shortcuts == retained && field &&
+                displaced.count(field->id) == 1 &&
+                session.state(field->id).acceptedValue.value<Bindings>() == retained &&
+                session.state(field->id).draftValue.value<Bindings>() == retained,
+            "one reset must reclaim every duplicate, keep F8 and immediately refresh recording");
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION && SNOW_SHOT_ENABLE_EXTENDED_FEATURES
+    require(store.shortcutBindings(translate) == retained && store.setValue(enabled, true) &&
+                session.shortcutState(Action::TranslateSelectedText).shortcuts == retained &&
+                store.setValue(enabled, false),
+            "turning translation back on must not revive a conflicting shortcut");
+#endif
+    const auto pin = QStringLiteral("global_shortcuts/pin_clipboard_content");
+    const auto pinDefault = store.defaultValue(pin);
+    require(store.setValues({{pin, QJsonArray{}}, {screenshot, pinDefault}}) &&
+                session.reset(Reset::GlobalPinToScreenShortcuts) &&
+                store.value(pin) == pinDefault &&
+                session.shortcutState(Action::Screenshot).shortcuts.isEmpty() &&
+                store.shortcutBindings(recording) == retained,
+            "Pin to screen must reclaim its default even from a higher priority action");
+}
+
 void copyShortcutReset(settings::SettingsRuntimeSession& session) {
     constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
     const QString id = QStringLiteral("copy_to_clipboard");
@@ -562,6 +635,7 @@ int main(int argc, char** argv) {
             session, QDir(applicationStorage.configurationDirectory())
                          .filePath(QStringLiteral("config.json")));
         screenshotQuickActionShortcutsReset(session);
+        globalResetReclaimsSavedShortcuts(session);
         copyShortcutReset(session);
         sharedOcrShortcutsRespectPinCommands(session, backend);
         unmappedShortcutIsInvalid(backend);

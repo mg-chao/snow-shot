@@ -404,7 +404,8 @@ bool SettingsRuntimeSession::discard(const QString& fieldId) {
     return true;
 }
 
-bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup) {
+bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup,
+                                   QStringList* displacedFieldIds) {
     const QVector<int>& indexes = m_registry.fieldsForReset(resetGroup);
     QHash<QString, SettingsFieldState> beforeStates;
     beforeStates.reserve(indexes.size());
@@ -417,9 +418,17 @@ bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup) {
     }
     const storage::StorageStatus beforeStatus = storageStatus();
     const SettingsResetResult result = m_backend.resetSectionWithResults(resetGroup);
-    if (!result.blockedReason.isEmpty()) {
-        emit operationMessage(result.blockedReason, true);
-        return false;
+    // A second edit can arrive before the queued refresh. Treat displaced bindings
+    // as external changes so unrelated drafts and pending writes survive the reset.
+    if (displacedFieldIds)
+        displacedFieldIds->clear();
+    for (const auto& key : result.displacedConfigurationKeys) {
+        const auto* field = m_registry.fieldForConfigurationKey(key);
+        if (!field || field->reset == resetGroup)
+            continue;
+        refreshField(field->id);
+        if (displacedFieldIds)
+            displacedFieldIds->append(field->id);
     }
     for (int index : indexes) {
         if (index < 0 || index >= m_registry.fields().size()) {

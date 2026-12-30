@@ -681,6 +681,39 @@ void restoreImportedGlobalMouseBindings(const QString& path) {
             "pre-existing duplicate gestures must not block account restoration");
 }
 
+void globalShortcutResetSync(const QString& firstPath, const QString& secondPath) {
+    const auto screenshot = u"global_shortcuts/screenshot"_s;
+    const auto recording = u"global_shortcuts/screen_record"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    const auto original = first.store.defaultValue(screenshot);
+    const QJsonArray retained{QJsonObject{{u"portable"_s, u"F8"_s}}};
+    auto reassigned = original.toArray();
+    reassigned.append(retained.first());
+    require(first.store.setValues({{screenshot, QJsonArray{}}, {recording, reassigned}}),
+            "give recording the default Screenshot shortcut and a second shortcut");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(recording) == reassigned &&
+                second.store.value(screenshot) == QJsonArray{},
+            "the second device receives both recording shortcuts");
+
+    require(first.store.setValue(screenshot, original, ConfigurationWriteOrigin::Reset),
+            "reset Screenshot without manually releasing the recording shortcut");
+    first.check();
+    second.check();
+    require(service.operation(u"A"_s, screenshot).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, recording).value(u"op"_s) == u"set"_s,
+            "only the selected category should use a cloud reset");
+    for (const auto* device : {&first, &second}) {
+        require(device->store.value(screenshot) == original &&
+                    device->store.value(recording) == retained,
+                "sync must preserve the other recording shortcut on both devices");
+    }
+}
+
 #ifndef Q_OS_MACOS
 void globalMouseResetSync(const QString& firstPath, const QString& secondPath) {
     const auto copy = u"global_mouse/screenshot_copy"_s;
@@ -704,22 +737,17 @@ void globalMouseResetSync(const QString& firstPath, const QString& secondPath) {
     const QMap<QString, QJsonValue> defaults{{copy, gesture},
                                              {save, first.store.defaultValue(save)}};
     const auto before = first.store.snapshot();
-    const auto writes = service.writes;
-    require(!first.store.setValues(defaults, ConfigurationWriteOrigin::Reset) &&
-                first.store.snapshot() == before,
-            "a reset that would duplicate the recording gesture must fail atomically");
-    first.check();
-    require(service.writes == writes && first.store.snapshot() == before,
-            "a blocked reset must leave no pending upload or rollback");
+    require(!first.store.setValues(defaults) && first.store.snapshot() == before,
+            "manual edits must still reject duplicate gestures");
 
-    require(first.store.setValue(recording, QJsonObject{}) &&
-                first.store.setValues(defaults, ConfigurationWriteOrigin::Reset),
-            "free the gesture and retry the reset before the next sync");
+    require(first.store.setValues(defaults, ConfigurationWriteOrigin::Reset),
+            "reset the section and release the recording gesture together");
     first.check();
     second.check();
     require(service.operation(u"A"_s, copy).value(u"op"_s) == u"reset"_s &&
-                service.operation(u"A"_s, save).value(u"op"_s) == u"reset"_s,
-            "the server must accept both reset operations");
+                service.operation(u"A"_s, save).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, recording).value(u"op"_s) == u"clear"_s,
+            "the server must accept the section reset and the explicit recording clear");
     for (const auto* device : {&first, &second}) {
         require(device->store.value(copy) == gesture &&
                     device->store.value(recording) == QJsonObject{} &&
@@ -2055,6 +2083,10 @@ int main(int argc, char* argv[]) {
 #ifndef Q_OS_MACOS
         globalMouseResetSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
 #endif
+        return 0;
+    }
+    if (application.arguments().contains(u"--global-shortcut-reset-only"_s)) {
+        globalShortcutResetSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
         return 0;
     }
 #ifdef Q_OS_WIN

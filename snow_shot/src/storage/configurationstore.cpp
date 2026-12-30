@@ -113,6 +113,39 @@ QMap<QString, QJsonValue> overlayFromDocument(const QJsonObject& document) {
     return overlay;
 }
 
+// Use saved bindings, including disabled actions and duplicate owners from imports.
+// A reset claims only the nonempty defaults in its own section.
+QMap<QString, QJsonValue> displacedGlobalShortcuts(const QMap<QString, QJsonValue>& current,
+                                                   const QMap<QString, QJsonValue>& reset,
+                                                   const QMap<QString, QJsonValue>& defaults) {
+    const auto prefix = QStringLiteral("global_shortcuts/");
+    shortcuts::ShortcutBindingList claimed;
+    for (auto it = reset.lowerBound(prefix); it != reset.cend() && it.key().startsWith(prefix);
+         ++it) {
+        if (it.value() == defaults.value(it.key()))
+            claimed.append(ConfigurationSchema::shortcutBindings(it.key(), it.value()));
+    }
+    if (claimed.isEmpty())
+        return {};
+
+    QMap<QString, QJsonValue> displaced;
+    for (auto it = current.lowerBound(prefix); it != current.cend() && it.key().startsWith(prefix);
+         ++it) {
+        if (reset.contains(it.key()))
+            continue;
+        auto bindings = ConfigurationSchema::shortcutBindings(it.key(), it.value());
+        const auto removed = bindings.removeIf([&claimed](const auto& binding) {
+            return std::ranges::any_of(claimed, [&binding](const auto& other) {
+                return shortcuts::bindingsConflict(binding, other,
+                                                   shortcuts::ShortcutPolicy::Native);
+            });
+        });
+        if (removed)
+            displaced.insert(it.key(), shortcuts::shortcutBindingsToJson(bindings));
+    }
+    return displaced;
+}
+
 void reconcileLocalShortcutDefaults(MaterializedConfiguration& result,
                                     const QSet<QString>& defaultedKeys, bool mutateDocument,
                                     bool replaceAll) {
@@ -697,8 +730,8 @@ bool ConfigurationStore::setValue(const QString& key, const QJsonValue& value,
 }
 
 bool ConfigurationStore::setValues(const QMap<QString, QJsonValue>& values,
-                                   ConfigurationWriteOrigin origin) {
-    return setValuesImpl(values, origin, nullptr);
+                                   ConfigurationWriteOrigin origin, QStringList* displacedKeys) {
+    return setValuesImpl(values, origin, nullptr, displacedKeys);
 }
 
 QJsonObject ConfigurationStore::cloudSyncState() const {
@@ -711,12 +744,15 @@ QJsonObject ConfigurationStore::cloudSyncState() const {
 
 bool ConfigurationStore::setCloudSyncState(const QJsonObject& state,
                                            const QMap<QString, QJsonValue>& remoteValues) {
-    return setValuesImpl(remoteValues, ConfigurationWriteOrigin::Remote, &state);
+    return setValuesImpl(remoteValues, ConfigurationWriteOrigin::Remote, &state, nullptr);
 }
 
 bool ConfigurationStore::setValuesImpl(const QMap<QString, QJsonValue>& values,
                                        ConfigurationWriteOrigin origin,
-                                       const QJsonObject* cloudSyncState) {
+                                       const QJsonObject* cloudSyncState,
+                                       QStringList* displacedKeys) {
+    if (displacedKeys)
+        displacedKeys->clear();
     QMutexLocker mutationLock(&m_mutationMutex);
     QMap<QString, QJsonValue> normalizedValues;
     const bool mouseChanged = std::any_of(values.keyBegin(), values.keyEnd(),
@@ -751,6 +787,7 @@ bool ConfigurationStore::setValuesImpl(const QMap<QString, QJsonValue>& values,
     }
     QVector<QPair<QString, QJsonValue>> changed;
     QMap<QString, QJsonValue> previous;
+    QMap<QString, QJsonValue> displaced;
     bool documentChanged = false;
     {
         QMutexLocker locker(&m_mutex);
@@ -761,11 +798,22 @@ bool ConfigurationStore::setValuesImpl(const QMap<QString, QJsonValue>& values,
                            QStringLiteral("Configuration storage is read-only"));
             return false;
         }
+        if (origin == ConfigurationWriteOrigin::Reset) {
+            displaced = displacedGlobalShortcuts(m_values, normalizedValues, m_defaults);
+            normalizedValues.insert(displaced);
+        }
         // Sync validates incoming edits before applying them. Restoring a saved account
         // profile, like importing a file, must tolerate pre-existing duplicate gestures.
         if (origin == ConfigurationWriteOrigin::Explicit ||
             origin == ConfigurationWriteOrigin::Reset) {
-            if (const auto conflict = globalMouseConflict(m_values, normalizedValues)) {
+            while (const auto conflict = globalMouseConflict(m_values, normalizedValues)) {
+                if (origin == ConfigurationWriteOrigin::Reset &&
+                    normalizedValues.value(conflict->key) == m_defaults.value(conflict->key) &&
+                    !normalizedValues.contains(conflict->ownerKey)) {
+                    normalizedValues.insert(conflict->ownerKey, QJsonObject{});
+                    displaced.insert(conflict->ownerKey, QJsonObject{});
+                    continue;
+                }
                 locker.unlock();
                 rejectMutation(conflict->key, tr("This mouse operation is already assigned"));
                 return false;
@@ -803,8 +851,23 @@ bool ConfigurationStore::setValuesImpl(const QMap<QString, QJsonValue>& values,
             ++m_revision;
     }
 
-    announceChanges(origin, std::move(previous), std::move(normalizedValues), std::move(changed),
-                    documentChanged);
+    // Sync must send the retained shortcuts or an explicit clear for displaced owners.
+    // Report both intents separately, but reconcile registrations once for the entire change.
+    if (!displaced.isEmpty()) {
+        if (displacedKeys)
+            *displacedKeys = displaced.keys();
+        QMap<QString, QJsonValue> previousDisplaced;
+        for (auto it = displaced.cbegin(); it != displaced.cend(); ++it) {
+            previousDisplaced.insert(it.key(), previous.take(it.key()));
+            normalizedValues.remove(it.key());
+        }
+        announceChanges(origin, std::move(previous), std::move(normalizedValues), {}, false);
+        announceChanges(ConfigurationWriteOrigin::Explicit, std::move(previousDisplaced),
+                        std::move(displaced), std::move(changed), documentChanged);
+    } else {
+        announceChanges(origin, std::move(previous), std::move(normalizedValues),
+                        std::move(changed), documentChanged);
+    }
     return true;
 }
 
