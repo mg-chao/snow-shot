@@ -4,11 +4,10 @@
 #include "snow_draw_qt/snow_canvas_widget.h"
 
 class QPaintEvent;
-class SnowCanvasRuntime;
 
 class ScreenshotOverlayCanvasWidget final : public SnowCanvasWidget {
   public:
-    explicit ScreenshotOverlayCanvasWidget(SnowCanvasRuntime& runtime, QWidget* parent = nullptr);
+    using SnowCanvasWidget::SnowCanvasWidget;
 
   protected:
     void paintEvent(QPaintEvent* event) override;

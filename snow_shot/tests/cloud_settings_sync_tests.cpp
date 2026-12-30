@@ -306,7 +306,10 @@ class Device {
 
     void signIn(const QString& id) {
         account.signIn(id, u"password"_s);
-        waitUntil([this] { return account.signedIn(); }, "account signed in");
+        // During an account switch the previous access token remains valid until login completes.
+        waitUntil(
+            [&] { return account.signedIn() && account.settingsSyncAccount().accountId == id; },
+            "requested account signed in");
     }
 
     void signInAndSync(const QString& id) {
@@ -729,21 +732,66 @@ void globalMouseResetSync(const QString& firstPath, const QString& secondPath) {
 }
 #endif
 
-void cursorStrokePreviewSync(const QString& firstPath, const QString& secondPath) {
-    const auto key = u"drawing/cursor_stroke_preview"_s;
+void drawingCursorModeSync(const QString& firstPath, const QString& secondPath) {
+    const auto key = u"drawing/crosshair_cursor_type"_s;
     Service service;
     Device first(firstPath, service);
     first.signInAndSync(u"A"_s);
-    require(first.store.value(key) == true && first.store.setValue(key, false),
-            "disable the default cursor stroke preview");
+    require(first.store.value(key) == u"stroke_preview"_s && first.store.setValue(key, u"plain"_s),
+            "change the default stroke preview to a plain crosshair");
     first.check();
     Device second(secondPath, service);
     second.signInAndSync(u"A"_s);
-    require(second.store.value(key) == false && second.store.setValue(key, true),
-            "the second device receives the plain crosshair and can restore the preview");
+    require(second.store.value(key) == u"plain"_s &&
+                second.store.setValue(key, u"brush_tip_preview"_s),
+            "the second device receives the plain crosshair and can choose the brush tip");
     second.check();
     first.check();
-    require(first.store.value(key) == true, "restoring the preview syncs to the first device");
+    require(first.store.value(key) == u"brush_tip_preview"_s,
+            "the brush tip choice syncs back to the first device");
+}
+
+void drawingCursorModeOnUpgrade(const QString& path) {
+    const auto key = u"drawing/crosshair_cursor_type"_s;
+    const auto tip = u"brush_tip_preview"_s;
+    Service service;
+    {
+        // Sign-out leaves A's cursor on the device. The older baseline and B's cache lack it.
+        const QJsonObject profiles{
+            {service.profileKey(u"A"_s), QJsonObject{{u"values"_s, QJsonObject{{key, tip}}}}},
+            {service.profileKey(u"B"_s), QJsonObject{{u"joined"_s, true}}}};
+        const QJsonObject journal{{u"version"_s, snow_shot::storage::cloudSyncJournalVersion},
+                                  {u"signed_out"_s, QJsonObject{}},
+                                  {u"profiles"_s, profiles}};
+        ConfigurationStore store(path, true, true);
+        require(store.setCloudSyncState(journal, {{key, tip}}) && store.flushNow().success,
+                "persist a sync journal with no signed-out cursor preference");
+    }
+
+    Device device(path, service);
+    const auto fallback = device.store.defaultValue(key);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(key) == tip, "A retains its brush tip");
+    device.account.signOut();
+    service.holdRead = true;
+    device.signIn(u"B"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold B's first cursor sync");
+    require(device.store.value(key) == fallback,
+            "a cached account restores the default cursor before the cloud responds");
+    service.holdRead = false;
+    service.release();
+    device.check();
+    require(device.store.value(key) == fallback && service.operation(u"B"_s, key).isEmpty(),
+            "a missing cloud cursor cannot inherit or upload A's brush tip");
+
+    service.set(u"B"_s, key, u"plain"_s);
+    device.check();
+    require(device.store.value(key) == u"plain"_s, "B's own cloud cursor replaces the default");
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(key) == tip, "switching back restores A's cached brush tip");
+    device.signInAndSync(u"C"_s);
+    require(device.store.value(key) == fallback && service.operation(u"C"_s, key).isEmpty(),
+            "a new account also starts from the independent signed-out cursor");
 }
 
 void rectangularSelectionSync(const QString& firstPath, const QString& secondPath) {
@@ -2046,6 +2094,11 @@ int main(int argc, char* argv[]) {
     QGuiApplication application(argc, argv);
     QTemporaryDir temp;
     require(temp.isValid(), "temporary settings directory");
+    if (application.arguments().contains(u"--drawing-cursor-only"_s)) {
+        drawingCursorModeSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
+        drawingCursorModeOnUpgrade(temp.filePath(u"cursor-upgrade.json"_s));
+        return 0;
+    }
     if (application.arguments().contains(u"--color-picker-display-mode-only"_s)) {
         colorPickerDisplayModeSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
         return 0;
@@ -2078,7 +2131,8 @@ int main(int argc, char* argv[]) {
     restorePausedAccount(temp.filePath(u"paused-account.json"_s));
     colorPickerDisplayModeSync(temp.filePath(u"picker-a.json"_s),
                                temp.filePath(u"picker-b.json"_s));
-    cursorStrokePreviewSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
+    drawingCursorModeSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
+    drawingCursorModeOnUpgrade(temp.filePath(u"cursor-upgrade.json"_s));
     rectangularSelectionSync(temp.filePath(u"rectangle-a.json"_s),
                              temp.filePath(u"rectangle-b.json"_s));
     copyAfterRecognitionPromptSync(temp.filePath(u"ocr-prompt-a.json"_s),

@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
 #include "snow_shot/platform/windowpresentation.h"
+#include "snow_shot/presentation/canvaspreferences.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 
 #include "../capture/screenshotcaptureperfinstrumentation.h"
@@ -144,7 +145,7 @@ ScreenshotOverlayWindow::ScreenshotOverlayWindow(ScreenshotOverlayEventSink& eve
     m_framePresenter = std::make_unique<ScreenshotOverlayFramePresenter>(*this);
 
     if (m_canvas != nullptr) {
-        snow_shot::presentation::configureCanvasCrosshairCursor(*m_canvas);
+        snow_shot::presentation::bindCanvasPreferences(*m_canvas);
         m_screenshotRenderer = std::make_unique<ScreenshotCanvasRenderer>(*m_canvas);
         m_canvas->setCustomRenderer(m_screenshotRenderer.get());
         m_canvas->setDecorationRenderAreas({QRectF(), QRectF()});

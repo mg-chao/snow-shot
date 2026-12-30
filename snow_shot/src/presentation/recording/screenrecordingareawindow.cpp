@@ -28,7 +28,6 @@
 
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
-#include "snow_shot/presentation/crosshaircursor.h"
 
 #include <QEvent>
 #include <QEnterEvent>
@@ -141,7 +140,6 @@ ScreenRecordingAreaWindow::ScreenRecordingAreaWindow(QWidget* parent)
           SnowCanvasRuntimeConfig{snow_shot::presentation::screenshotCanvasToolStyleDefaults()})),
       m_canvas(new SnowCanvasWidget(*m_canvasRuntime, this)) {
     snow_shot::presentation::bindCanvasPreferences(*m_canvas);
-    snow_shot::presentation::configureCanvasCrosshairCursor(*m_canvas);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
     snow_shot::platform::prepareWindowForCaptureExclusion(this, [this]() -> std::optional<QRegion> {

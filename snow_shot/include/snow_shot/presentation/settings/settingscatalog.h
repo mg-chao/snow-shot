@@ -87,6 +87,7 @@ enum class SettingsSelectBinding {
     ScreenshotToolbarSize,
     ToolbarTooltipDelay,
     SelectionTransitionAnimation,
+    DrawingCursorMode,
     OcrFillStyle,
     OcrDefaultFormatting,
     OcrDefaultPunctuation,
@@ -206,7 +207,6 @@ enum class SettingsSwitchBinding {
     LaunchAsAdministrator,
     DrawingAutomaticallySelectNewlyCreatedElements,
     DrawingDeleteTextAfterCursor,
-    DrawingCursorStrokePreview,
     DrawingRememberLastUsedTool,
     DrawingSyncToolColors,
     DrawingAlwaysShowFirstToolbarGroupButton,
@@ -241,8 +241,8 @@ enum class SettingsMultiSelectBinding {
     SilentExecutionExcludedActions,
     PinIgnoredExportImageProcessing,
     FirstExportTask,
-    LastExportTask = static_cast<int>(FirstExportTask) +
-        static_cast<int>(storage::exportTaskRows.size()) - 1,
+    LastExportTask =
+        static_cast<int>(FirstExportTask) + static_cast<int>(storage::exportTaskRows.size()) - 1,
 };
 
 constexpr SettingsMultiSelectBinding exportTaskBinding(storage::ExportTrigger trigger) {
@@ -578,7 +578,7 @@ enum class SettingsSectionReset {
     TextRecognitionBehavior,
     Toolbar,
     DrawingToolbar,
-    DrawingQuickSelection,
+    AnnotationTools,
     SharedShortcuts,
     ScreenshotEditorShortcuts,
     ScreenshotOtherShortcuts,
