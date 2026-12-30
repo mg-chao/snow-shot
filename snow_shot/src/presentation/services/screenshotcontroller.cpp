@@ -5840,7 +5840,7 @@ void ScreenshotController::Impl::saveSelectionToFile() {
     }
     const bool scrolling = activeScrollingViewport().has_value();
     if ((!scrolling && !m_selection.hasPixelSelection()) || !ensureExportFeature() ||
-        !prepareCanvasForImageExport())
+        !prepareCanvasForImageExport(/*preserveTool=*/true))
         return;
     const bool fileOnly = imageAvailability() == ScreenshotImageAvailability::FileOnly;
     auto history = std::make_shared<std::optional<ScreenshotHistoryEntry>>();
@@ -6085,7 +6085,7 @@ void ScreenshotController::Impl::saveSelectionWithSnowDialog() {
     const auto names = captureExportContext(namingSettings.imageSaveDirectory(),
                                             namingSettings.manualSaveFilenameFormat());
     if (owner.property("saveDialogOpen").toBool() || !ensureExportFeature() ||
-        !prepareCanvasForImageExport())
+        !prepareCanvasForImageExport(/*preserveTool=*/true))
         return;
     rememberKeyboardOwner(QApplication::focusWidget());
     const QPointer<ScreenshotOverlayWindow> keyboardOwner(keyboardOwnerOverlay());
