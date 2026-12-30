@@ -179,15 +179,20 @@ void shortcutAndMouseResets(settings::BuiltInSettingsBackend& backend) {
                 settings::SettingsGlobalMouseAction::ScreenshotCopy,
                 {{QStringLiteral("shift")}, QStringLiteral("left_drag")}),
             "customize retained global mouse action before resetting");
-    require(backend.applyGlobalMouseCombination(
-                settings::SettingsGlobalMouseAction::RadialMenu,
-                {{QStringLiteral("shift")}, QStringLiteral("right_drag")}),
-            "customize radial gesture");
-    require(backend.resetSection(settings::SettingsSectionReset::GlobalMouse),
-            "Mini global mouse reset must omit unavailable translation atomically");
+    const settings::SettingsGlobalMouseCombination menu{{QStringLiteral("shift")},
+                                                        QStringLiteral("right_drag")};
+    require(
+        backend.applyGlobalMouseCombination(settings::SettingsGlobalMouseAction::RadialMenu, menu),
+        "customize radial gesture");
+    require(backend.resetSection(settings::SettingsSectionReset::GlobalMouseScreenshot) &&
+                backend.globalMouseCombination(settings::SettingsGlobalMouseAction::RadialMenu) ==
+                    menu,
+            "Mini Screenshot reset must omit translation and preserve the wheel menu");
     requireDefault(QStringLiteral("global_mouse/screenshot_copy"));
-    requireDefault(QStringLiteral("global_mouse/radial_menu"));
     requireDefault(QStringLiteral("global_mouse/screenshot_ocr"));
+    require(backend.resetSection(settings::SettingsSectionReset::GlobalMouseOther),
+            "Mini must reset the wheel menu independently");
+    requireDefault(QStringLiteral("global_mouse/radial_menu"));
 
     require(backend.applyLocalShortcuts(settings::SettingsLocalShortcutScope::Screenshot,
                                         QStringLiteral("text_recognition"),

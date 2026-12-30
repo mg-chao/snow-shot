@@ -36,8 +36,6 @@ class GlobalMouseRow final : public ActionRow {
                    QWidget* parent = nullptr);
 
     void setTitle(const QString& title);
-    void setCombination(
-        const snow_shot::presentation::settings::SettingsGlobalMouseCombination& combination);
     [[nodiscard]] ShortcutConfigurationButton* configurationButton() const;
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme) override;
     void retranslateUi();
@@ -60,7 +58,6 @@ class GlobalMouseRow final : public ActionRow {
     QString m_title;
     snow_shot::presentation::settings::SettingsGlobalMouseAction m_action;
     snow_shot::presentation::settings::SettingsRuntimeSession& m_runtimeSession;
-    snow_shot::presentation::settings::SettingsGlobalMouseCombination m_combination;
     ShortcutConfigurationButton* m_button = nullptr;
     QPointer<adqt::widgets::AdModal> m_modal;
     QPointer<adqt::widgets::AdFormItem> m_activationField;

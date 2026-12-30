@@ -1751,16 +1751,10 @@ const SettingsFieldDescriptor* SettingsRuntimeSession::globalMouseCombinationOwn
     if (combination.isUnset() || !globalMouseBinding(action, combination)) {
         return nullptr;
     }
-    for (const SettingsFieldDescriptor& descriptor : m_registry.fields()) {
-        const auto* definition =
-            descriptor.definition != nullptr
-                ? std::get_if<SettingsGlobalMouseActionDefinition>(&descriptor.definition->payload)
-                : nullptr;
-        if (definition == nullptr || definition->action == action) {
-            continue;
-        }
-        if (m_backend.globalMouseCombination(definition->action) == combination) {
-            return &descriptor;
+    for (const auto& setting : globalMouseActionSettings) {
+        const auto* field = descriptorForGlobalMouseAction(setting.action);
+        if (field && m_backend.globalMouseCombination(setting.action) == combination) {
+            return setting.action == action ? nullptr : field;
         }
     }
     return nullptr;

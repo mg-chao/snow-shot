@@ -60,6 +60,7 @@ struct GlobalMouseActionSetting {
     QLatin1StringView key;
 };
 
+// The first matching action in this list wins, regardless of the order of edits.
 inline constexpr std::array globalMouseActionSettings{
     GlobalMouseActionSetting{SettingsGlobalMouseAction::Screenshot,
                              QLatin1StringView("global_mouse/screenshot")},

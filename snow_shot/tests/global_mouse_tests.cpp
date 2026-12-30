@@ -610,6 +610,43 @@ void fullscreenSuppressionRespectsInputScope() {
     storage.shutdown();
 }
 
+void globalMouseConflictsUseActionPriority() {
+    QTemporaryDir temporary;
+    require(temporary.isValid(), "gesture conflict test requires temporary storage");
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    static_cast<void>(
+        storage.initialize({temporary.filePath(QStringLiteral("bin")), temporary.path()}));
+    require(storage.isInitialized(), "gesture conflict storage must initialize");
+    auto& store = storage.configuration();
+    const auto copy = QStringLiteral("global_mouse/screenshot_copy");
+    const auto recording = QStringLiteral("global_mouse/screen_recording");
+    const QJsonObject shared{{QStringLiteral("activation_key"), QStringLiteral("shift")},
+                             {QStringLiteral("mouse_button"), QStringLiteral("left_drag")}};
+    require(store.setValue(recording, shared), "assign a gesture to screen recording");
+    auto backend = std::make_unique<FakeBackend>();
+    auto* input = backend.get();
+    GlobalMouseManager manager(std::move(backend));
+    manager.setCaptureAvailable(true);
+    manager.initialize();
+    const auto requireOwner = [input](Action expected) {
+        GlobalMouseGesture gesture;
+        const auto press =
+            gesture.handle({InputKind::Press, {}, Qt::LeftButton, GlobalMouseModifier::Shift},
+                           input->configuration);
+        require(press.event && press.event->action == expected,
+                "only the first configured action may handle a shared gesture");
+    };
+    requireOwner(Action::ScreenRecording);
+    require(store.setValue(copy, shared, snow_shot::storage::ConfigurationWriteOrigin::Reset),
+            "a reset can restore a gesture already used by screen recording");
+    requireOwner(Action::ScreenshotCopy);
+    require(store.setValue(copy, QJsonObject{}) && store.value(recording) == shared,
+            "clearing the winner must preserve the other binding");
+    requireOwner(Action::ScreenRecording);
+    manager.shutdown();
+    storage.shutdown();
+}
+
 void managerLoadsLiveSettingsAndCoalescesOnlyMovement() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "test storage directory must be available");
@@ -1116,6 +1153,7 @@ int main(int argc, char** argv) {
     suppressionAndCancellationPreserveInputPairs();
     selectionRetainsThePhysicalAnchorUntilReady();
     fullscreenSuppressionRespectsInputScope();
+    globalMouseConflictsUseActionPriority();
     managerLoadsLiveSettingsAndCoalescesOnlyMovement();
     managerPacesSustainedMovementAndDeliversTerminalEventsImmediately();
     return 0;
