@@ -1,6 +1,7 @@
 #include "snow_shot/platform/windows/windowalwaysontop.h"
 
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QWidget>
 #include <qt_windows.h>
 
@@ -200,33 +201,40 @@ void localQtFlagsFollowSuccessfulNativeChanges() {
 
 void nativeChangesDoNotWaitForTheWindowThread() {
     // The hidden fixture's owner cannot pump messages until the caller returns.
-    // No desktop hit testing, cursor movement, activation, or timing threshold is needed.
     std::promise<HWND> created;
     std::promise<void> resume;
-    std::promise<bool> applied;
+    bool topmost = false;
     auto resumeRequested = resume.get_future();
     std::thread owner([&] {
         WNDCLASSW windowClass{};
         windowClass.hInstance = GetModuleHandleW(nullptr);
         windowClass.lpszClassName = L"SnowShotAlwaysOnTopTest";
-        windowClass.lpfnWndProc = [](HWND window, UINT message, WPARAM wParam,
-                                     LPARAM lParam) -> LRESULT {
-            if (message == WM_WINDOWPOSCHANGED &&
-                (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)
-                PostQuitMessage(0);
-            return DefWindowProcW(window, message, wParam, lParam);
-        };
+        windowClass.lpfnWndProc = DefWindowProcW;
         require(RegisterClassW(&windowClass) != 0, "register the native fixture's window class");
         const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                             windowClass.lpszClassName, L"", WS_POPUP, 0, 0, 100,
                                             100, nullptr, nullptr, windowClass.hInstance, nullptr);
         require(window != nullptr, "create a hidden native window on a separate thread");
+        // A newly created hidden popup can already be at the front. Start at the bottom
+        // so the async request always has a real change in stacking order to perform.
+        require(SetWindowPos(window, HWND_BOTTOM, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE,
+                "start the native fixture at the bottom of the stacking order");
         created.set_value(window);
         resumeRequested.wait();
-        MSG message{};
-        while (GetMessageW(&message, nullptr, 0, 0) > 0)
-            DispatchMessageW(&message);
-        applied.set_value((GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+        // Pump the queued update and check the resulting style directly. Waiting for a
+        // WM_WINDOWPOSCHANGED notification on a hidden window can block indefinitely.
+        const QDeadlineTimer deadline(5000);
+        for (;;) {
+            MSG message{};
+            if (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                DispatchMessageW(&message);
+            topmost = (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            if (topmost || deadline.hasExpired())
+                break;
+            MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(deadline.remainingTime()),
+                                        QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
         require(DestroyWindow(window) != FALSE, "destroy the native fixture on its owning thread");
         require(UnregisterClassW(windowClass.lpszClassName, windowClass.hInstance) != FALSE,
                 "unregister the native fixture's window class");
@@ -244,9 +252,8 @@ void nativeChangesDoNotWaitForTheWindowThread() {
     require(result == WindowAlwaysOnTopResult::ChangeRequested,
             "the paused window's native update is accepted");
     resume.set_value();
-    const bool topmost = applied.get_future().get();
     owner.join();
-    require(result == WindowAlwaysOnTopResult::ChangeRequested && topmost,
+    require(topmost,
             "a foreign update returns before its owner resumes and is applied when it pumps");
 }
 } // namespace

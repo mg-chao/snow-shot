@@ -5,9 +5,9 @@
 #include "screenshotexportmemory_p.h"
 #include "screenshotexportfiletransfer_p.h"
 #include "snow_shot/presentation/collagedocument.h"
-#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/imagedropsurface.h"
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
+#include "snow_shot/presentation/components/toolwindow.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
@@ -26,7 +26,6 @@
 #include <QKeySequence>
 #include <QMimeData>
 #include <QPointer>
-#include <QScreen>
 #include <QStackedWidget>
 
 namespace snow_shot::presentation {
@@ -123,7 +122,7 @@ class ImageCompressionWindow final : public ImageExportEditor {
   public:
     explicit ImageCompressionWindow(QObject* lifetime)
         : ImageExportEditor(ScreenshotSaveDialogState::initial({}), false),
-          m_modal(new AdModal(lifetime, AdModal::WindowTitleBar::Platform)) {
+          m_modal(createToolWindow(lifetime, storage::ToolWindowKind::ImageCompression)) {
         setObjectName(QStringLiteral("imageCompressionEditor"));
         initializeControls();
         m_previewPanel->setObjectName(QStringLiteral("imageCompressionSurface"));
@@ -139,27 +138,6 @@ class ImageCompressionWindow final : public ImageExportEditor {
         m_previewPanel->installEventFilter(this);
 
         m_modal->setObjectName(QStringLiteral("imageCompressionWindow"));
-        m_modal->setMode(AdModal::Mode::Window);
-        m_modal->setWindowModeDetached(true);
-        m_modal->setWindowModality(Qt::NonModal);
-        m_modal->setWindowResizable(true);
-        m_modal->setWindowTaskbarVisible(true);
-        m_modal->setWindowMinimizeButtonVisible(true);
-        m_modal->setWindowMaximizeButtonVisible(true);
-        m_modal->setWindowAlwaysOnTopButtonVisible(true);
-        m_modal->setWindowAlwaysOnTop(true);
-        m_modal->setCentered(true);
-        m_modal->setWindowIcon(adqt::icons::makeIcon(icons::custom::app::ApplicationIcon()));
-        m_modal->setClosePolicy(AdModal::ClosePolicy::Manual);
-        auto* screen = QGuiApplication::screenAt(QCursor::pos());
-        if (!screen)
-            screen = QGuiApplication::primaryScreen();
-        if (screen) {
-            const auto available = screen->availableGeometry().size() - QSize(40, 40);
-            m_modal->setWindowScreen(screen);
-            m_modal->setWindowPreferredSize(QSize(1100, 660).boundedTo(available));
-            m_modal->setWindowMinimumSize(QSize(900, 600).boundedTo(available));
-        }
         m_modal->setContentWidget(this);
         auto* footer = new QWidget;
         auto* buttons = new QHBoxLayout(footer);

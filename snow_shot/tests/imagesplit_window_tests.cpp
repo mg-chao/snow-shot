@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "saturated_export_queue.h"
+#include "window_always_on_top_test_support.h"
 #include "snow_shot/presentation/imagesplitwindow.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/image/imageimportlimits.h"
@@ -171,10 +172,7 @@ void windowPinStartsEnabledAndPreservesEdits() {
     const QSize available = surface->screen()->availableGeometry().size() - QSize(40, 40);
     require(surface->size() == QSize(1100, 660).boundedTo(available),
             "image splitting opens at the default size within the available screen");
-    auto* pin = surface->findChild<QToolButton*>(QStringLiteral("ad-modal-always-on-top"));
-    require(pin && pin->isVisible() && pin->isChecked() && window.modal()->windowAlwaysOnTop() &&
-                surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
-            "splitting opens pinned with a checked title-bar pin button");
+    auto* pin = requireWindowPin(window.modal(), true, require);
     const auto pinPosition = pin->mapTo(surface, QPoint());
     require(pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
             "splitting pin is in the window header");
@@ -190,15 +188,19 @@ void windowPinStartsEnabledAndPreservesEdits() {
         pin->click();
         window.modal()->present();
         flush();
-        require(pin->isChecked() == pinned && window.modal()->windowAlwaysOnTop() == pinned &&
-                    surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint) == pinned,
-                "splitting pin toggles always-on-top and survives repeated presentation");
+        requireWindowPin(window.modal(), pinned, require);
         require(window.modal()->isOpen() && surface->isVisible() &&
                     window.editor()->window() == surface && surface->geometry() == geometry &&
                     window.document()->state() == state && window.document()->canUndo(),
                 "toggling splitting pin preserves the visible window, geometry, and edits");
     }
+    pin->click();
     window.shutdown();
+    ImageSplitWindow reopened;
+    reopened.presentImage(image());
+    loaded(reopened);
+    requireWindowPin(reopened.modal(), false, require)->click();
+    reopened.shutdown();
 }
 
 void replacementAndCancellation() {

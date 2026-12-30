@@ -11,7 +11,6 @@
 #endif
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/selectiontransitionanimation.h"
-#include "snow_shot/storage/persistedwindowgeometry.h"
 #include "snow_shot/storage/recordingareahistory.h"
 
 #include <QColor>
@@ -149,18 +148,6 @@ class InterfaceSettings final {
     bool setScreenshotHistoryViewMode(HistoryViewMode mode) const;
     [[nodiscard]] HistoryViewMode pinnedWindowManagementViewMode() const;
     bool setPinnedWindowManagementViewMode(HistoryViewMode mode) const;
-};
-
-class WindowMemorySettings final {
-  public:
-    [[nodiscard]] std::optional<PersistedWindowGeometry> mainWindowGeometry() const;
-    bool setMainWindowGeometry(const QRect& normalGeometry, bool maximized) const;
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    [[nodiscard]] std::optional<PersistedWindowGeometry> translationWindowGeometry() const;
-    bool setTranslationWindowGeometry(const QRect& normalGeometry) const;
-    [[nodiscard]] std::optional<QSize> translationWindowSize() const;
-    bool setTranslationWindowSize(const QSize& size) const;
-#endif
 };
 
 class ShortcutSettings final {

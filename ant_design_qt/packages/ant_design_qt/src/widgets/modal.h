@@ -246,6 +246,8 @@ class AdModal final : public QObject {
   bool windowAlwaysOnTop() const;
   // On Windows, updates stacking in place, preserving native chrome and visibility.
   void setWindowAlwaysOnTop(bool value);
+  // Resolve an open window-mode surface. Embedded modals do not own the host window.
+  static AdModal* fromWindow(const QWidget* window);
   // Open, or restore and activate an already open surface without resetting geometry.
   void present();
   void presentWithoutActivating();
@@ -358,6 +360,9 @@ class AdModal final : public QObject {
   // User move/resize interactions on a Window surface, including cancellation and hiding.
   void windowInteractionStarted();
   void windowInteractionFinished();
+  // Once per closed-to-open transition, before creating or showing the surface.
+  // isOpen() is still false while initial window properties are being configured.
+  void aboutToOpen();
   void openChanged(bool value);
   void windowTitleChanged(const QString& value);
   void finished(DialogCode code);
@@ -505,6 +510,7 @@ class AdModal final : public QObject {
   const WindowTitleBar windowTitleBar_;
   Qt::WindowModality windowModality_ = Qt::WindowModal;
   bool windowModeDetached_ = false;
+  bool opening_ = false;
   bool open_ = false;
   QString windowTitle_;
   bool centered_ = false;

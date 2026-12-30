@@ -104,6 +104,44 @@ const QStringList& historyViewModeKeys() {
     return keys;
 }
 
+const QStringList& alwaysOnTopKeys() {
+    static const QStringList keys{
+        QStringLiteral("interface/image_editing_window_always_on_top"),
+        QStringLiteral("interface/image_stitching_window_always_on_top"),
+        QStringLiteral("interface/image_splitting_window_always_on_top"),
+        QStringLiteral("interface/image_compression_window_always_on_top"),
+        QStringLiteral("interface/translation_window_always_on_top")};
+    return keys;
+}
+
+void alwaysOnTopPreferencesSurviveReload() {
+    using namespace snow_shot::storage;
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolate window preferences");
+    const QString file = directory.filePath(QStringLiteral("config.json"));
+    ConfigurationStore store(file, true, true);
+    const auto translation = QStringLiteral("interface/translation_window_always_on_top");
+    for (const auto& key : alwaysOnTopKeys()) {
+        if (key == translation && !snow_shot::app::edition::textTranslation) {
+            require(!ConfigurationSchema::contains(key), "Mini omits standalone Translation");
+            continue;
+        }
+        const auto* entry = ConfigurationSchema::entry(key);
+        require(entry && entry->valueKind == ConfigurationValueKind::Boolean &&
+                    entry->defaultValue == (key != translation) &&
+                    !ConfigurationSchema::normalize(key, QStringLiteral("true")).valid,
+                "only the four image windows start on top");
+        require(store.setValue(key, key == translation), "toggle the window preference");
+    }
+    require(store.flushNow().success, "flush window preferences");
+    ConfigurationStore reopened(file, true, false);
+    for (const auto& key : alwaysOnTopKeys()) {
+        if (ConfigurationSchema::contains(key))
+            require(reopened.value(key) == (key == translation),
+                    "each window preference survives a settings reload");
+    }
+}
+
 void customLayoutSettingsAreValidated() {
     const auto style = QStringLiteral("collage/custom_style");
     const auto direction = QStringLiteral("collage/custom_direction");
@@ -216,7 +254,8 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
             key != u"screenshot_ui/toolbar_tooltip_delay" &&
             key != u"screen_recording/merge_consecutive_text" &&
             !historyViewModeKeys().contains(key) && !selectionOffsetKeys().contains(key) &&
-            !key.startsWith(u"silent_execution/") && key != u"image_editing/crop_effect" &&
+            !alwaysOnTopKeys().contains(key) && !key.startsWith(u"silent_execution/") &&
+            key != u"image_editing/crop_effect" &&
             key != u"screenshot_shortcuts/open_in_another_app")
             actual.append(entry);
     }
@@ -944,6 +983,7 @@ int main(int argc, char** argv) {
     toolbarLayoutsNormalizeOnce();
     toolbarTooltipDelayIsValidatedAndPersisted();
     historyViewModesAreValidatedAndPersisted();
+    alwaysOnTopPreferencesSurviveReload();
     customLayoutSettingsAreValidated();
     selectionOffsetsAreSignedIntegers();
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION

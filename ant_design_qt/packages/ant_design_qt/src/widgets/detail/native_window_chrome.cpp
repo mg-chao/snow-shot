@@ -32,6 +32,31 @@ Qt::WindowFlags nativeWindowChromeFlags() {
 #endif
 }
 
+bool setWindowStaysOnTop(QWidget* surface, bool enabled) {
+  auto flags = surface->windowFlags();
+  if (flags.testFlag(Qt::WindowStaysOnTopHint) == enabled) return true;
+  flags.setFlag(Qt::WindowStaysOnTopHint, enabled);
+#ifdef Q_OS_WIN
+  if (surface->internalWinId() && QGuiApplication::platformName() == QStringLiteral("windows")) {
+    // Reapplying all window flags would replace the native frame and DWM styles.
+    const HWND hwnd =
+        reinterpret_cast<HWND>(surface->internalWinId());  // NOLINT(performance-no-int-to-ptr)
+    if (!SetWindowPos(hwnd, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) {
+      qWarning("Unable to update window stacking order");
+      return false;
+    }
+    surface->overrideWindowFlags(flags);
+    return true;
+  }
+#endif
+  if (auto* handle = surface->windowHandle()) {
+    handle->setFlag(Qt::WindowStaysOnTopHint, enabled);
+  }
+  surface->overrideWindowFlags(flags);
+  return true;
+}
+
 void applyNativeWindowChrome(QWidget* surface, bool minimizeEnabled, bool maximizeEnabled) {
   if (!surface) return;
 #ifdef Q_OS_MACOS

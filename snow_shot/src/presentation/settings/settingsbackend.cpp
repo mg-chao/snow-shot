@@ -28,6 +28,7 @@
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/windowmemorysettings.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
@@ -392,6 +393,9 @@ BuiltInSettingsBackend::BuiltInSettingsBackend(
             [this](snow_shot::SmartSelectionMode) { emit synchronized(); });
     connect(&applicationStorage.configuration(), &storage::ConfigurationStore::valueChanged, this,
             [this](const QString& key, const QJsonValue& value) {
+                // Window state has no settings fields. Avoid refreshing the entire editor.
+                if (storage::WindowMemorySettings::ownsKey(key))
+                    return;
                 if ((key == QStringLiteral("interface/skin_path") ||
                      key == QStringLiteral("interface/toolbar_skin_path") ||
                      key == QStringLiteral("interface/tray_menu_skin_path")) &&

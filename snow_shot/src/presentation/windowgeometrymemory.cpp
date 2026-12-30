@@ -1,7 +1,7 @@
 #include "snow_shot/presentation/windowgeometrymemory.h"
 
 #include "snow_shot/storage/persistedwindowgeometry.h"
-#include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/windowmemorysettings.h"
 
 #include <QEvent>
 #include <QGuiApplication>

@@ -1780,6 +1780,53 @@ int actionToolbarButtonCount(const ScreenshotToolPalette& palette) {
     return count;
 }
 
+void keyboardFocusPreservesToolbarStacking(ScreenshotFloatingToolPaletteWindow& toolbar) {
+    toolbar.releaseNativeSurface();
+    toolbar.setAlwaysOnTop(false);
+    require(!toolbar.internalWinId(), "a pin change must not recreate a released toolbar");
+    toolbar.restoreNativeSurface();
+    const WId id = toolbar.internalWinId();
+    auto* handle = toolbar.windowHandle();
+    require(id && handle, "restoring the toolbar creates its window handle");
+#ifdef Q_OS_WIN
+    LayeredSurfaceMonitor surface(id);
+#endif
+    QLineEdit editor(&toolbar);
+    const auto checkState = [&](bool pinned, bool editing) {
+        require(toolbar.internalWinId() == id && toolbar.windowHandle() == handle &&
+                    toolbar.windowFlags().testFlag(Qt::WindowStaysOnTopHint) == pinned &&
+                    handle->flags().testFlag(Qt::WindowStaysOnTopHint) == pinned &&
+                    handle->flags().testFlag(Qt::WindowDoesNotAcceptFocus) != editing,
+                "keyboard focus changes must preserve the toolbar's current stacking state");
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() == QStringLiteral("windows")) {
+            const auto style = GetWindowLongPtrW(reinterpret_cast<HWND>(id), GWL_EXSTYLE);
+            require(((style & WS_EX_TOPMOST) != 0) == pinned &&
+                        ((style & WS_EX_NOACTIVATE) == 0) == editing,
+                    "native toolbar stacking and activation must agree with Qt");
+            require(surface.resets == 0, "pin and focus changes preserve the layered surface");
+        }
+#endif
+    };
+    checkState(false, false);
+    toolbar.setAlwaysOnTop(true);
+    checkState(true, false);
+    ScreenshotFloatingToolPaletteWindowTestAccess::beginKeyboardFocus(toolbar, &editor);
+    checkState(true, true);
+    toolbar.setAlwaysOnTop(false);
+    checkState(false, true);
+    ScreenshotFloatingToolPaletteWindowTestAccess::endKeyboardFocus(toolbar, &editor);
+    checkState(false, false);
+
+    // Simulate the global shortcut's native fallback on an unowned toolbar.
+    // It updates the widget while the QWindow still holds the previous hint.
+    toolbar.overrideWindowFlags(toolbar.windowFlags() | Qt::WindowStaysOnTopHint);
+    ScreenshotFloatingToolPaletteWindowTestAccess::beginKeyboardFocus(toolbar, &editor);
+    checkState(true, true);
+    ScreenshotFloatingToolPaletteWindowTestAccess::endKeyboardFocus(toolbar, &editor);
+    checkState(true, false);
+}
+
 void keyboardFocusTransitionsKeepQtAndNativeStateConsistent() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "failed to create keyboard-focus test storage");
@@ -1836,6 +1883,7 @@ void keyboardFocusTransitionsKeepQtAndNativeStateConsistent() {
             checkState(!originalFlags.testFlag(Qt::WindowDoesNotAcceptFocus));
             require(!toolbar->isVisible(), "focus transitions must not show a hidden toolbar");
         }
+        keyboardFocusPreservesToolbarStacking(genericToolbar);
         require(!warningScope.emitted(),
                 "focus transitions must not cause native geometry warnings");
     }
@@ -2731,6 +2779,10 @@ void floatingToolbarInputsAcquireKeyboardFocus() {
     settleQueuedRefreshes();
     require(style->popupVisible() && style->view() && style->view()->hasFocus(),
             "leaving the slider for the style popup keeps keyboard focus on the list");
+    require(!ScreenshotFloatingToolPaletteWindowTestAccess::keyboardFocusActive(window, nullptr) &&
+                window.windowHandle()->flags().testFlag(Qt::WindowDoesNotAcceptFocus) &&
+                window.windowHandle()->flags().testFlag(Qt::WindowStaysOnTopHint),
+            "moving focus to the popup releases the slider without unpinning the toolbar");
     style->setPopupVisible(false);
     settleQueuedRefreshes();
     click(size);
