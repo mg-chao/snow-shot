@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace {
 constexpr int kThumbnailExtent = 128;
@@ -127,9 +128,10 @@ void ScreenshotScrollingThumbnailWidget::releaseNativeSurface() {
     destroy(true, true);
 }
 
-void ScreenshotScrollingThumbnailWidget::reset() {
+void ScreenshotScrollingThumbnailWidget::reset(ScreenshotScrollingCropMapper cropMapper) {
     clearHover();
     cancelDrag();
+    m_cropMapper = std::move(cropMapper);
     m_previewTiles.clear();
     m_previewExtent = 0;
     m_tileDirection = TileDirection::None;
@@ -149,8 +151,8 @@ void ScreenshotScrollingThumbnailWidget::reset() {
 }
 
 void ScreenshotScrollingThumbnailWidget::cancelDrag() {
-    if (m_dragHandle) {
-        m_dragHandle.reset();
+    if (m_drag) {
+        m_drag.reset();
         if (QWidget::mouseGrabber() == this) {
             releaseMouse();
         }
@@ -163,14 +165,15 @@ bool ScreenshotScrollingThumbnailWidget::event(QEvent* event) {
         event->type() == QEvent::UngrabMouse) {
         cancelDrag();
         clearHover();
-    } else if (event->type() == QEvent::Move) {
+    } else if (event->type() == QEvent::Move && !m_drag) {
+        // A layout change invalidates ordinary hover, but a drag follows the source edge.
         clearHover();
     }
     return QWidget::event(event);
 }
 
 bool ScreenshotScrollingThumbnailWidget::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == m_scrollBar && event->type() == QEvent::Enter && !m_dragHandle) {
+    if (watched == m_scrollBar && event->type() == QEvent::Enter && !m_drag) {
         clearHover();
     }
     return QWidget::eventFilter(watched, event);
@@ -226,6 +229,10 @@ void ScreenshotScrollingThumbnailWidget::applyPreview(
     const int prepended = preview.prependedExtent(m_mode, m_sourceSize);
     switch (patch.change) {
     case ScreenshotScrollingStitchChange::Replace:
+        if (m_drag) {
+            cancelDrag();
+            clearHover();
+        }
         replacePreview(patch.image);
         break;
     case ScreenshotScrollingStitchChange::Append:
@@ -233,6 +240,8 @@ void ScreenshotScrollingThumbnailWidget::applyPreview(
         appendPreview(patch.image);
         break;
     case ScreenshotScrollingStitchChange::Prepend:
+        if (m_drag)
+            m_drag->startBoundary += prepended;
         discardPreviewFront(patch.replacedExtent);
         prependPreview(patch.image);
         break;
@@ -583,7 +592,7 @@ QRectF ScreenshotScrollingThumbnailWidget::highlightedPreviewRect() const {
 }
 
 void ScreenshotScrollingThumbnailWidget::ensureViewportVisible() {
-    if (!hasPreview() || m_dragHandle || m_scrollBar->isSliderDown()) {
+    if (!hasPreview() || m_drag || m_scrollBar->isSliderDown()) {
         return;
     }
     const int first = m_viewportStart + captureExtent() - m_scrollBar->pageStep();
@@ -657,7 +666,7 @@ void ScreenshotScrollingThumbnailWidget::updateWidgetMetrics(int prependedExtent
         m_scrollBar->setSingleStep(std::max(1, qRound(24 / scale)));
         // A frame queued before a drag can shift the source origin. Keep the
         // content under the pointer fixed, excluding any repainted overlap.
-        if (m_dragHandle && prependedExtent > 0)
+        if (m_drag && prependedExtent > 0)
             m_scrollBar->setValue(m_scrollBar->value() + prependedExtent);
         m_scrollBar->setVisible(maximum > 0);
     }
@@ -727,7 +736,7 @@ void ScreenshotScrollingThumbnailWidget::resizeEvent(QResizeEvent* event) {
 }
 
 void ScreenshotScrollingThumbnailWidget::leaveEvent(QEvent* event) {
-    if (!m_dragHandle) {
+    if (!m_drag) {
         clearHover();
         unsetCursor();
     }
@@ -743,8 +752,10 @@ void ScreenshotScrollingThumbnailWidget::mousePressEvent(QMouseEvent* event) {
     const int headDistance = std::abs(position - handlePosition(m_trim.top));
     const int tailDistance = std::abs(position - handlePosition(m_trim.bottom));
     if (isTrimHandleAtPosition(position)) {
-        m_dragHandle = headDistance <= tailDistance ? ScreenshotScrollingTrimEdge::Head
-                                                    : ScreenshotScrollingTrimEdge::Tail;
+        const bool head = headDistance <= tailDistance;
+        m_drag =
+            TrimDrag{head ? ScreenshotScrollingTrimEdge::Head : ScreenshotScrollingTrimEdge::Tail,
+                     head ? m_trim.top : m_trim.bottom, position, event->globalPosition()};
         m_hoverPosition = event->position();
         setCursor(horizontal(m_mode) ? Qt::SizeHorCursor : Qt::SizeVerCursor);
         grabMouse();
@@ -761,11 +772,11 @@ void ScreenshotScrollingThumbnailWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     const int position = previewPosition(event->position());
-    if (m_dragHandle && !event->buttons().testFlag(Qt::LeftButton)) {
+    if (m_drag && !event->buttons().testFlag(Qt::LeftButton)) {
         cancelDrag();
     }
     updateCursorForPosition(position);
-    if (!m_dragHandle) {
+    if (!m_drag) {
         if (event->buttons() == Qt::NoButton) {
             m_hoverPosition = event->position();
             updateHover();
@@ -776,18 +787,15 @@ void ScreenshotScrollingThumbnailWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     m_hoverPosition = event->position();
-    updateTrimFromPosition(position);
+    updateTrim(*event);
     event->accept();
 }
 
 void ScreenshotScrollingThumbnailWidget::mouseReleaseEvent(QMouseEvent* event) {
-    if (event != nullptr && event->button() == Qt::LeftButton && m_dragHandle) {
+    if (event != nullptr && event->button() == Qt::LeftButton && m_drag) {
         const int position = previewPosition(event->position());
-        // A stationary release must not quantize the boundary a second time or
-        // apply another auto-scroll step after a frame rebased the crop.
-        if (!m_hoverPosition || position != previewPosition(*m_hoverPosition))
-            updateTrimFromPosition(position);
-        m_dragHandle.reset();
+        updateTrim(*event);
+        m_drag.reset();
         releaseMouse();
         updateCursorForPosition(position);
         m_hoverPosition = event->position();
@@ -819,7 +827,7 @@ void ScreenshotScrollingThumbnailWidget::wheelEvent(QWheelEvent* event) {
 }
 
 void ScreenshotScrollingThumbnailWidget::updateCursorForPosition(int position) {
-    if (m_dragHandle || isTrimHandleAtPosition(position)) {
+    if (m_drag || isTrimHandleAtPosition(position)) {
         setCursor(horizontal(m_mode) ? Qt::SizeHorCursor : Qt::SizeVerCursor);
     } else {
         unsetCursor();
@@ -846,16 +854,16 @@ void ScreenshotScrollingThumbnailWidget::setHoverRect(const QRectF& preview, con
 }
 
 void ScreenshotScrollingThumbnailWidget::updateHover() {
-    if ((!m_hoverPosition && !m_dragHandle) || !hasPreview() || m_captureViewportSize.isEmpty() ||
+    if ((!m_hoverPosition && !m_drag) || !hasPreview() || m_captureViewportSize.isEmpty() ||
         m_sourceSize.isEmpty()) {
         setHoverRect({}, {});
         return;
     }
     const QRectF imageTarget = imageTargetRect();
     const qreal scale = imageScale();
-    if (m_dragHandle) {
+    if (m_drag) {
         const int boundary =
-            m_dragHandle == ScreenshotScrollingTrimEdge::Head ? m_trim.top : m_trim.bottom;
+            m_drag->edge == ScreenshotScrollingTrimEdge::Head ? m_trim.top : m_trim.bottom;
         const int captureExtent =
             horizontal(m_mode) ? m_captureViewportSize.width() : m_captureViewportSize.height();
         const int start = boundary - captureExtent / 2;
@@ -889,10 +897,29 @@ void ScreenshotScrollingThumbnailWidget::updateHover() {
     setHoverRect(QRectF(QPointF(left, top), previewSize), QRect(sourceOrigin, sourceSize));
 }
 
-void ScreenshotScrollingThumbnailWidget::updateTrimFromPosition(int position) {
-    if (!hasPreview() || !m_dragHandle) {
+void ScreenshotScrollingThumbnailWidget::updateTrim(const QMouseEvent& event) {
+    if (!hasPreview() || !m_drag) {
         return;
     }
+    if (m_cropMapper) {
+        // Keep fractional travel from the press, even when the accepted edge is clamped.
+        // A purely lateral move can change the display for the next segment.
+        const QPointF step = m_cropMapper(m_drag->lastGlobalPosition, event.globalPosition());
+        m_drag->lastGlobalPosition = event.globalPosition();
+        const qint64 previous = qRound64(m_drag->physicalTravel);
+        m_drag->physicalTravel += horizontal(m_mode) ? step.x() : step.y();
+        const qint64 delta = qRound64(m_drag->physicalTravel);
+        if (delta == previous)
+            return;
+        const auto boundary = std::clamp<qint64>(m_drag->startBoundary + delta, 0, sourceExtent());
+        emit trimBoundaryMoved(m_drag->edge, static_cast<int>(boundary));
+        return;
+    }
+    const int position = previewPosition(event.position());
+    // A stationary release must not auto-scroll again or quantize a rebased boundary.
+    if (event.type() == QEvent::MouseButtonRelease && position == m_drag->lastPreviewPosition)
+        return;
+    m_drag->lastPreviewPosition = position;
     const QRect viewport = previewRect();
     const int start = horizontal(m_mode) ? viewport.left() : viewport.top();
     const int end = horizontal(m_mode) ? viewport.right() : viewport.bottom();
@@ -903,7 +930,7 @@ void ScreenshotScrollingThumbnailWidget::updateTrimFromPosition(int position) {
             scrollByPreviewPixels(kAutoScrollStep);
         }
     }
-    emit trimBoundaryMoved(*m_dragHandle, sourcePositionForPreviewPosition(position));
+    emit trimBoundaryMoved(m_drag->edge, sourcePositionForPreviewPosition(position));
 }
 
 void ScreenshotScrollingThumbnailWidget::drawTrimHandle(QPainter& painter, int position,
@@ -949,6 +976,12 @@ void ScreenshotScrollingThumbnailWidget::setTrimRange(ScreenshotScrollingTrimRan
         return;
     }
     m_trim = trim;
+    if (m_drag && m_cropMapper) {
+        // Scroll only as far as needed to keep the accepted edge visible.
+        const int edge = m_drag->edge == ScreenshotScrollingTrimEdge::Head ? trim.top : trim.bottom;
+        m_scrollBar->setValue(
+            std::clamp(m_scrollBar->value(), edge - m_scrollBar->pageStep(), edge));
+    }
     updateHover();
     update();
 }

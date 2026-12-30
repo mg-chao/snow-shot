@@ -2900,6 +2900,10 @@
             <translation>當機報告</translation>
         </message>
         <message>
+            <source>Crop the image based on the actual distance the mouse moves for finer control over the crop position</source>
+            <translation>根據滑鼠實際移動的距離裁剪圖片，更精細地控制裁剪位置</translation>
+        </message>
+        <message>
             <source>Current monitor</source>
             <translation>目前顯示器</translation>
         </message>
@@ -4454,6 +4458,10 @@
         <message>
             <source>Power saving</source>
             <translation>省電</translation>
+        </message>
+        <message>
+            <source>Precise cropping for scrolling screenshots</source>
+            <translation>捲動截圖精確裁剪</translation>
         </message>
         <message>
             <source>Preload the selected model for faster recognition. Requires a resident process and uses additional memory</source>

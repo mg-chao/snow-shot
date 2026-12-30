@@ -5,6 +5,7 @@
 
 #include <QGuiApplication>
 #include <QScreen>
+#include <QVarLengthArray>
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 #include <QtGui/qscreen_platform.h>
 #endif
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace {
 QSize scaledSelectionPixelSize(const QSize& selection, qreal scale) {
@@ -649,22 +651,26 @@ canvasPositionForPhysicalPointInDisplaySession(const ScreenshotDisplaySession& d
 const CapturedDisplayModel*
 ScreenshotGeometryMapper::displayForLogicalPoint(const ScreenshotDisplaySession& displays,
                                                  const QPointF& point) const {
-    const CapturedDisplayModel* found = nullptr;
-    displays.forEachActiveDisplay([&](qsizetype, const CapturedDisplayModel& display) {
-        if (!found && ScreenshotHalfOpenRect::fromRect(display.logicalRect).contains(point))
-            found = &display;
-    });
-    return found;
+    for (qsizetype index = 0; index < displays.size(); ++index) {
+        const auto& display = displays.displayAt(index);
+        if (display.active && ScreenshotHalfOpenRect::fromRect(display.logicalRect).contains(point))
+            return &display;
+    }
+    return nullptr;
+}
+
+const CapturedDisplayModel*
+ScreenshotGeometryMapper::displayForLogicalPointOrNearest(const ScreenshotDisplaySession& displays,
+                                                          const QPointF& point) const {
+    if (const auto* display = displayForLogicalPoint(displays, point))
+        return display;
+    return nearestDisplayForPoint(
+        displays, point, [](const CapturedDisplayModel& display) { return display.logicalRect; });
 }
 
 QPointF ScreenshotGeometryMapper::canvasPositionForLogicalPoint(
     const ScreenshotDisplaySession& displaySession, const QPointF& point) const {
-    const auto* display = displayForLogicalPoint(displaySession, point);
-    if (display == nullptr) {
-        display = nearestDisplayForPoint(
-            displaySession, point,
-            [](const CapturedDisplayModel& candidate) { return candidate.logicalRect; });
-    }
+    const auto* display = displayForLogicalPointOrNearest(displaySession, point);
     // Keep fractional and out-of-display positions intact. The selection gesture owns clamping.
     return display != nullptr ? DisplayCoordinateTransform(*display).overlayLocalToCanvas(
                                     point - QPointF(display->logicalRect.topLeft()))
@@ -740,40 +746,61 @@ QVector<QRectF> ScreenshotGeometryMapper::canvasRectsForPhysicalRects(
     return result;
 }
 
-namespace {
-QPoint
-physicalPositionForLogicalPointInDisplaySession(const ScreenshotGeometryMapper& geometry,
-                                                const ScreenshotDisplaySession& displaySession,
-                                                const QPointF& point) {
-    const CapturedDisplayModel* matchedDisplay = nullptr;
-    for (qsizetype index = 0; index < displaySession.size(); ++index) {
-        const CapturedDisplayModel& display = displaySession.displayAt(index);
-        if (display.active &&
-            ScreenshotHalfOpenRect::fromRect(display.logicalRect).contains(point)) {
-            matchedDisplay = &display;
-            break;
-        }
-    }
-
-    if (matchedDisplay == nullptr) {
-        matchedDisplay = nearestDisplayForPoint(
-            displaySession, point,
-            [](const CapturedDisplayModel& candidate) { return candidate.logicalRect; });
-    }
-    if (matchedDisplay == nullptr) {
-        return roundPointValue(point);
-    }
-
-    const CapturedDisplayModel& display = *matchedDisplay;
-    const DisplayCoordinateTransform transform(display);
-    return geometry.clampPhysicalPointToDisplay(
-        display, roundPointValue(transform.logicalToPhysical(point)));
-}
-} // namespace
-
 QPoint ScreenshotGeometryMapper::physicalPositionForLogicalPoint(
     const ScreenshotDisplaySession& displaySession, const QPointF& point) const {
-    return physicalPositionForLogicalPointInDisplaySession(*this, displaySession, point);
+    const auto* display = displayForLogicalPointOrNearest(displaySession, point);
+    if (!display)
+        return roundPointValue(point);
+    const DisplayCoordinateTransform transform(*display);
+    return clampPhysicalPointToDisplay(*display,
+                                       roundPointValue(transform.logicalToPhysical(point)));
+}
+
+QPointF ScreenshotGeometryMapper::physicalDeltaForLogicalSegment(
+    const ScreenshotDisplaySession& displays, const QPointF& from, const QPointF& to) const {
+    const auto* start = displayForLogicalPointOrNearest(displays, from);
+    if (!start || !start->canvasUsesPoints) {
+        // Windows has a shared physical desktop, even across gaps in Qt's logical layout.
+        return QPointF(physicalPositionForLogicalPoint(displays, to)) -
+               QPointF(physicalPositionForLogicalPoint(displays, from));
+    }
+
+    // On a point-based desktop, physicalRect origins are points and sizes are pixels.
+    // Only differences within a display can be scaled directly.
+    const QPointF delta = to - from;
+    const auto bounds = ScreenshotHalfOpenRect::fromRect(start->logicalRect);
+    if (bounds.contains(from) && bounds.contains(to))
+        return delta * start->backingScale;
+
+    // A single event can span several screens. Split the segment at display edges so
+    // each open interval has one owning display, including diagonal crossings.
+    QVarLengthArray<qreal, 16> cuts{0.0, 1.0};
+    const auto split = [&](qreal edge, qreal origin, qreal travel) {
+        if (travel == 0.0)
+            return;
+        const qreal fraction = (edge - origin) / travel;
+        if (fraction > 0.0 && fraction < 1.0)
+            cuts.append(fraction);
+    };
+    displays.forEachActiveDisplay([&](qsizetype, const CapturedDisplayModel& display) {
+        const auto rect = ScreenshotHalfOpenRect::fromRect(display.logicalRect);
+        split(rect.left, from.x(), delta.x());
+        split(rect.right, from.x(), delta.x());
+        split(rect.top, from.y(), delta.y());
+        split(rect.bottom, from.y(), delta.y());
+    });
+    std::sort(cuts.begin(), cuts.end());
+    qreal scale = 0.0;
+    for (qsizetype i = 1; i < cuts.size(); ++i) {
+        const qreal low = cuts[i - 1];
+        const qreal high = cuts[i];
+        if (low == high)
+            continue;
+        const QPointF midpoint = from + delta * std::midpoint(low, high);
+        const auto* display = displayForLogicalPointOrNearest(displays, midpoint);
+        scale += (high - low) * display->backingScale;
+    }
+    return delta * scale;
 }
 
 QPoint ScreenshotGeometryMapper::clampPhysicalPointToDisplay(const CapturedDisplayModel& display,

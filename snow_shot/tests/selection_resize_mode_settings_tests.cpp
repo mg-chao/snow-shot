@@ -32,6 +32,13 @@ void resizeModeDefaultsPersistsAndResets(const QString& configurationPath) {
     require(backend.applySwitchValue(quickBinding, false) && !backend.switchValue(quickBinding) &&
                 !storage::ScreenshotSettings().quickSelectionModification(),
             "backend must persist disabling quick modification");
+    constexpr auto cropBinding = settings::SettingsSwitchBinding::ScreenshotPreciseScrollingCrop;
+    require(backend.switchValue(cropBinding) &&
+                storage::ScreenshotSettings().preciseScrollingCrop(),
+            "precise scrolling crop defaults on independently of quick modification");
+    require(backend.applySwitchValue(cropBinding, false) && !backend.switchValue(cropBinding) &&
+                !storage::ScreenshotSettings().preciseScrollingCrop(),
+            "disabling precise scrolling crop must reach screenshot settings");
     constexpr auto binding = settings::SettingsSelectBinding::ScreenshotSelectionResizeMode;
     require(backend.selectValue(binding) == QStringLiteral("follow_mouse_movement"),
             "selection resize mode must default to following mouse movement");
@@ -51,10 +58,12 @@ void resizeModeDefaultsPersistsAndResets(const QString& configurationPath) {
             "selection resize mode must survive a configuration reload");
     require(!reloaded.value(QStringLiteral("screenshot/quick_selection_modification")).toBool(true),
             "disabled quick modification must survive reload");
+    require(!reloaded.value(QStringLiteral("screenshot/precise_scrolling_crop")).toBool(true),
+            "disabled precise scrolling crop must survive reload");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotSettings) &&
-                backend.switchValue(quickBinding) &&
+                backend.switchValue(quickBinding) && backend.switchValue(cropBinding) &&
                 backend.selectValue(binding) == QStringLiteral("follow_mouse_movement"),
-            "resetting the Screenshot function settings must restore following mouse movement");
+            "resetting screenshot interaction must restore the resize mode and both switches");
     const auto invalid = storage::ConfigurationSchema::normalize(
         QStringLiteral("screenshot/selection_resize_mode"), QStringLiteral("unknown"));
     require(!invalid.valid, "the schema must reject unsupported selection resize modes");

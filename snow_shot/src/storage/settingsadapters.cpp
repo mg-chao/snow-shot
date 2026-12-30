@@ -968,6 +968,14 @@ bool ScreenshotSettings::setQuickSelectionModification(bool enabled) const {
     return cache().setValue(QStringLiteral("screenshot/quick_selection_modification"), enabled);
 }
 
+bool ScreenshotSettings::preciseScrollingCrop() const {
+    return cache().value(QStringLiteral("screenshot/precise_scrolling_crop")).toBool();
+}
+
+bool ScreenshotSettings::setPreciseScrollingCrop(bool enabled) const {
+    return cache().setValue(QStringLiteral("screenshot/precise_scrolling_crop"), enabled);
+}
+
 QString ScreenshotSettings::hiDpiImageScaling() const {
     return cache().value(QStringLiteral("screenshot/hidpi_image_scaling")).toString();
 }

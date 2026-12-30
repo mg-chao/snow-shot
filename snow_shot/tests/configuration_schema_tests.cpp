@@ -252,6 +252,7 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
 #endif
         if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
             key != u"drawing/cursor_stroke_preview" &&
+            key != u"screenshot/precise_scrolling_crop" &&
             key != u"screenshot_ui/toolbar_tooltip_delay" &&
             key != u"screen_recording/merge_consecutive_text" &&
             key != u"screen_recording/microphone_noise_reduction" &&
@@ -1026,6 +1027,11 @@ int main(int argc, char** argv) {
     }
 #endif
     publicMetadataMatchesOriginal(before);
+    const auto preciseCrop = QStringLiteral("screenshot/precise_scrolling_crop");
+    require(ConfigurationSchema::defaultValue(preciseCrop) == true &&
+                ConfigurationSchema::normalize(preciseCrop, false).valid &&
+                !ConfigurationSchema::normalize(preciseCrop, QStringLiteral("true")).valid,
+            "precise scrolling crop is a default-on boolean in both editions");
     quickTextSelectionMigratesLegacyModes();
     const auto mergeText = QStringLiteral("screen_recording/merge_consecutive_text");
     require(ConfigurationSchema::defaultValue(mergeText) == false &&

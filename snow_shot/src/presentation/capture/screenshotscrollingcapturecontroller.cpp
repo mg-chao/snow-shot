@@ -227,7 +227,7 @@ struct ScreenshotScrollingCaptureController::Impl {
             stop(false);
         if (!context.presentationSuppressed())
             layout->overlay->beginScrollingThumbnail(layout->localSelection, requestedMode,
-                                                     layout->renderSpec.pixelSize);
+                                                     layout->renderSpec.pixelSize, cropMapper());
 
         viewportPixelSize = layout->renderSpec.pixelSize;
         sourceScale = layout->renderSpec.scale;
@@ -315,6 +315,15 @@ struct ScreenshotScrollingCaptureController::Impl {
         return true;
     }
 
+    ScreenshotScrollingCropMapper cropMapper() const {
+        if (!context.preciseScrollingCrop())
+            return {};
+        return [&geometry = context.geometry,
+                &displays = context.displaySession](const QPointF& from, const QPointF& to) {
+            return geometry.physicalDeltaForLogicalSegment(displays, from, to);
+        };
+    }
+
     void resetThumbnail() {
         if (!thumbnailHost || context.presentationSuppressed())
             return;
@@ -323,7 +332,7 @@ struct ScreenshotScrollingCaptureController::Impl {
             thumbnailHost->beginScrollingThumbnail(
                 logicalSelectionRect(context.geometry, *display, canvasSelection)
                     .translated(-thumbnailHost->captureGeometry().topLeft()),
-                mode, viewportPixelSize);
+                mode, viewportPixelSize, cropMapper());
         }
     }
 

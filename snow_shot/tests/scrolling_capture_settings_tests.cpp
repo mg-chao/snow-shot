@@ -23,6 +23,7 @@
 #include <QColorSpace>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QThread>
@@ -354,6 +355,7 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
         coordinator,
         [] { return false; },
         [&] { return settings.captureUiInScrollingScreenshot(); },
+        [&] { return settings.preciseScrollingCrop(); },
         [&](const snow_shot::CaptureFailure& failure) { failureKind = failure.kind; },
         [] { return true; },
         std::uint64_t{limitViewportExtent} * limitViewportExtent,
@@ -508,8 +510,65 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     until([] { return liveSources == 0 && excludedWindows.isEmpty(); });
 }
 
+void preciseCropCrossesPointBasedDisplays(ScreenshotScrollingRecognitionMode mode) {
+    requests.clear();
+    OverlayEvents events;
+    SnowCanvasRuntime runtime;
+    snow_shot::presentation::WindowShortcutManager shortcuts;
+    SnowCanvasRuntime overlayRuntime;
+    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget(overlayRuntime));
+    overlay.setCaptureGeometry(QRect(0, 0, 800, 700));
+    overlay.show();
+    const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
+    const auto point = [horizontal](int axis, int cross) {
+        return horizontal ? QPoint(axis, cross) : QPoint(cross, axis);
+    };
+    // macOS uses desktop points for both origins, but backing pixels for the frame sizes.
+    ScreenshotDisplaySession displays;
+    CapturedDisplayModel retina;
+    retina.active = true;
+    retina.canvasUsesPoints = true;
+    retina.backingScale = 2;
+    retina.capturedLogicalRect = overlay.captureGeometry();
+    retina.physicalRect = QRect(QPoint(), retina.capturedLogicalRect.size() * 2);
+    retina.image = QImage(retina.physicalRect.size(), QImage::Format_RGB32);
+    retina.image.fill(Qt::red);
+    displays.appendDisplay(retina, &overlay);
+    const int seam =
+        horizontal ? retina.capturedLogicalRect.width() : retina.capturedLogicalRect.height();
+    CapturedDisplayModel neighbor;
+    neighbor.active = true;
+    neighbor.canvasUsesPoints = true;
+    neighbor.capturedLogicalRect = QRect(point(seam, 0), QSize(800, 700));
+    neighbor.physicalRect = neighbor.capturedLogicalRect;
+    displays.appendDisplay(neighbor);
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
+    ScreenshotScrollingCaptureController capture({displays, geometry, coordinator});
+    require(capture.start(QRect(40, 30, 200, 200), mode), "start point-based scrolling capture");
+    until([] { return liveSources == 1; });
+    requests.back().source->push(scrollingTexture(QSize(400, 400)));
+    until([&] { return capture.trimmedSize() == QSize(400, 400); });
+    require(capture.setTrimRange(12, 400), "set the initial crop inside the first frame");
+    auto* thumbnail = overlay.scrollingThumbnailWindow();
+    require(thumbnail != nullptr, "point-based capture must show a thumbnail");
+    QMouseEvent press(QEvent::MouseButtonPress, point(4, 64), point(seam - 2, 64), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(thumbnail, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, point(10, 64), point(seam + 4, 64),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(thumbnail, &release);
+    const auto trim = overlay.scrollingThumbnailTrim();
+    capture.stop(false);
+    until([] { return liveSources == 0 && excludedWindows.isEmpty(); });
+    require(trim == ScreenshotScrollingTrimRange{20, 400},
+            "two Retina points and four standard points must advance the crop by eight pixels");
+}
+
 void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitionMode mode) {
     using namespace snow_shot::presentation;
+    const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
     requests.clear();
     OverlayEvents events;
     SnowCanvasRuntime runtime;
@@ -528,6 +587,14 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     display.image.fill(Qt::red);
     ScreenshotDisplaySession displays;
     displays.appendDisplay(display, &overlay);
+    const QPoint seam = horizontal ? QPoint(800, 0) : QPoint(0, 700);
+    CapturedDisplayModel neighbor;
+    neighbor.logicalRect = QRect(seam, QSize(400, 350));
+    neighbor.physicalRect = QRect(seam, QSize(800, 700));
+    neighbor.logicalToPhysicalScale = 2;
+    neighbor.active = true;
+    neighbor.geometryResolved = true;
+    displays.appendDisplay(neighbor);
     ScreenshotGeometryMapper geometry;
     geometry.rebuild(displays);
     ToolbarCommands commands;
@@ -536,6 +603,7 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     coordinator.attachToolbarToOverlay(&overlay);
     ScreenshotScrollingCaptureController capture(
         {displays, geometry, coordinator, [] { return false; }, [] { return false; },
+         [] { return snow_shot::storage::ScreenshotSettings().preciseScrollingCrop(); },
          [](auto) { require(false, "split capture must not fail"); }});
     require(!capture.requestTrimmedSnapshot([](auto) {}),
             "inactive scrolling capture must not produce a split source");
@@ -546,7 +614,6 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     capture.setAutoScrollIntervalMs(kScreenshotScrollingAutoScrollIntervalMaximum);
     capture.setAutoScroll(true);
     until([] { return liveSources == 1; });
-    const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
     const QImage original = scrollingTexture(horizontal ? QSize(450, 400) : QSize(400, 450));
     const QPoint first = horizontal ? QPoint(50, 0) : QPoint();
     const QPoint second = horizontal ? QPoint() : QPoint(0, 50);
@@ -589,8 +656,21 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     require(revision() == beforeMove &&
                 overlay.scrollingThumbnailTrim() == ScreenshotScrollingTrimRange{12, 438},
             "moving the viewport must preserve the export revision and trim");
+    // The drag crosses from a 100% display to a 200% display. Two logical pixels on
+    // the first and four on the second must remove exactly ten original pixels.
+    const auto point = [horizontal](int axis) {
+        return horizontal ? QPoint(axis, 64) : QPoint(64, axis);
+    };
+    QMouseEvent press(QEvent::MouseButtonPress, point(4), seam + point(-2), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(thumbnail, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, point(10), seam + point(4), Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(thumbnail, &release);
+    require(overlay.scrollingThumbnailTrim() == ScreenshotScrollingTrimRange{22, 438},
+            "precise crop must use the physical distance across displays");
     const QImage expected =
-        original.copy(horizontal ? QRect(12, 0, 426, 400) : QRect(0, 12, 400, 426));
+        original.copy(horizontal ? QRect(22, 0, 416, 400) : QRect(0, 22, 400, 416));
     ImageSplitWindow splitWindow;
     bool delivered = false;
     const auto createdUtc = QDateTime::currentDateTimeUtc();
@@ -712,6 +792,8 @@ int main(int argc, char** argv) {
         firstOverlapUsesVisiblePanelsAndRenderedThumbnail();
         changedSettingsRecapture(ScreenshotScrollingRecognitionMode::Vertical, false);
         changedSettingsRecapture(ScreenshotScrollingRecognitionMode::Horizontal, true);
+        preciseCropCrossesPointBasedDisplays(ScreenshotScrollingRecognitionMode::Vertical);
+        preciseCropCrossesPointBasedDisplays(ScreenshotScrollingRecognitionMode::Horizontal);
     }
     storage.shutdown();
     return 0;

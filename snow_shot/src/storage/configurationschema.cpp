@@ -1644,6 +1644,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed57},
     {u"screenshot/quick_selection_modification", booleanDefault(true),
      ConfigurationValueKind::Boolean},
+    {u"screenshot/precise_scrolling_crop", booleanDefault(true), ConfigurationValueKind::Boolean},
     {u"screenshot/hidpi_image_scaling", stringDefault(u"disabled"), ConfigurationValueKind::String,
      nullptr, &kHiDpiImageScalingAllowed},
     {u"screenshot/selection_resize_mode", stringDefault(u"follow_mouse_movement"),

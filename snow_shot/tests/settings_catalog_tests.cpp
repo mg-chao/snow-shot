@@ -770,6 +770,17 @@ void builtInCatalogIsCompleteAndValid() {
                 quickModificationSection->title.translated() == QStringLiteral("Interaction") &&
                 quickModificationSection->items.at(3).id == quickModification->id,
             "quick selection modification stays in screenshot interaction");
+    const auto& crop = quickModificationSection->items.at(4);
+    require(crop.id == QStringLiteral("screenshot.precise-scrolling-crop") &&
+                crop.title.translated() ==
+                    QStringLiteral("Precise cropping for scrolling screenshots") &&
+                crop.description.translated() ==
+                    QStringLiteral("Crop the image based on the actual distance the mouse moves "
+                                   "for finer control over the crop position") &&
+                crop.configurationKey == QStringLiteral("screenshot/precise_scrolling_crop") &&
+                std::get<settings::SettingsSwitchDefinition>(crop.payload).binding ==
+                    settings::SettingsSwitchBinding::ScreenshotPreciseScrollingCrop,
+            "the precise scrolling crop switch must directly follow quick selection modification");
     screenshotInteractionCatalog();
     const auto* selectionResizeMode =
         catalog.item({QStringLiteral("screenshots"), QStringLiteral("screenshot-settings"),

@@ -1211,6 +1211,50 @@ CapturedDisplayModel syntheticDisplay(const QRect& physicalRect, const QRect& ca
     return display;
 }
 
+void physicalPointerTravelAcrossDisplays() {
+    ScreenshotGeometryMapper geometry;
+    ScreenshotDisplaySession points;
+    const auto addDisplay = [&](int left, qreal scale) {
+        CapturedDisplayModel display;
+        display.active = true;
+        display.canvasUsesPoints = true;
+        display.backingScale = scale;
+        display.capturedLogicalRect = QRect(left, -40, 100, 160);
+        display.physicalRect = QRect(display.capturedLogicalRect.topLeft(),
+                                     display.capturedLogicalRect.size() * scale);
+        points.appendDisplay(display);
+    };
+    addDisplay(-100, 2.0);
+    addDisplay(0, 1.0);
+    addDisplay(100, 1.5);
+    geometry.rebuild(points);
+    const auto travel = [&](QPointF from, QPointF to) {
+        return geometry.physicalDeltaForLogicalSegment(points, from, to);
+    };
+    const QPointF from(-2, 0);
+    const QPointF to(104, 53);
+    // The horizontal components span 2, 100 and 4 points at the respective scales.
+    require(travel(from, to) == QPointF(110, 55) && travel(to, from) == QPointF(-110, -55),
+            "coalesced diagonal motion must count each display once in either direction");
+    require(travel(from, QPointF(0, 1)) + travel(QPointF(0, 1), QPointF(100, 51)) +
+                    travel(QPointF(100, 51), to) ==
+                travel(from, to),
+            "receiving intermediate events exactly on a seam must preserve pixel travel");
+    require(travel(QPointF(-1, 50), QPointF(1, 50)) == QPointF(3, 0) &&
+                travel(QPointF(100, 10), QPointF(100, 10.25)) == QPointF(0, 0.375),
+            "crossing sideways must preserve the other axis and fractional backing pixels");
+
+    ScreenshotDisplaySession pixels;
+    auto left = syntheticDisplay(QRect(-1600, 0, 1600, 1200), QRect(0, 0, 1600, 1200));
+    left.logicalRect = QRect(-1600, 0, 800, 600);
+    left.logicalToPhysicalScale = 2;
+    pixels.appendDisplay(left);
+    pixels.appendDisplay(syntheticDisplay(QRect(0, 0, 800, 600), QRect(1600, 0, 800, 600)));
+    require(geometry.physicalDeltaForLogicalSegment(pixels, QPointF(-802, 10), QPointF(3, 20)) ==
+                QPointF(7, 0),
+            "a Windows logical desktop gap must not contribute extra physical travel");
+}
+
 void globalMouseDesktopPointsMapAcrossMixedScaleDisplays() {
     ScreenshotDisplaySession displays;
     auto left = syntheticDisplay(QRect(-2400, -400, 2400, 1800), QRect(0, 0, 2400, 1800));
@@ -2160,6 +2204,7 @@ int main() {
     pointerSeededSelectionsAddressWholePointerCells();
     lockedMovementFollowResizeKeepsTheExactRatioOnWholePixels();
     selectionShadowDefaultsToRequestedColor();
+    physicalPointerTravelAcrossDisplays();
     globalMouseDesktopPointsMapAcrossMixedScaleDisplays();
     physicalPointMappingUsesHalfOpenMonitorBounds();
     physicalWindowRectIsClippedAndMappedAcrossMonitors();

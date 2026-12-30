@@ -1839,6 +1839,17 @@ SettingsItemDefinition quickSelectionModificationItem() {
         SettingsSwitchBinding::ScreenshotQuickSelectionModification);
 }
 
+SettingsItemDefinition preciseScrollingCropItem() {
+    return switchItem(
+        QStringLiteral("screenshot.precise-scrolling-crop"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Precise cropping for scrolling screenshots"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Crop the image based on the actual distance the mouse moves for finer "
+                          "control over the crop position"),
+        QStringLiteral("screenshot/precise_scrolling_crop"),
+        SettingsSwitchBinding::ScreenshotPreciseScrollingCrop);
+}
+
 SettingsItemDefinition hiDpiImageScalingItem() {
     return fixedSelectItem(
         QStringLiteral("screenshot.hidpi-image-scaling"),
@@ -4695,6 +4706,7 @@ constexpr CatalogItemFactory catalogPageScreenshotsSectionScreenshotSettingsItem
     {selectionResizeModeItem},
     {screenshotOcrActionItem},
     {quickSelectionModificationItem},
+    {preciseScrollingCropItem},
     {hiDpiImageScalingItem},
     {nullptr, &catalogItemScreenshotKeepAnnotationsEditableAfterPinningToScreen},
     {screenshotShutterSoundNotificationItem},
@@ -7041,6 +7053,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSwitchBinding::ScreenshotQuickSelectionModification:
                         expectedKey = QStringLiteral("screenshot/quick_selection_modification");
+                        break;
+                    case SettingsSwitchBinding::ScreenshotPreciseScrollingCrop:
+                        expectedKey = QStringLiteral("screenshot/precise_scrolling_crop");
                         break;
                     case SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot:
                         expectedKey =

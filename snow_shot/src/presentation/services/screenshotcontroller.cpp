@@ -1812,6 +1812,7 @@ bool ScreenshotController::Impl::ensureScrollingFeature() {
             []() {
                 return snow_shot::storage::ScreenshotSettings().captureUiInScrollingScreenshot();
             },
+            [] { return snow_shot::storage::ScreenshotSettings().preciseScrollingCrop(); },
             [this](const snow_shot::CaptureFailure& failure) {
                 if (m_shuttingDown || !m_interaction.scrollingCapture())
                     return;

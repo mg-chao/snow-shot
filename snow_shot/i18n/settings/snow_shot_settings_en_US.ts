@@ -2900,6 +2900,10 @@
             <translation>Crash reports</translation>
         </message>
         <message>
+            <source>Crop the image based on the actual distance the mouse moves for finer control over the crop position</source>
+            <translation>Crop the image based on the actual distance the mouse moves for finer control over the crop position</translation>
+        </message>
+        <message>
             <source>Current monitor</source>
             <translation>Current monitor</translation>
         </message>
@@ -4454,6 +4458,10 @@
         <message>
             <source>Power saving</source>
             <translation>Power saving</translation>
+        </message>
+        <message>
+            <source>Precise cropping for scrolling screenshots</source>
+            <translation>Precise cropping for scrolling screenshots</translation>
         </message>
         <message>
             <source>Preload the selected model for faster recognition. Requires a resident process and uses additional memory</source>

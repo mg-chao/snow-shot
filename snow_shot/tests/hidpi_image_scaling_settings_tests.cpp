@@ -46,13 +46,13 @@ void catalogAndPersistence(const QString& path) {
             "HiDPI image scaling must be listed in screenshot settings");
     require(item->description.translated().contains(QStringLiteral("blur")),
             "the HiDPI description must warn about image blur");
-    const auto quickSelection =
-        std::ranges::find(section->items, QStringLiteral("screenshot.quick-selection-modification"),
+    const auto preciseCrop =
+        std::ranges::find(section->items, QStringLiteral("screenshot.precise-scrolling-crop"),
                           &settings::SettingsItemDefinition::id);
-    require(quickSelection != section->items.cend() &&
-                std::next(quickSelection) != section->items.cend() &&
-                std::next(quickSelection)->id == item->id,
-            "HiDPI image scaling must immediately follow quick selection modification");
+    require(preciseCrop != section->items.cend() &&
+                std::next(preciseCrop) != section->items.cend() &&
+                std::next(preciseCrop)->id == item->id,
+            "HiDPI image scaling must immediately follow precise scrolling crop");
     const auto& select = std::get<settings::SettingsSelectDefinition>(item->payload);
     constexpr auto binding = settings::SettingsSelectBinding::ScreenshotHiDpiImageScaling;
     require(select.binding == binding && select.options.size() == 12 &&

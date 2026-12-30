@@ -1160,19 +1160,25 @@ int main(int argc, char* argv[]) {
 
         const std::optional<LONG> thumbnailRowBeforeDrag =
             thumbnailTrimControlRow(kThumbnailBeforeDragFile, thumbnailBounds);
+        LONG projectedTravel = 0;
         if (thumbnailRowBeforeDrag.has_value()) {
             const LONG dragStartY = std::clamp(*thumbnailRowBeforeDrag, thumbnailBounds.top + 2,
                                                thumbnailBounds.bottom - 3);
             const LONG targetY = std::min(thumbnailBounds.bottom - 1, thumbnailBounds.top + 100);
+            // Precise dragging moves the source edge by the physical drag distance.
+            // Project it into the thumbnail, allowing for the rasterized handle stroke.
+            projectedTravel = (targetY - dragStartY) *
+                              (thumbnailBounds.right - thumbnailBounds.left) /
+                              (kSelectionRight - kSelectionLeft);
             dragThumbnailHeadHandle((thumbnailBounds.left + thumbnailBounds.right) / 2, dragStartY,
                                     targetY);
         }
         std::this_thread::sleep_for(1s);
         const std::optional<LONG> thumbnailRowAfterDrag =
             thumbnailTrimControlRow(kThumbnailAfterDragFile, thumbnailBounds);
-        const bool thumbnailHandleMoved = thumbnailRowBeforeDrag.has_value() &&
-                                          thumbnailRowAfterDrag.has_value() &&
-                                          *thumbnailRowAfterDrag >= *thumbnailRowBeforeDrag + 50;
+        const bool thumbnailHandleMoved =
+            thumbnailRowBeforeDrag.has_value() && thumbnailRowAfterDrag.has_value() &&
+            *thumbnailRowAfterDrag >= *thumbnailRowBeforeDrag + std::max(1L, projectedTravel - 4);
         std::cout << "thumbnail crop control row before drag: "
                   << (thumbnailRowBeforeDrag.has_value() ? std::to_string(*thumbnailRowBeforeDrag)
                                                          : "not detected")

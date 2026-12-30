@@ -162,6 +162,7 @@ enum class SettingsSwitchBinding {
     TrayUseSystemIconColor,
     FloatingToolbarEnabled,
     ScreenshotQuickSelectionModification,
+    ScreenshotPreciseScrollingCrop,
     ScreenshotCaptureUiInScrollingScreenshot,
     ScreenshotPlayShutterSoundOnExport,
     SilentExecutionMinimalMode,

@@ -1082,6 +1082,8 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::TraySettings().useSystemIconColor();
     case SettingsSwitchBinding::ScreenshotQuickSelectionModification:
         return storage::ScreenshotSettings().quickSelectionModification();
+    case SettingsSwitchBinding::ScreenshotPreciseScrollingCrop:
+        return storage::ScreenshotSettings().preciseScrollingCrop();
     case SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot:
         return storage::ScreenshotSettings().captureUiInScrollingScreenshot();
     case SettingsSwitchBinding::ScreenshotAutoRecognizeQrCode:
@@ -1424,6 +1426,9 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::ScreenshotQuickSelectionModification) {
         return storage::ScreenshotSettings().setQuickSelectionModification(value);
     }
+    if (binding == SettingsSwitchBinding::ScreenshotPreciseScrollingCrop) {
+        return storage::ScreenshotSettings().setPreciseScrollingCrop(value);
+    }
     if (binding == SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot) {
         return storage::ScreenshotSettings().setCaptureUiInScrollingScreenshot(value);
     }
@@ -1638,6 +1643,7 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::TrayEnabled:
     case SettingsSwitchBinding::TrayUseSystemIconColor:
     case SettingsSwitchBinding::ScreenshotQuickSelectionModification:
+    case SettingsSwitchBinding::ScreenshotPreciseScrollingCrop:
     case SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot:
     case SettingsSwitchBinding::ScreenshotAutoRecognizeQrCode:
     case SettingsSwitchBinding::ScreenshotPlayShutterSoundOnExport:
@@ -2958,6 +2964,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
                    {QStringLiteral("screenshot/quick_selection_modification"),
                     storage::ConfigurationSchema::defaultValue(
                         QStringLiteral("screenshot/quick_selection_modification"))},
+                   {QStringLiteral("screenshot/precise_scrolling_crop"),
+                    storage::ConfigurationSchema::defaultValue(
+                        QStringLiteral("screenshot/precise_scrolling_crop"))},
                    {QStringLiteral("screenshot/hidpi_image_scaling"),
                     storage::ConfigurationSchema::defaultValue(
                         QStringLiteral("screenshot/hidpi_image_scaling"))},
