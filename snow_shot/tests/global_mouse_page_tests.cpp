@@ -5,6 +5,7 @@
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/infotooltipicon.h"
+#include "snow_shot/presentation/components/sectionheaderwidget.h"
 #include "snow_shot/presentation/components/settingspagewidget.h"
 #include "snow_shot/presentation/components/shortcutconfigurationbutton.h"
 #include "snow_shot/presentation/components/shortcutkeyrow.h"
@@ -21,6 +22,7 @@
 #include "widgets/divider.h"
 #include "widgets/form.h"
 #include "widgets/modal.h"
+#include "widgets/popconfirm.h"
 #include "widgets/select.h"
 
 #include <QAbstractButton>
@@ -43,6 +45,7 @@
 #include <iostream>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 namespace settings = snow_shot::presentation::settings;
 namespace presentation = snow_shot::presentation;
@@ -609,7 +612,7 @@ void globalMouseRowsReflectBindingConflicts() {
     require(!session.applyGlobalMouseCombination(Action::ScreenshotCopy, shared),
             "editing a gesture manually must still reject duplicates");
     require(backend.applyGlobalMouseCombination(Action::ScreenshotCopy, shared),
-            "simulate a reset restoring an occupied gesture");
+            "simulate importing a profile with an occupied gesture");
     session.refreshField(QStringLiteral("global-mouse.screenshot-copy"));
     require(status(copy) == Status::Registered && status(recording) == Status::Failed &&
                 recording.configurationButton()->text() == copy.configurationButton()->text() &&
@@ -1222,21 +1225,44 @@ void builtInGlobalMouseResetRestoresDefaults() {
     {
         snow_shot::presentation::GlobalShortcutManager shortcuts;
         settings::BuiltInSettingsBackend backend(shortcuts);
+        const auto& registry = settings::builtInSettingsRegistry();
+        settings::SettingsRuntimeSession session(registry, backend);
+        SettingsPageWidget page(registry, QStringLiteral("global-mouse"), session);
+        page.resize(900, 900);
+        page.show();
+        flushEvents();
+        using Confirmation = adqt::widgets::AdPopconfirm;
+        const auto confirmReset = [&page](const QString& sectionId) {
+            auto* header = page.findChild<SectionHeaderWidget*>(settings::generatedObjectName(
+                QStringLiteral("settings-section"), page.pageId() + u'-' + sectionId));
+            require(header != nullptr, "missing global mouse section");
+            auto* popup =
+                header->findChild<Confirmation*>(QStringLiteral("sectionResetPopconfirm"));
+            require(popup && popup->isEnabled(), "section reset must be enabled");
+            popup->show();
+            flushEvents();
+            auto* ok = popup->button(Confirmation::StandardButton::Ok);
+            require(ok != nullptr, "section reset requires confirmation");
+            ok->click();
+            flushEvents();
+        };
         const Combination screenshot{{QStringLiteral("shift")}, QStringLiteral("left_drag")};
         const Combination ocrCopy{{QStringLiteral("shift")}, QStringLiteral("side_button_1_drag")};
         const Combination save{{QStringLiteral("shift")}, QStringLiteral("side_button_2_drag")};
         const Combination recording{{QStringLiteral("shift")}, QStringLiteral("right_drag")};
         const Combination menu{{QStringLiteral("shift")}, QStringLiteral("wheel_drag")};
-        for (const auto reset : {Reset::GlobalMouseScreenRecording, Reset::GlobalMouseOther,
-                                 Reset::GlobalMouseScreenshot}) {
-            require(backend.applyGlobalMouseCombination(Action::Screenshot, screenshot) &&
-                        backend.applyGlobalMouseCombination(Action::ScreenshotCopy, {}) &&
-                        backend.applyGlobalMouseCombination(Action::ScreenshotOcrCopy, ocrCopy) &&
-                        backend.applyGlobalMouseCombination(Action::ScreenshotSave, save) &&
-                        backend.applyGlobalMouseCombination(Action::ScreenRecording, recording) &&
-                        backend.applyGlobalMouseCombination(Action::RadialMenu, menu),
+        for (const auto& [reset, sectionId] :
+             {std::pair{Reset::GlobalMouseScreenRecording, QStringLiteral("screen-recording")},
+              std::pair{Reset::GlobalMouseOther, QStringLiteral("other")},
+              std::pair{Reset::GlobalMouseScreenshot, QStringLiteral("screenshot")}}) {
+            require(session.applyGlobalMouseCombination(Action::Screenshot, screenshot) &&
+                        session.applyGlobalMouseCombination(Action::ScreenshotCopy, {}) &&
+                        session.applyGlobalMouseCombination(Action::ScreenshotOcrCopy, ocrCopy) &&
+                        session.applyGlobalMouseCombination(Action::ScreenshotSave, save) &&
+                        session.applyGlobalMouseCombination(Action::ScreenRecording, recording) &&
+                        session.applyGlobalMouseCombination(Action::RadialMenu, menu),
                     "customize all three global mouse sections before each reset");
-            require(backend.resetSection(reset), "global mouse section reset must succeed");
+            confirmReset(sectionId);
             const bool resetScreenshot = reset == Reset::GlobalMouseScreenshot;
             require(
                 backend.globalMouseCombination(Action::Screenshot) ==
@@ -1262,11 +1288,36 @@ void builtInGlobalMouseResetRestoresDefaults() {
                                        QStringLiteral("wheel_drag")};
         const Combination ocrDefault{{snow_shot::presentation::globalMouseActivationKeys().at(0)},
                                      QStringLiteral("right_drag")};
-        require(backend.applyGlobalMouseCombination(Action::ScreenshotCopy, {}) &&
-                    backend.applyGlobalMouseCombination(Action::ScreenRecording, copyDefault) &&
-                    backend.resetSection(Reset::GlobalMouseScreenshot) &&
-                    backend.globalMouseCombination(Action::ScreenRecording) == copyDefault,
-                "restoring a default gesture must preserve a conflicting recording binding");
+        require(session.applyGlobalMouseCombination(Action::ScreenshotCopy, {}) &&
+                    session.applyGlobalMouseCombination(Action::ScreenRecording, copyDefault) &&
+                    session.applyGlobalMouseCombination(Action::ScreenshotSave, save),
+                "move a default gesture outside the Screenshot section");
+        QString warning;
+        QObject observer;
+        QObject::connect(&session, &settings::SettingsRuntimeSession::operationMessage, &observer,
+                         [&warning](const QString& message, bool isWarning) {
+                             if (isWarning)
+                                 warning = message;
+                         });
+        const auto& store = applicationStorage.configuration();
+        const auto before = store.snapshot();
+        const auto revision = store.revision();
+        const auto saveId = QStringLiteral("global-mouse.screenshot-save");
+        const auto saveState = session.state(saveId);
+        confirmReset(QStringLiteral("screenshot"));
+        require(store.snapshot() == before && store.revision() == revision &&
+                    session.state(saveId) == saveState &&
+                    session.globalMouseCombination(Action::ScreenshotCopy).isUnset() &&
+                    session.globalMouseCombination(Action::ScreenRecording) == copyDefault &&
+                    warning.contains(QStringLiteral("Screen recording")) &&
+                    warning.contains(QStringLiteral("Copy to clipboard")),
+                "a conflicting reset must preserve the entire section and identify both actions");
+        require(session.applyGlobalMouseCombination(Action::ScreenRecording, recording) &&
+                    session.applyGlobalMouseCombination(Action::Screenshot, copyDefault) &&
+                    session.reset(Reset::GlobalMouseScreenshot) &&
+                    session.globalMouseCombination(Action::ScreenRecording) == recording &&
+                    session.globalMouseCombination(Action::ScreenshotCopy) == copyDefault,
+                "retry can reclaim a gesture released within the same reset");
 #endif
         require(backend.globalMouseCombination(Action::Screenshot).isUnset() &&
                     backend.globalMouseCombination(Action::ScreenshotCopy) == copyDefault &&

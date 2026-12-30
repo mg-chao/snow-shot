@@ -10819,7 +10819,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-cloud-settings-sync-tests -platform offscreen)
     add_test(NAME snow-shot-color-picker-display-mode-sync-tests
         COMMAND snow-shot-cloud-settings-sync-tests --color-picker-display-mode-only -platform offscreen)
+    add_test(NAME snow-shot-global-mouse-sync-tests
+        COMMAND snow-shot-cloud-settings-sync-tests --global-mouse-only -platform offscreen)
     set_tests_properties(snow-shot-cloud-settings-sync-tests snow-shot-color-picker-display-mode-sync-tests
+        snow-shot-global-mouse-sync-tests
         PROPERTIES LABELS unit TIMEOUT 45
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     if(WIN32)

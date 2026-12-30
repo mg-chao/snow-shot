@@ -417,6 +417,10 @@ bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup) {
     }
     const storage::StorageStatus beforeStatus = storageStatus();
     const SettingsResetResult result = m_backend.resetSectionWithResults(resetGroup);
+    if (!result.blockedReason.isEmpty()) {
+        emit operationMessage(result.blockedReason, true);
+        return false;
+    }
     for (int index : indexes) {
         if (index < 0 || index >= m_registry.fields().size()) {
             continue;

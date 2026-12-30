@@ -2846,7 +2846,26 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
     }
     case SettingsSectionReset::GlobalMouseScreenshot:
     case SettingsSectionReset::GlobalMouseScreenRecording:
-    case SettingsSectionReset::GlobalMouseOther:
+    case SettingsSectionReset::GlobalMouseOther: {
+        const auto defaults = sectionDefaults(reset);
+        // Explain conflicts before writing. The store rechecks under its mutation lock.
+        if (const auto conflict =
+                storage::globalMouseConflict(resetConfiguration.snapshot(), defaults)) {
+            const auto& registry = builtInSettingsRegistry();
+            const auto* target = registry.fieldForConfigurationKey(conflict->key);
+            const auto* owner = registry.fieldForConfigurationKey(conflict->ownerKey);
+            if (!target || !owner)
+                return false;
+            return SettingsResetResult::blocked(
+                QCoreApplication::translate(
+                    "SettingsBackend",
+                    "Reset canceled. Change or clear the mouse gesture for \"%1\" to restore the "
+                    "default for \"%2\"")
+                    .arg(owner->definition->title.translated(),
+                         target->definition->title.translated()));
+        }
+        return resetValues(defaults);
+    }
     case SettingsSectionReset::ScreenshotOutput:
     case SettingsSectionReset::Translation:
     case SettingsSectionReset::Tray:

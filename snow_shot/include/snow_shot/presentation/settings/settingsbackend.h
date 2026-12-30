@@ -73,7 +73,15 @@ struct SettingsResetResult {
     // individual fields so one failed operation does not reject unrelated fields.
     SettingsResetResult(bool accepted) : defaultAccepted(accepted) {}
 
+    // A failed precondition leaves the entire section untouched, including pending drafts.
+    [[nodiscard]] static SettingsResetResult blocked(const QString& reason) {
+        SettingsResetResult result(false);
+        result.blockedReason = reason;
+        return result;
+    }
+
     bool defaultAccepted = false;
+    QString blockedReason{};
     QHash<QString, SettingsFieldResetResult> fields{};
 
     [[nodiscard]] SettingsFieldResetResult fieldResult(const QString& fieldId) const {

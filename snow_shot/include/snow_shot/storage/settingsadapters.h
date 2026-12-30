@@ -286,6 +286,16 @@ class DrawingSettings final {
     bool setAlwaysShowFirstToolbarGroupButton(bool enabled) const;
 };
 
+struct GlobalMouseConflict {
+    QString key;
+    QString ownerKey;
+};
+
+// Compare normalized gestures after the whole batch, including releases and swaps.
+[[nodiscard]] std::optional<GlobalMouseConflict>
+globalMouseConflict(const QMap<QString, QJsonValue>& current,
+                    const QMap<QString, QJsonValue>& changes);
+
 // Applies partial updates across local shortcut scopes in one commit. Each affected
 // scope is validated against its complete resulting assignment before any values change.
 [[nodiscard]] bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values);

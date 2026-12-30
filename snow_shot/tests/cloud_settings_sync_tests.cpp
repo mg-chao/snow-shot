@@ -658,6 +658,77 @@ void colorPickerDisplayModeSync(const QString& firstPath, const QString& secondP
     require(first.store.value(key) == hide, "Always hide must sync back unchanged");
 }
 
+void restoreImportedGlobalMouseBindings(const QString& path) {
+    const auto copy = u"global_mouse/screenshot_copy"_s;
+    const auto recording = u"global_mouse/screen_recording"_s;
+    const QJsonObject shared{{u"activation_key"_s, u"shift"_s},
+                             {u"mouse_button"_s, u"left_drag"_s}};
+    Service service;
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    device.sync.setEnabled(false);
+    const QSet<QString> imported{copy, recording};
+    require(device.store.applySnapshot({{copy, shared}, {recording, shared}}, 0, &imported),
+            "a paused account can import a profile with duplicate gestures");
+    device.account.signOut();
+    device.signInAndSync(u"B"_s);
+    require(device.store.value(recording) == QJsonObject{},
+            "the imported gestures stay with their account");
+    device.account.signOut();
+    device.signIn(u"A"_s);
+    require(!device.sync.enabled() && device.store.value(copy) == shared &&
+                device.store.value(recording) == shared,
+            "pre-existing duplicate gestures must not block account restoration");
+}
+
+#ifndef Q_OS_MACOS
+void globalMouseResetSync(const QString& firstPath, const QString& secondPath) {
+    const auto copy = u"global_mouse/screenshot_copy"_s;
+    const auto save = u"global_mouse/screenshot_save"_s;
+    const auto recording = u"global_mouse/screen_recording"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    const auto gesture = first.store.defaultValue(copy);
+    const QJsonObject custom{{u"activation_key"_s, u"shift"_s},
+                             {u"mouse_button"_s, u"left_drag"_s}};
+    require(first.store.setValues({{copy, QJsonObject{}}, {recording, gesture}, {save, custom}}),
+            "move the default Copy gesture to recording and customize Save");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(recording) == gesture && second.store.value(copy) == QJsonObject{} &&
+                second.store.value(save) == custom,
+            "the second device receives the reassignment");
+
+    const QMap<QString, QJsonValue> defaults{{copy, gesture},
+                                             {save, first.store.defaultValue(save)}};
+    const auto before = first.store.snapshot();
+    const auto writes = service.writes;
+    require(!first.store.setValues(defaults, ConfigurationWriteOrigin::Reset) &&
+                first.store.snapshot() == before,
+            "a reset that would duplicate the recording gesture must fail atomically");
+    first.check();
+    require(service.writes == writes && first.store.snapshot() == before,
+            "a blocked reset must leave no pending upload or rollback");
+
+    require(first.store.setValue(recording, QJsonObject{}) &&
+                first.store.setValues(defaults, ConfigurationWriteOrigin::Reset),
+            "free the gesture and retry the reset before the next sync");
+    first.check();
+    second.check();
+    require(service.operation(u"A"_s, copy).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, save).value(u"op"_s) == u"reset"_s,
+            "the server must accept both reset operations");
+    for (const auto* device : {&first, &second}) {
+        require(device->store.value(copy) == gesture &&
+                    device->store.value(recording) == QJsonObject{} &&
+                    device->store.value(save) == QJsonObject{},
+                "the successful reset must survive sync on both devices");
+    }
+}
+#endif
+
 void cursorStrokePreviewSync(const QString& firstPath, const QString& secondPath) {
     const auto key = u"drawing/cursor_stroke_preview"_s;
     Service service;
@@ -1977,6 +2048,13 @@ int main(int argc, char* argv[]) {
     require(temp.isValid(), "temporary settings directory");
     if (application.arguments().contains(u"--color-picker-display-mode-only"_s)) {
         colorPickerDisplayModeSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
+        return 0;
+    }
+    if (application.arguments().contains(u"--global-mouse-only"_s)) {
+        restoreImportedGlobalMouseBindings(temp.filePath(u"global-mouse-import.json"_s));
+#ifndef Q_OS_MACOS
+        globalMouseResetSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
+#endif
         return 0;
     }
 #ifdef Q_OS_WIN

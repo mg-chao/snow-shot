@@ -610,7 +610,7 @@ void fullscreenSuppressionRespectsInputScope() {
     storage.shutdown();
 }
 
-void globalMouseConflictsUseActionPriority() {
+void importedGlobalMouseConflictsUseActionPriority() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "gesture conflict test requires temporary storage");
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
@@ -637,8 +637,11 @@ void globalMouseConflictsUseActionPriority() {
                 "only the first configured action may handle a shared gesture");
     };
     requireOwner(Action::ScreenRecording);
-    require(store.setValue(copy, shared, snow_shot::storage::ConfigurationWriteOrigin::Reset),
-            "a reset can restore a gesture already used by screen recording");
+    require(!store.setValue(copy, shared, snow_shot::storage::ConfigurationWriteOrigin::Reset),
+            "a rejected reset must not take the recording gesture");
+    requireOwner(Action::ScreenRecording);
+    require(store.applySnapshot({{copy, shared}, {recording, shared}}),
+            "import a profile with two actions sharing the same gesture");
     requireOwner(Action::ScreenshotCopy);
     require(store.setValue(copy, QJsonObject{}) && store.value(recording) == shared,
             "clearing the winner must preserve the other binding");
@@ -1153,7 +1156,7 @@ int main(int argc, char** argv) {
     suppressionAndCancellationPreserveInputPairs();
     selectionRetainsThePhysicalAnchorUntilReady();
     fullscreenSuppressionRespectsInputScope();
-    globalMouseConflictsUseActionPriority();
+    importedGlobalMouseConflictsUseActionPriority();
     managerLoadsLiveSettingsAndCoalescesOnlyMovement();
     managerPacesSustainedMovementAndDeliversTerminalEventsImmediately();
     return 0;
