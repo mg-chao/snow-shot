@@ -17336,6 +17336,31 @@ void pinnedEditToolbarControlsCanvasHistory(SnowCanvasRuntime&) {
     require(processUntilDeleted(guardedWindow, 2000),
             "pinned window was not deleted after the history test");
 }
+
+void verifyPinnedSelectAllBeforeClick(const ScreenshotPinnedWindow::Config& config,
+                                      const QString& expected) {
+    ScreenshotPinnedWindow window;
+    window.setAttribute(Qt::WA_DeleteOnClose, false);
+    require(window.present(config), "present a pin with selectable text");
+    translation_tests::waitUntil(
+        [&] {
+            auto* focus = QApplication::focusWidget();
+            return focus && focus->window() == &window &&
+                   ScreenshotPinnedWindowTestAccess::hiddenSelection(window);
+        },
+        "the new pin receives keyboard focus and installs its text layer");
+    auto* content = window.findChild<ScreenshotRecognitionWindow*>();
+    require(content && !content->textSelectionClipboardMimeData(),
+            "the new pin starts without a selection");
+    sendShortcut(*QApplication::focusWidget(), Qt::Key_A, Qt::ControlModifier);
+    releaseShortcut(*QApplication::focusWidget(), Qt::Key_A, Qt::ControlModifier);
+    const auto selection = content->textSelectionClipboardMimeData();
+    require(selection && selection->text() == expected,
+            "Ctrl+A selects all pinned text before the first click");
+    require(!window.persistenceSnapshot().recognitionVisible,
+            "selecting text leaves recognition results hidden");
+}
+
 void pinnedHiddenTextSelectionOffscreen() {
 #ifdef Q_OS_WIN
     require(QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/segoeui.ttf")) >= 0,
@@ -17377,6 +17402,7 @@ void pinnedHiddenTextSelectionOffscreen() {
     require(provider.requests == 0 && !session->active() &&
                 !first.persistenceSnapshot().recognitionVisible,
             "hidden selection must neither request OCR nor persist display activation");
+    verifyPinnedSelectAllBeforeClick(config, QStringLiteral("Saved OCR"));
     auto* content = first.findChild<ScreenshotRecognitionWindow*>(
         QStringLiteral("screenshotPinnedRecognitionContent"));
     require(content && content->isVisible(), "hidden selection needs an input-bearing overlay");
@@ -17502,8 +17528,13 @@ void pinnedHiddenTextSelectionOffscreen() {
     session->prefetchText();
     require(delayed.requests == 1 && delayed.pending,
             "existing automatic recognition can run independently");
+    QLineEdit input(&first);
+    input.show();
+    input.setFocus();
+    require(input.hasFocus(), "the input owns focus while background OCR is pending");
     auto complete = std::move(delayed.pending);
     complete(*config.recognitionResults.text);
+    require(input.hasFocus(), "background OCR leaves the focused input alone");
     require(ScreenshotPinnedWindowTestAccess::hiddenSelection(first) && delayed.requests == 1 &&
                 !session->active(),
             "completed background OCR installs hidden selection without extra requests");
@@ -17716,10 +17747,7 @@ void pinnedHiddenFormattedTextSelectionOffscreen() {
             require(Access::hiddenSelection(window) && !session->active() &&
                         !window.persistenceSnapshot().recognitionVisible,
                     "Always installs formatted text selection without activating recognition");
-            ScreenshotPinnedWindow initial;
-            auto* initialSession = Access::hiddenSelectionOffscreen(initial, config);
-            require(Access::hiddenSelection(initial) && !initialSession->active(),
-                    "a formatted pin created under Always is immediately selectable");
+            verifyPinnedSelectAllBeforeClick(config, decoded->plainText);
             auto* layer =
                 window.findChild<QGraphicsView*>(QStringLiteral("screenshotClipboardText"));
             require(layer && layer->isVisible(), "formatted hidden selection uses its document");
