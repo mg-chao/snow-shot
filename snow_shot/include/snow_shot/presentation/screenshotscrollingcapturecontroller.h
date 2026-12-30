@@ -28,6 +28,7 @@ struct ScreenshotScrollingCaptureControllerContext {
     // When enabled the overlay and the screenshot toolbar stay capturable, so
     // they appear in the stitched scrolling screenshot.
     std::function<bool()> captureUiInScrollingScreenshot = []() { return false; };
+    std::function<bool()> preciseScrollingCrop = [] { return true; };
     std::function<void(const snow_shot::CaptureFailure&)> captureFailed = {};
     std::function<bool()> presentationSuppressed = [] { return false; };
     // Uses the stitcher's default limit when omitted.

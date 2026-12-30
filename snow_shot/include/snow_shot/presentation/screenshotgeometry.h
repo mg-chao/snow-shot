@@ -170,6 +170,10 @@ class ScreenshotGeometryMapper final {
     [[nodiscard]] QPoint
     physicalPositionForLogicalPoint(const ScreenshotDisplaySession& displaySession,
                                     const QPointF& point) const;
+    // Signed pixel travel between consecutive logical pointer samples. Round only the total.
+    [[nodiscard]] QPointF physicalDeltaForLogicalSegment(const ScreenshotDisplaySession& displays,
+                                                         const QPointF& from,
+                                                         const QPointF& to) const;
 
     [[nodiscard]] QPoint clampPhysicalPointToDisplay(const CapturedDisplayModel& display,
                                                      const QPoint& point) const;
@@ -228,6 +232,10 @@ class ScreenshotGeometryMapper final {
     [[nodiscard]] static QScreen* screenForPhysicalRect(const QRect& rect);
 
   private:
+    [[nodiscard]] const CapturedDisplayModel*
+    displayForLogicalPointOrNearest(const ScreenshotDisplaySession& displays,
+                                    const QPointF& point) const;
+
     QPoint m_canvasOrigin;
     QRectF m_canvasBounds;
 };

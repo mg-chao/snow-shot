@@ -493,7 +493,8 @@ QRect ScreenshotOverlayWindow::initialScrollingThumbnailGeometry(
 
 void ScreenshotOverlayWindow::beginScrollingThumbnail(const QRect& localSelection,
                                                       ScreenshotScrollingRecognitionMode mode,
-                                                      const QSize& captureViewportSize) {
+                                                      const QSize& captureViewportSize,
+                                                      ScreenshotScrollingCropMapper cropMapper) {
     clearScrollingResultPreview();
     if (m_scrollingThumbnail == nullptr) {
         m_scrollingThumbnail = new ScreenshotScrollingThumbnailWidget(*this);
@@ -514,7 +515,7 @@ void ScreenshotOverlayWindow::beginScrollingThumbnail(const QRect& localSelectio
     m_scrollingThumbnailAnchor = localSelection.normalized();
     m_scrollingThumbnailMode = mode;
     m_scrollingThumbnail->setRecognitionMode(mode);
-    m_scrollingThumbnail->reset();
+    m_scrollingThumbnail->reset(std::move(cropMapper));
     m_scrollingThumbnail->setCaptureViewportSize(captureViewportSize);
     m_scrollingThumbnail->hide();
     layoutScrollingThumbnail();

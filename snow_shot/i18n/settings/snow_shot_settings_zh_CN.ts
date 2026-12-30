@@ -2908,6 +2908,10 @@
             <translation>崩溃报告</translation>
         </message>
         <message>
+            <source>Crop the image based on the actual distance the mouse moves for finer control over the crop position</source>
+            <translation>根据鼠标实际移动的距离裁剪图像，更精细地控制裁剪位置</translation>
+        </message>
+        <message>
             <source>Crosshair cursor type</source>
             <translation>十字光标类型</translation>
         </message>
@@ -4470,6 +4474,10 @@
         <message>
             <source>Power saving</source>
             <translation>节能</translation>
+        </message>
+        <message>
+            <source>Precise cropping for scrolling screenshots</source>
+            <translation>滚动截图精确裁剪</translation>
         </message>
         <message>
             <source>Preload the selected model for faster recognition. Requires a resident process and uses additional memory</source>

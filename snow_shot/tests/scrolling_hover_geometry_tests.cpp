@@ -31,7 +31,7 @@ bool close(qreal first, qreal second) {
 void mouse(ScreenshotScrollingThumbnailWidget& thumbnail, QEvent::Type type,
            const QPointF& position, Qt::MouseButton button = Qt::NoButton,
            Qt::MouseButtons buttons = Qt::NoButton) {
-    QMouseEvent event(type, position, thumbnail.mapToGlobal(position.toPoint()), button, buttons,
+    QMouseEvent event(type, position, thumbnail.mapToGlobal(position), button, buttons,
                       Qt::NoModifier);
     QApplication::sendEvent(&thumbnail, &event);
 }
@@ -289,7 +289,109 @@ void exactFitKeepsScrollbarOutOfHoverArea(ScreenshotScrollingRecognitionMode mod
             "one extra source pixel must enable exactly one step of scrolling");
 }
 
-void growthKeepsDraggedBoundaryOnSameContent(ScreenshotScrollingRecognitionMode mode) {
+void cropDistanceUsesPhysicalPixels(ScreenshotScrollingRecognitionMode mode) {
+    const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
+    const auto size = [horizontal](int extent, int cross) {
+        return horizontal ? QSize(extent, cross) : QSize(cross, extent);
+    };
+    constexpr int extent = 256;
+    for (const int cross : {64, 128, 512}) {
+        const qreal scale = 128.0 / cross;
+        const QSize source = size(extent, cross);
+        QImage preview(size(qRound(extent * scale), 128), QImage::Format_RGBA8888);
+        preview.fill(Qt::white);
+        QWidget parent;
+        ScreenshotScrollingThumbnailWidget thumbnail(parent);
+        thumbnail.setRecognitionMode(mode);
+        thumbnail.setCaptureViewportSize(source);
+        applyTrimRequests(thumbnail, extent);
+        for (const bool head : {true, false}) {
+            // Supply a fractional display scale independently of the thumbnail scale.
+            thumbnail.reset(
+                [](const QPointF& from, const QPointF& to) { return (to - from) * 1.5; });
+            thumbnail.applyPreview({source, 0, ScreenshotScrollingPreviewPatch{preview}},
+                                   {16, 240});
+            const int start = head ? 16 : 240;
+            const int direction = head ? 1 : -1;
+            const auto point = [&](qreal pixels, int lateral = 0) {
+                const qreal axis = start * scale + direction * (2 + pixels / 1.5);
+                return horizontal ? QPointF(axis, 64 + lateral) : QPointF(64 + lateral, axis);
+            };
+            const auto check = [&](int pixels) {
+                const int boundary = start + direction * pixels;
+                require(
+                    thumbnail.trimTop() == (head ? boundary : 16) &&
+                        thumbnail.trimBottom() == (head ? 240 : boundary),
+                    "only physical displacement on the crop axis should move the selected edge");
+            };
+            mouse(thumbnail, QEvent::MouseButtonPress, point(0), Qt::LeftButton, Qt::LeftButton);
+            // Subpixel samples must accumulate before rounding in either drag direction.
+            for (int step = 1; step <= 5; ++step) {
+                mouse(thumbnail, QEvent::MouseMove, point(step / 5.0), Qt::NoButton,
+                      Qt::LeftButton);
+                check(step < 3 ? 0 : 1);
+            }
+            for (int pixels = 1; pixels <= 10; ++pixels) {
+                mouse(thumbnail, QEvent::MouseMove, point(pixels, 20), Qt::NoButton,
+                      Qt::LeftButton);
+                check(pixels);
+            }
+            for (const int pixels : {0, -10, -50, 500, 9}) {
+                mouse(thumbnail, QEvent::MouseMove, point(pixels), Qt::NoButton, Qt::LeftButton);
+                check(std::clamp(pixels, -16, 223));
+            }
+            mouse(thumbnail, QEvent::MouseButtonRelease, point(10), Qt::LeftButton);
+            check(10);
+        }
+        // Reusing a thumbnail with the switch off restores absolute preview positioning.
+        thumbnail.reset();
+        thumbnail.applyPreview({source, 0, ScreenshotScrollingPreviewPatch{preview}}, {0, extent});
+        const QPointF origin = horizontal ? QPointF(0, 64) : QPointF(64, 0);
+        mouse(thumbnail, QEvent::MouseButtonPress, origin, Qt::LeftButton, Qt::LeftButton);
+        mouse(thumbnail, QEvent::MouseButtonRelease,
+              origin + (horizontal ? QPointF(10, 0) : QPointF(0, 10)), Qt::LeftButton);
+        require(thumbnail.trimTop() == qRound(10 / scale),
+                "disabled precision must map the pointer through the preview scale");
+    }
+}
+
+void preciseCropIgnoresPreviewNavigationAndCancelsOnReplacement() {
+    QWidget parent;
+    ScreenshotScrollingThumbnailWidget thumbnail(parent);
+    thumbnail.reset([](const QPointF& from, const QPointF& to) { return to - from; });
+    thumbnail.setCaptureViewportSize(QSize(512, 400));
+    thumbnail.setMaximumPreviewExtent(150);
+    QImage preview(128, 300, QImage::Format_RGBA8888);
+    preview.fill(Qt::white);
+    const ScreenshotScrollingPreviewUpdate frame{QSize(512, 1200), 0,
+                                                 ScreenshotScrollingPreviewPatch{preview}};
+    thumbnail.applyPreview(frame, {0, 1200});
+    applyTrimRequests(thumbnail, 1200);
+    parent.show();
+    QApplication::processEvents();
+    auto* bar = thumbnail.findChild<QScrollBar*>();
+    require(bar && bar->isVisible(), "the long preview must be scrollable");
+    const QPointF start(64, 2);
+    mouse(thumbnail, QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    QWheelEvent wheel(start, thumbnail.mapToGlobal(start), {}, QPoint(0, -120), Qt::LeftButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&thumbnail, &wheel);
+    require(bar->value() > 0 && thumbnail.trimTop() == 0,
+            "scrolling the preview alone must not trim any pixels");
+    thumbnail.move(thumbnail.pos() + QPoint(0, 5));
+    require(!thumbnail.hoverSourceRectForTesting().isEmpty(),
+            "moving the thumbnail during a drag must preserve the active crop guide");
+    mouse(thumbnail, QEvent::MouseMove, QPointF(64, 7), Qt::NoButton, Qt::LeftButton);
+    require(thumbnail.trimTop() == 10 && bar->value() == 10,
+            "the next drag step must bring the precise edge back into view");
+    thumbnail.applyPreview(frame, {0, 1200});
+    mouse(thumbnail, QEvent::MouseButtonRelease, QPointF(64, 32), Qt::LeftButton);
+    require(thumbnail.trimTop() == 0 && QWidget::mouseGrabber() != &thumbnail,
+            "a stale drag must not trim a replacement image");
+}
+
+void growthKeepsDraggedBoundaryOnSameContent(ScreenshotScrollingRecognitionMode mode,
+                                             bool precise) {
     using Change = ScreenshotScrollingStitchChange;
     const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
     const auto size = [horizontal](int extent) {
@@ -306,6 +408,8 @@ void growthKeepsDraggedBoundaryOnSameContent(ScreenshotScrollingRecognitionMode 
             QWidget parent;
             ScreenshotScrollingThumbnailWidget thumbnail(parent);
             thumbnail.setRecognitionMode(mode);
+            if (precise)
+                thumbnail.reset([](const QPointF& from, const QPointF& to) { return to - from; });
             thumbnail.setCaptureViewportSize(size(100));
             thumbnail.setMaximumPreviewExtent(100);
             thumbnail.applyPreview({size(500), 0, ScreenshotScrollingPreviewPatch{preview}},
@@ -339,8 +443,19 @@ void growthKeepsDraggedBoundaryOnSameContent(ScreenshotScrollingRecognitionMode 
             const int expected = boundary + (change == Change::Prepend ? 30 : 0);
             require(thumbnail.hoverPreviewRectForTesting() == before && draggedBoundary == expected,
                     "growth mid-drag must keep the same content under the pointer");
-            mouse(thumbnail, QEvent::MouseButtonRelease, point, Qt::LeftButton);
-            require((head ? thumbnail.trimTop() : thumbnail.trimBottom()) == expected,
+            const QPointF end =
+                precise ? point + (horizontal ? QPointF(10, 0) : QPointF(0, 10)) : point;
+            if (precise) {
+                bar->setValue(bar->maximum() / 2);
+                mouse(thumbnail, QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
+                require(
+                    draggedBoundary == expected + 10 && bar->value() <= *draggedBoundary &&
+                        bar->value() + bar->pageStep() >= *draggedBoundary,
+                    "after growth and scrolling, the preview must follow the moved source edge");
+            }
+            mouse(thumbnail, QEvent::MouseButtonRelease, end, Qt::LeftButton);
+            require((head ? thumbnail.trimTop() : thumbnail.trimBottom()) ==
+                        expected + (precise ? 10 : 0),
                     "releasing without moving must preserve the rebased crop boundary");
         }
     }
@@ -776,13 +891,16 @@ int main(int argc, char** argv) {
         wheelReachesEndAfterFractionalFollow(mode);
         fineWheelMovementAccumulates(mode);
         exactFitKeepsScrollbarOutOfHoverArea(mode);
-        growthKeepsDraggedBoundaryOnSameContent(mode);
+        cropDistanceUsesPhysicalPixels(mode);
+        growthKeepsDraggedBoundaryOnSameContent(mode, false);
+        growthKeepsDraggedBoundaryOnSameContent(mode, true);
         constrainedViewportPreservesAspectAndSourceBounds(mode);
         tilePaintingPreservesOffsetsAfterEdgePatches(mode);
         terminalTrimHandleReachesRasterEdge(mode);
         cropPreviewTracksBothHandlesAndThumbnailScrolling(mode);
     }
     lifecycleAndTrimPriority();
+    preciseCropIgnoresPreviewNavigationAndCancelsOnReplacement();
     cropPreviewUsesClampedTrimAndFullCaptureSize();
     blueHoverFillKeepsTrimHandlesVisible();
     std::cout << "scrolling hover geometry tests passed\n";

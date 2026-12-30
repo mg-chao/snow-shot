@@ -2908,6 +2908,10 @@
             <translation>Отчёты о сбоях</translation>
         </message>
         <message>
+            <source>Crop the image based on the actual distance the mouse moves for finer control over the crop position</source>
+            <translation>Обрезать изображение по фактическому перемещению указателя мыши, чтобы точнее выбрать границу обрезки</translation>
+        </message>
+        <message>
             <source>Crosshair cursor type</source>
             <translation>Тип курсора-перекрестия</translation>
         </message>
@@ -4470,6 +4474,10 @@
         <message>
             <source>Power saving</source>
             <translation>Энергосбережение</translation>
+        </message>
+        <message>
+            <source>Precise cropping for scrolling screenshots</source>
+            <translation>Точная обрезка скриншотов с прокруткой</translation>
         </message>
         <message>
             <source>Preload the selected model for faster recognition. Requires a resident process and uses additional memory</source>

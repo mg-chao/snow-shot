@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <optional>
 
 inline constexpr int kScreenshotScrollingAutoScrollIntervalDefault = 200;
@@ -59,6 +60,11 @@ enum class ScreenshotScrollingTrimEdge {
     Head,
     Tail,
 };
+
+// Map consecutive global pointer samples to signed physical pixel travel.
+// An empty mapper selects absolute preview dragging.
+using ScreenshotScrollingCropMapper =
+    std::function<QPointF(const QPointF& from, const QPointF& to)>;
 
 struct ScreenshotScrollingTrimRange {
     int top = 0;
