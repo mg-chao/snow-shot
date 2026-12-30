@@ -2484,6 +2484,7 @@ void builtInCatalogIsCompleteAndValid() {
 
 void globalMouseSettingsHaveStableContracts() {
     using Action = settings::SettingsGlobalMouseAction;
+    using Reset = settings::SettingsSectionReset;
     struct Expectation {
         const char* id;
         const char* title;
@@ -2519,16 +2520,17 @@ void globalMouseSettingsHaveStableContracts() {
     require(page != nullptr && page->route == QStringLiteral("/global-mouse") &&
                 page->sections.size() == 3 && section == &page->sections.constFirst() &&
                 page->sections.constLast().id == QStringLiteral("other") &&
+                page->sections.constLast().reset == Reset::GlobalMouseOther &&
                 page->sections.constLast().items.size() == 1,
             "Global mouse must be a stable top-level page with Other last");
     const auto* recording =
         catalog.section(QStringLiteral("global-mouse"), QStringLiteral("screen-recording"));
     require(recording != nullptr && recording->items.size() == 1 &&
                 recording->title.translated() == QStringLiteral("Screen recording") &&
-                recording->reset == settings::SettingsSectionReset::GlobalMouse &&
+                recording->reset == Reset::GlobalMouseScreenRecording &&
                 recording->itemLayout == settings::SettingsSectionItemLayout::VerticalList,
             "Screen recording must have its own category and one configurable function");
-    require(section->reset == settings::SettingsSectionReset::GlobalMouse &&
+    require(section->reset == Reset::GlobalMouseScreenshot &&
                 section->itemLayout == settings::SettingsSectionItemLayout::VerticalList &&
                 section->items.size() == 8 &&
                 section->items.constFirst().id == QStringLiteral("global-mouse.screenshot"),
@@ -2579,8 +2581,15 @@ void globalMouseSettingsHaveStableContracts() {
                 registry.fieldForGlobalMouseAction(expected.action) == descriptor,
             "Global mouse action metadata and typed registry bindings must remain stable");
     }
-    require(registry.fieldsForReset(settings::SettingsSectionReset::GlobalMouse).size() == 10,
-            "Global mouse reset metadata must cover every action");
+    for (const auto& group : page->sections) {
+        const auto& indexes = registry.fieldsForReset(group.reset);
+        require(indexes.size() == group.items.size(),
+                "each global mouse reset must cover exactly one section");
+        for (const int index : indexes)
+            require(registry.fields().at(index).sectionId == group.id &&
+                        registry.fields().at(index).pageId == page->id,
+                    "global mouse reset must exclude actions in other sections");
+    }
 }
 
 void globalShortcutActionsHaveStableContracts() {
@@ -4007,7 +4016,9 @@ void registryCompilesOwnedIndexesAndProviderPlans() {
     }
     for (const settings::SettingsSectionReset reset : {
              settings::SettingsSectionReset::ScreenshotShortcuts,
-             settings::SettingsSectionReset::GlobalMouse,
+             settings::SettingsSectionReset::GlobalMouseScreenshot,
+             settings::SettingsSectionReset::GlobalMouseScreenRecording,
+             settings::SettingsSectionReset::GlobalMouseOther,
              settings::SettingsSectionReset::GeneralSettings,
              settings::SettingsSectionReset::HistoryPolicy,
              settings::SettingsSectionReset::Tray,

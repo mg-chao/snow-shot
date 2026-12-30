@@ -2844,6 +2844,28 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
+    case SettingsSectionReset::GlobalMouseScreenshot:
+    case SettingsSectionReset::GlobalMouseScreenRecording:
+    case SettingsSectionReset::GlobalMouseOther: {
+        const auto defaults = sectionDefaults(reset);
+        // Explain conflicts before writing. The store rechecks under its mutation lock.
+        if (const auto conflict =
+                storage::globalMouseConflict(resetConfiguration.snapshot(), defaults)) {
+            const auto& registry = builtInSettingsRegistry();
+            const auto* target = registry.fieldForConfigurationKey(conflict->key);
+            const auto* owner = registry.fieldForConfigurationKey(conflict->ownerKey);
+            if (!target || !owner)
+                return false;
+            return SettingsResetResult::blocked(
+                QCoreApplication::translate(
+                    "SettingsBackend",
+                    "Reset canceled. Change or clear the mouse gesture for \"%1\" to restore the "
+                    "default for \"%2\"")
+                    .arg(owner->definition->title.translated(),
+                         target->definition->title.translated()));
+        }
+        return resetValues(defaults);
+    }
     case SettingsSectionReset::ScreenshotOutput:
     case SettingsSectionReset::Translation:
     case SettingsSectionReset::Tray:
@@ -2912,15 +2934,6 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              "global_shortcuts/screenshot_focused_window",
              "global_shortcuts/screenshot_repeat_last_capture",
              "global_shortcuts/open_capture_history", "screenshot/delay_seconds"});
-    case SettingsSectionReset::GlobalMouse: {
-        QMap<QString, QJsonValue> values;
-        for (const auto& setting : globalMouseActionSettings) {
-            const QString key(setting.key);
-            if (storage::ConfigurationSchema::contains(key))
-                values.insert(key, storage::ConfigurationSchema::defaultValue(key));
-        }
-        return resetValues(values);
-    }
     case SettingsSectionReset::OtherShortcuts:
         return resetKeys(
             {"global_shortcuts/radial_menu", "global_shortcuts/global_canvas",

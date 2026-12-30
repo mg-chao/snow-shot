@@ -1777,6 +1777,10 @@
             <translation>Язык %1 недоступен на этом устройстве</translation>
         </message>
         <message>
+            <source>Reset canceled. Change or clear the mouse gesture for "%1" to restore the default for "%2"</source>
+            <translation>Сброс отменён. Чтобы восстановить стандартный жест для действия «%2», измените или удалите жест мыши для действия «%1»</translation>
+        </message>
+        <message>
             <source>The clipboard is unavailable</source>
             <translation>Буфер обмена недоступен</translation>
         </message>

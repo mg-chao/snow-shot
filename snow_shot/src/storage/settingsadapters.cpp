@@ -1455,6 +1455,31 @@ bool isReservedLocalShortcut(QStringView key, const shortcuts::ShortcutBinding& 
     });
 }
 
+std::optional<GlobalMouseConflict> globalMouseConflict(const QMap<QString, QJsonValue>& current,
+                                                       const QMap<QString, QJsonValue>& changes) {
+    const auto prefix = QStringLiteral("global_mouse/");
+    const auto first = changes.lowerBound(prefix);
+    if (first == changes.cend() || !first.key().startsWith(prefix))
+        return std::nullopt;
+
+    // A cloud snapshot may omit keys that have never been assigned.
+    QMap<QString, QJsonValue> bindings;
+    for (const auto* source : {&current, &changes}) {
+        for (auto it = source->lowerBound(prefix);
+             it != source->cend() && it.key().startsWith(prefix); ++it)
+            bindings.insert(it.key(), it.value());
+    }
+    for (auto it = first; it != changes.cend() && it.key().startsWith(prefix); ++it) {
+        if (it.value().toObject().isEmpty())
+            continue;
+        for (auto other = bindings.cbegin(); other != bindings.cend(); ++other) {
+            if (other.key() != it.key() && other.value() == it.value())
+                return GlobalMouseConflict{it.key(), other.key()};
+        }
+    }
+    return std::nullopt;
+}
+
 LocalShortcutValidation validateLocalShortcutChanges(const QMap<QString, QJsonValue>& current,
                                                      const QMap<QString, QJsonValue>& changes,
                                                      LocalShortcutValidationScope scope) {

@@ -8,6 +8,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPointer>
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -139,7 +140,11 @@ struct GlobalMouseManager::Impl {
             const auto binding = globalMouseBinding(
                 action, {value.value(QStringLiteral("activation_key")).toVariant().toStringList(),
                          value.value(QStringLiteral("mouse_button")).toString()});
-            if (binding) {
+            // A loaded or imported profile can already contain duplicate gestures.
+            if (binding && std::ranges::none_of(configuration.bindings, [&](const auto& active) {
+                    return active.button == binding->button &&
+                           active.modifiers == binding->modifiers;
+                })) {
                 configuration.bindings.push_back(*binding);
             }
         }

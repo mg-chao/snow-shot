@@ -761,6 +761,16 @@ bool ConfigurationStore::setValuesImpl(const QMap<QString, QJsonValue>& values,
                            QStringLiteral("Configuration storage is read-only"));
             return false;
         }
+        // Sync validates incoming edits before applying them. Restoring a saved account
+        // profile, like importing a file, must tolerate pre-existing duplicate gestures.
+        if (origin == ConfigurationWriteOrigin::Explicit ||
+            origin == ConfigurationWriteOrigin::Reset) {
+            if (const auto conflict = globalMouseConflict(m_values, normalizedValues)) {
+                locker.unlock();
+                rejectMutation(conflict->key, tr("This mouse operation is already assigned"));
+                return false;
+            }
+        }
         for (auto it = normalizedValues.cbegin(); it != normalizedValues.cend(); ++it) {
             const auto before = m_values.value(it.key());
             previous.insert(it.key(), before);

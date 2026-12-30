@@ -1777,6 +1777,10 @@
             <translation>Language %1 is unavailable on this device</translation>
         </message>
         <message>
+            <source>Reset canceled. Change or clear the mouse gesture for "%1" to restore the default for "%2"</source>
+            <translation>Reset canceled. Change or clear the mouse gesture for "%1" to restore the default for "%2"</translation>
+        </message>
+        <message>
             <source>The clipboard is unavailable</source>
             <translation>The clipboard is unavailable</translation>
         </message>

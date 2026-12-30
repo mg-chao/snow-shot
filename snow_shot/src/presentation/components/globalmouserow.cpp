@@ -3,6 +3,7 @@
 #include "snow_shot/presentation/components/formfields.h"
 
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
+#include "snow_shot/presentation/components/infotooltipicon.h"
 #include "snow_shot/presentation/components/shortcutconfigurationbutton.h"
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/presentation/styles/mainwindowcomponenttoken.h"
@@ -109,12 +110,17 @@ GlobalMouseRow::GlobalMouseRow(const QString& title, settings::SettingsGlobalMou
     m_button = createConfigurationButton(
         colorScheme.metricAlias, custom_outlined_icons::WheelMouse(), COMBINATION_TEXT_MAX_WIDTH);
     m_button->setObjectName(QStringLiteral("globalMouseConfigurationButton"));
-    m_button->setRegistrationStatusTooltipVisible(false);
     connect(m_button, &QAbstractButton::clicked, this, [this]() { openConfigurationDialog(); });
 
     connect(&m_runtimeSession, &settings::SettingsRuntimeSession::globalMousePermissionChanged,
             this, [this] { syncButton(); });
-    setCombination(m_runtimeSession.globalMouseCombination(m_action));
+    // A peer can claim or release this row's gesture without changing its saved value.
+    connect(&m_runtimeSession, &settings::SettingsRuntimeSession::fieldChanged, this,
+            [this](const QString& id) {
+                const auto* field = m_runtimeSession.registry().field(id);
+                if (field && field->kind == settings::SettingsFieldKind::GlobalMouseAction)
+                    syncButton();
+            });
     retranslateUi();
     applyTheme(m_colorScheme);
 }
@@ -126,11 +132,6 @@ void GlobalMouseRow::setTitle(const QString& title) {
         m_titleLabel->setText(m_title);
     }
     retranslateUi();
-}
-
-void GlobalMouseRow::setCombination(const settings::SettingsGlobalMouseCombination& combination) {
-    m_combination = combination;
-    syncButton();
 }
 
 ShortcutConfigurationButton* GlobalMouseRow::configurationButton() const {
@@ -241,14 +242,15 @@ void GlobalMouseRow::openConfigurationDialog() {
     connect(&m_runtimeSession, &settings::SettingsRuntimeSession::fieldChanged, modal,
             [this](const QString&, const settings::SettingsFieldState&) { syncModalValidation(); });
 
+    const auto combination = m_runtimeSession.globalMouseCombination(m_action);
     const settings::SettingsGlobalMouseCombination initial =
-        m_combination.isUnset()
+        combination.isUnset()
 #ifdef Q_OS_MACOS
             ? settings::SettingsGlobalMouseCombination{{QStringLiteral("command")}, {}}
 #else
             ? settings::SettingsGlobalMouseCombination{{QStringLiteral("windows")}, {}}
 #endif
-            : m_combination;
+            : combination;
     modal->setContentWidget(content);
     syncModalText();
     QVariantList initialKeys;
@@ -311,14 +313,21 @@ void GlobalMouseRow::syncButton() {
     if (m_button == nullptr) {
         return;
     }
-    const bool unset = m_combination.isUnset();
-    m_button->setText(combinationLabel(m_combination));
-    m_button->setRegistrationStatus(
-        unset ? snow_shot::presentation::GlobalShortcutStatus::Unset
-        : m_runtimeSession.globalMousePermissionState().status ==
-                snow_shot::presentation::GlobalMousePermissionState::Status::Ready
-            ? snow_shot::presentation::GlobalShortcutStatus::Registered
-            : snow_shot::presentation::GlobalShortcutStatus::Failed);
+    using Status = snow_shot::presentation::GlobalShortcutStatus;
+    using Permission = snow_shot::presentation::GlobalMousePermissionState::Status;
+    const auto combination = m_runtimeSession.globalMouseCombination(m_action);
+    const auto* owner = m_runtimeSession.globalMouseCombinationOwner(m_action, combination);
+    const auto conflict = owner ? tr("This mouse operation is assigned to %1")
+                                      .arg(owner->definition->title.translated())
+                                : QString();
+    const bool ready = m_runtimeSession.globalMousePermissionState().status == Permission::Ready;
+    m_button->setText(combinationLabel(combination));
+    m_button->setRegistrationStatus(combination.isUnset() ? Status::Unset
+                                    : ready && !owner     ? Status::Registered
+                                                          : Status::Failed);
+    m_button->setAccessibleDescription(conflict);
+    m_button->registrationStatusTooltipTrigger()->setTooltipText(conflict);
+    m_button->setRegistrationStatusTooltipVisible(owner != nullptr);
 }
 
 void GlobalMouseRow::syncModalText() {
