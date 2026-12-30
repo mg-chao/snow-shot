@@ -802,9 +802,11 @@ void McpApplicationService::Impl::handle(const ScreenshotMcpRequest& request,
         }
         QMap<QString, quint64> pending;
         QStringList applied;
+        QStringList displaced;
         bool conflict = false;
         const bool accepted = configuration().mutateIfRevision(
-            *expected, [&] { return ports.settings->reset(section->reset); }, &conflict);
+            *expected, [&] { return ports.settings->reset(section->reset, &displaced); },
+            &conflict);
         if (!conflict) {
             for (const auto index : ports.settings->registry().fieldsForReset(section->reset)) {
                 const auto& field = ports.settings->registry().fields().at(index);
@@ -814,6 +816,7 @@ void McpApplicationService::Impl::handle(const ScreenshotMcpRequest& request,
                 else if (state.phase == settings::SettingsWritePhase::Clean)
                     applied.append(field.id);
             }
+            applied.append(displaced);
         }
         auto response = accepted ? reply(request, {{QStringLiteral("applied_fields"),
                                                     QJsonArray::fromStringList(applied)}})
