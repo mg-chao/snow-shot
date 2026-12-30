@@ -136,6 +136,7 @@ class ScreenRecordingAreaWindow final : public QWidget {
     void synchronizeWindowGeometry(const QEvent* geometryEvent = nullptr);
     void scheduleGeometrySynchronization();
     void layoutSelection();
+    void updateCanvasTextBounds();
     void layoutCountdownOverlay();
     void layoutRegionDragHandle();
     void layoutWebcamControl();
