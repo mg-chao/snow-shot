@@ -257,6 +257,10 @@ void applyEntryDescriptionFont(QLabel* label, const styles::ThemeColorScheme& sc
     label->setFont(font);
 }
 
+bool RecordFilter::isEmpty() const {
+    return sources.isEmpty() && !start.isValid() && !end.isValid();
+}
+
 bool RecordFilter::matches(const QVariant& source, const QDateTime& timestamp) const {
     if (!sources.isEmpty() && !sources.contains(source)) {
         return false;

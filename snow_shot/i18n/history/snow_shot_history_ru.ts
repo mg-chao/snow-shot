@@ -2379,6 +2379,10 @@ Files:
             <translation>Обработать изображение</translation>
         </message>
         <message>
+            <source>Quick text selection</source>
+            <translation>Быстрое выделение текста</translation>
+        </message>
+        <message>
             <source>Recognition results</source>
             <translation>Результаты распознавания</translation>
         </message>
@@ -2459,8 +2463,8 @@ Files:
             <translation>Поддерживаемые файлы (%1)</translation>
         </message>
         <message>
-            <source>Text type: %1</source>
-            <translation>Тип текста: %1</translation>
+            <source>Text settings: %1</source>
+            <translation>Настройки текста: %1</translation>
         </message>
         <message>
             <source>The animation could not be played</source>

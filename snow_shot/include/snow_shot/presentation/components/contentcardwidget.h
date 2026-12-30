@@ -11,15 +11,10 @@
 #include <QBrush>
 #include <QStringList>
 
-#include <memory>
-
 class SnowShotApiClient;
 class TranslationPageWidget;
 class QEvent;
 class QPaintEvent;
-class QStackedWidget;
-class SettingsPageWidget;
-class ScreenshotHistoryPageWidget;
 class QWidget;
 namespace snow_shot::presentation::settings {
 class SettingsRuntimeSession;
@@ -41,14 +36,10 @@ class ContentCardWidget final : public QFrame {
     void setCurrentRoute(const QString& route);
     void activateSection(const QString& sectionId);
     void navigateTo(const snow_shot::presentation::settings::SettingsLocation& location);
-    void showGeneralSettings();
-    void showScreenshotSettings();
-    void showTranslation(const QString& text);
+    void ensureInitialPage();
     [[nodiscard]] TranslationPageWidget* translationPage() const;
-    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void setSkinMaskOpacity(qreal opacity);
     void trackHistoryBatchExport(QObject& session);
-    void retranslateUi();
 
   signals:
     void closeWindowRequested();
@@ -86,16 +77,15 @@ class ContentCardWidget final : public QFrame {
     createPage(const snow_shot::presentation::settings::SettingsPageDefinition& definition);
     void destroyActivePage();
     void handleCommand(const snow_shot::presentation::settings::SettingsCommand& command);
+    void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void updateBackgroundBrush();
     void updateHistoryBatchExportActions();
 
     const snow_shot::presentation::settings::SettingsRegistry& m_registry;
     snow_shot::presentation::settings::SettingsRuntimeSession& m_runtimeSession;
     SnowShotApiClient* m_translationClient = nullptr;
-    QStackedWidget* m_stack = nullptr;
     QPointer<QWidget> m_activePage;
     QPointer<QObject> m_historyBatchExport;
-    QString m_activePageId;
     snow_shot::presentation::settings::SettingsLocation m_currentLocation;
     snow_shot::presentation::styles::ThemeColorScheme m_colorScheme;
     QBrush m_backgroundBrush;

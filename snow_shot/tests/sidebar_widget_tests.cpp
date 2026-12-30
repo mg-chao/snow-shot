@@ -13,6 +13,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QFrame>
+#include <QHeaderView>
 #include <QImage>
 #include <QItemSelectionModel>
 #include <QMouseEvent>
@@ -170,8 +171,15 @@ void navigationUsesAntDesignDefaultsAndCollapseTriggerStyle() {
 
     require(!findByStableId(menu->model(), QStringLiteral("/tools/translation")).isValid(),
             "optional translation navigation defaults hidden");
+    const auto selectionModels = menu->findChildren<QItemSelectionModel*>().size();
     sidebar.setCurrentRoute(QStringLiteral("/settings/files-history"));
     menu->setExpanded(findByStableId(menu->model(), QStringLiteral("nav.settings")), false);
+    QEvent languageChange(QEvent::LanguageChange);
+    QApplication::sendEvent(&sidebar, &languageChange);
+    require(menu->currentIndex() ==
+                    findByStableId(menu->model(), QStringLiteral("/settings/files-history")) &&
+                !menu->isExpanded(findByStableId(menu->model(), QStringLiteral("nav.settings"))),
+            "retranslating the menu preserves its selected leaf and collapsed parent");
     require(snow_shot::storage::ExtendedFeaturesSettings().setTranslationPageEnabled(true),
             "enable optional page");
     require(findByStableId(menu->model(), QStringLiteral("/tools/translation")).isValid() &&
@@ -180,8 +188,15 @@ void navigationUsesAntDesignDefaultsAndCollapseTriggerStyle() {
             "live enable preserves unrelated selection and collapsed settings group");
     require(snow_shot::storage::ExtendedFeaturesSettings().setTranslationPageEnabled(false),
             "disable optional page");
+    flushEvents();
     require(!findByStableId(menu->model(), QStringLiteral("/tools/translation")).isValid(),
             "live disable hides navigation again");
+    require(
+        menu->findChildren<QItemSelectionModel*>().size() == selectionModels &&
+            menu->selectionModel()->selectedRows() == QModelIndexList{menu->currentIndex()} &&
+            menu->currentIndex().data(adqt::widgets::AdNavigationMenu::StableIdRole).toString() ==
+                sidebar.currentRoute(),
+        "rebuilding the menu should retain the selection without accumulating selection models");
     const auto menuTokens = menu->componentTokens();
     require(!menuTokens.metrics.itemHeight.has_value() &&
                 !menuTokens.metrics.itemPaddingInline.has_value() &&
@@ -265,8 +280,16 @@ void sidebarBaseLayersUseTopLevelMenuBackground() {
             "sidebar collapse trigger should match top-level menu items and be flush with "
             "the bottom edge");
 
+    const int expandedHeight = menu->height();
+    const auto widthCheck = QObject::connect(
+        inlineView->header(), &QHeaderView::sectionResized, &sidebar, [&](int, int, int width) {
+            require(width == sidebar.width(),
+                    "group changes must not temporarily resize the menu to its preferred width");
+        });
     menu->collapseAll();
     flushEvents();
+    require(menu->height() < expandedHeight && menu->height() == menu->sizeHint().height(),
+            "collapsing groups should shrink the content to its natural height");
     const auto lightSidebarImage = sidebar.grab().toImage();
     const int backgroundSampleX = 12;
     const int emptyAreaSampleY = sidebar.height() - COLLAPSE_TRIGGER_HEIGHT - 12;
@@ -295,6 +318,10 @@ void sidebarBaseLayersUseTopLevelMenuBackground() {
                     darkMenuColors.itemBackground,
             "rendered dark sidebar base layers should match top-level menu items");
 
+    menu->expandAll();
+    flushEvents();
+    require(menu->height() == expandedHeight, "expanding groups must restore the content height");
+    QObject::disconnect(widthCheck);
     sidebar.hide();
     themeManager.setThemeAppearance(ThemeAppearance::Light);
     settings.setSidebarCollapsed(false);
@@ -328,9 +355,12 @@ void collapseButtonSwitchesNavigationMode() {
     require(sidebar.width() < expandedWidth, "collapsed sidebar should be narrower");
     require(settings.sidebarCollapsed(), "collapsed sidebar state should be persisted");
 
+    sidebar.setCurrentRoute(QStringLiteral("/settings/screenshots"));
     QEvent languageChange(QEvent::LanguageChange);
     QCoreApplication::sendEvent(&sidebar, &languageChange);
     flushEvents();
+    require(!menu->isExpanded(findByStableId(menu->model(), QStringLiteral("nav.settings"))),
+            "synchronizing a nested route should not request a popup in collapsed mode");
 
     button->click();
     flushEvents();

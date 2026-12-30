@@ -184,3 +184,36 @@ Changed C++ formatting checks and `git diff --check` also passed. The full test 
 
 Raw results: [before](baselines/settings_page_performance_before.json) and
 [after](baselines/settings_page_performance_after.json).
+
+## Opening the main window on a specific page
+
+The window constructs its shell without a page. An explicit destination goes through
+`ContentCardWidget::navigateTo`. A generic show fills an empty card before the first layout and
+leaves an existing page alone. The initial request uses the default page ID so introductory
+content stays visible. The resolved section ID selects the header tab, including after a language
+change. The card holds a single page and stops forwarding its commands before deferred deletion.
+`snow-shot-main-window-navigation-tests` covers these transitions.
+
+Blank search lists pages directly. The first query builds a snapshot of translated and normalized
+fields. Subsequent queries score those fields in catalog order. Language and runtime label changes
+invalidate the snapshot and refresh an active query immediately. When evaluating changes, measure
+the first query separately from repeated queries and check the order of matching destinations.
+
+Build `snow-shot-main-window-no-skin-performance-benchmark` with the platform's Release
+performance preset. Run the executable once per sample with `QT_QPA_PLATFORM=offscreen`
+and a separate output file for each run. The default route is `screenshots`. Use
+`--route global-hotkeys` for a generic open, `--route screenshot-history` for Screenshot
+history or `--route pin-to-screen-management` for Pin to screen management.
+
+```sh
+build/snow-shot-macos-arm64-performance/snow_shot/snow-shot-main-window-no-skin-performance-benchmark \
+    --route screenshot-history --theme light --output build/history-open.json
+```
+
+Use `first_display_ms` to compare routes. It starts just before window construction and includes
+navigation, showing the requested page and one event-loop pass. It ends before the benchmark
+resizes the window for repeatable render measurements. `construction_ms` includes settings
+runtime setup and ends before navigation. `startup_ms` includes setup, resizing and the first
+explicit render. Each run uses empty temporary storage. For collection scaling, use
+`snow-shot-main-page-performance-benchmark` with its synthetic records. Native presentation and
+thumbnail readiness require separate measurements.

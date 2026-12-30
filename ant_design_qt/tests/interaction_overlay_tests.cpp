@@ -454,7 +454,8 @@ void realControlFocusFollowsScrolling() {
   setMotion(false);
   ScrollFixture fixture(false);
   Control control(fixture.content);
-  control.setGeometry(140, 110, 100, 36);
+  // Leave room for the wider ring even with non-overlay platform scrollbars.
+  control.setGeometry(100, 110, 100, 36);
   QWidget* focusTarget = &control;
   if constexpr (std::is_same_v<Control, AdSelect>) {
     control.setSearchEnabled(true);

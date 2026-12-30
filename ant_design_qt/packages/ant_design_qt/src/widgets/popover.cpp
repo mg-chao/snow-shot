@@ -996,6 +996,14 @@ QWidget* AdPopover::takeContentWidget() {
   return widget;
 }
 
+void AdPopover::setContentAccessibleDescription(const QString& description) {
+  if (contentAccessibleDescription_ == description) {
+    return;
+  }
+  contentAccessibleDescription_ = description;
+  syncAccessibleState();
+}
+
 void AdPopover::setContentFactory(ContentFactory factory, FactoryContentLifetime lifetime) {
   const QPointer<AdPopover> ownerLifetime(this);
   if (isVisible()) {
@@ -1779,7 +1787,8 @@ void AdPopover::syncAccessibleState() {
                      titleWidget_ ? titleWidget_->accessibleDescription() : QString(),
                      contentWidget_ ? contentWidget_->accessibleDescription() : QString()});
   const QString accessibleDescription =
-      firstNonEmpty({text_, contentWidget_ ? contentWidget_->accessibleDescription() : QString(),
+      firstNonEmpty({contentAccessibleDescription_, text_,
+                     contentWidget_ ? contentWidget_->accessibleDescription() : QString(),
                      contentWidget_ ? contentWidget_->accessibleName() : QString(),
                      titleWidget_ ? titleWidget_->accessibleDescription() : QString(),
                      titleWidget_ ? titleWidget_->accessibleName() : QString(), title_});

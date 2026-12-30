@@ -9,15 +9,15 @@ using Tool = ScreenshotTextAnnotationTool;
 
 struct SettingsGuard final {
     snow_shot::storage::PinToScreenSettings settings;
-    QString selection = settings.textSelectionOnRecognitionResults();
+    bool selection = settings.quickTextSelection();
     bool quick = settings.quickAnnotationForSelectedText();
     SettingsGuard() {
-        require(settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
+        require(settings.setQuickTextSelection(true) &&
                     settings.setQuickAnnotationForSelectedText(true),
                 "enable quick annotation on canvas text");
     }
     ~SettingsGuard() {
-        static_cast<void>(settings.setTextSelectionOnRecognitionResults(selection));
+        static_cast<void>(settings.setQuickTextSelection(selection));
         static_cast<void>(settings.setQuickAnnotationForSelectedText(quick));
     }
 };
@@ -414,16 +414,26 @@ void settingsRenderingAndPersistence() {
                 Access::quickTextAnnotations(fixture.window).serialize() == payload &&
                 widgetBackground(fixture.window) == applied,
             "disabling quick annotation hides its tools and retains visible applied styles");
-    require(settings.settings.setTextSelectionOnRecognitionResults(
-                QStringLiteral("only_when_displayed")) &&
-                Access::quickTextAnnotations(fixture.window).serialize() == payload &&
-                widgetBackground(fixture.window) == applied,
-            "changing text selection policy preserves selected-text annotations");
-    require(settings.settings.setTextSelectionOnRecognitionResults(QStringLiteral("always")) &&
-                settings.settings.setQuickAnnotationForSelectedText(true),
-            "restore canvas quick annotation availability");
+    require(settings.settings.setQuickTextSelection(false) &&
+                Access::hiddenSelection(fixture.window),
+            "changing the default leaves the existing pin selectable");
     fixture.content->clearTextSelection();
     fixture.drag();
+    require(!fixture.selection().empty() && !fixture.toolbarVisible(),
+            "quick selection still works with annotation disabled");
+    require(settings.settings.setQuickAnnotationForSelectedText(true) && fixture.toolbarVisible(),
+            "an existing selection can be annotated even when the default for new pins is off");
+    auto* quick = pinnedQuickTextSelectionAction(fixture.window);
+    quick->trigger();
+    require(!Access::hiddenSelection(fixture.window) && fixture.toolbar() == nullptr &&
+                Access::quickTextAnnotations(fixture.window).serialize() == payload &&
+                widgetBackground(fixture.window) == applied,
+            "disabling quick selection hides the toolbar and preserves existing annotations");
+    quick->trigger();
+    fixture.content->clearTextSelection();
+    fixture.drag();
+    require(fixture.toolbarVisible() && !settings.settings.quickTextSelection(),
+            "the toolbar follows the local checkbox when the global default is off");
     Access::editSelectionOffscreen(fixture.window, true);
     require(Access::annotationMode(fixture.window) && fixture.toolbar() == nullptr &&
                 widgetBackground(fixture.window) == pristine &&
@@ -442,6 +452,7 @@ void settingsRenderingAndPersistence() {
     auto restoredConfig = fixture.config;
     restoredConfig.restorePersistentState = true;
     restoredConfig.persistedTextAnnotations = record.textAnnotations;
+    restoredConfig.persistedQuickTextSelection = record.quickTextSelection;
     ScreenshotPinnedWindow restored;
     Access::hiddenSelectionOffscreen(restored, restoredConfig);
     require(Access::quickTextAnnotations(restored).serialize() == payload &&

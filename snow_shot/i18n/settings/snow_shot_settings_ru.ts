@@ -1949,10 +1949,6 @@
             <translation>Разрешать изменять размер выделенной области, потянув за её края, когда активны инструменты, отличные от перемещения</translation>
         </message>
         <message>
-            <source>Always</source>
-            <translation>Всегда</translation>
-        </message>
-        <message>
             <source>Always hide</source>
             <translation>Всегда скрывать</translation>
         </message>
@@ -1983,10 +1979,6 @@
         <message>
             <source>Animated images</source>
             <translation>Анимированные изображения</translation>
-        </message>
-        <message>
-            <source>Annotate selected canvas text when text selection is set to always</source>
-            <translation>Аннотировать выделенный текст на холсте, если для выделения текста выбрано «Всегда»</translation>
         </message>
         <message>
             <source>Annotation</source>
@@ -2585,10 +2577,6 @@
             <translation>Выберите действие среднего щелчка по значку в трее</translation>
         </message>
         <message>
-            <source>Choose when recognized text can be selected on pinned screenshots</source>
-            <translation>Выберите, когда распознанный текст можно выделять на закреплённых скриншотах</translation>
-        </message>
-        <message>
             <source>Choose when to play the shutter sound</source>
             <translation>Выберите, когда воспроизводить звук затвора</translation>
         </message>
@@ -3167,6 +3155,10 @@
         <message>
             <source>Drag screenshot tools to reorder them or stack them in the same toolbar position</source>
             <translation>Перетаскивайте инструменты скриншота, чтобы изменить порядок или сложить их в одну позицию панели</translation>
+        </message>
+        <message>
+            <source>Drag to select text directly in a pinned window even when recognition results are hidden.</source>
+            <translation>Выделяйте текст мышью прямо в закреплённом окне, даже когда результаты распознавания скрыты</translation>
         </message>
         <message>
             <source>Drag tools to reorder, group, or hide them on the floating toolbar</source>
@@ -4145,10 +4137,6 @@
             <translation>Отключено</translation>
         </message>
         <message>
-            <source>Only when displayed</source>
-            <translation>Только при отображении</translation>
-        </message>
-        <message>
             <source>Opacity</source>
             <translation>Непрозрачность</translation>
         </message>
@@ -4499,6 +4487,10 @@
         <message>
             <source>Quick selection modification</source>
             <translation>Быстрое изменение выделения</translation>
+        </message>
+        <message>
+            <source>Quick text selection</source>
+            <translation>Быстрое выделение текста</translation>
         </message>
         <message>
             <source>Rapidly drag a pinned window back and forth to show hidden pinned windows in the current group, or hide the other pinned windows when none are hidden</source>
@@ -5365,6 +5357,10 @@
             <translation>Показывать кнопки разметок и закрытия в правом верхнем углу закреплённых окон</translation>
         </message>
         <message>
+            <source>Show the annotation toolbar when you select text with recognition results hidden</source>
+            <translation>Показывать панель разметки при выделении текста, когда результаты распознавания скрыты</translation>
+        </message>
+        <message>
             <source>Show the application icon and menu in the system tray</source>
             <translation>Показывать значок приложения и меню в системном трее</translation>
         </message>
@@ -5683,10 +5679,6 @@
         <message>
             <source>Text recognition output settings</source>
             <translation>Настройки вывода распознавания текста</translation>
-        </message>
-        <message>
-            <source>Text selection on recognition results</source>
-            <translation>Выделение текста в результатах распознавания</translation>
         </message>
         <message>
             <source>Text style</source>

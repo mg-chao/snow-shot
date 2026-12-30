@@ -264,6 +264,7 @@ class ScreenshotPinnedWindow final : public QWidget {
         QByteArray persistedRecognitionResults;
         QByteArray persistedTextAnnotations;
         std::optional<snow_shot::storage::PinnedTextType> persistedTextType;
+        std::optional<bool> persistedQuickTextSelection;
         bool persistedRecognitionVisible = false;
         bool persistedTranslationVisible = false;
         std::function<void(const snow_shot::storage::PinnedWindowRecord&)> persistenceWriter;
@@ -675,7 +676,7 @@ class ScreenshotPinnedWindow final : public QWidget {
                                  std::optional<Transition> openToolbar = Transition::Animated);
     void toggleTextRecognitionResults();
     void copyRecognizedText();
-    void initializeTextType(const Config& config);
+    void initializeTextSettings(const Config& config);
     void updateTextType(snow_shot::storage::PinnedTextType type);
     void setTextType(snow_shot::storage::PinnedTextType type);
     enum class TextDisplaySource { User, Capture, Restore, Crop };
@@ -1067,8 +1068,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     QPointer<adqt::widgets::AdContextMenu> m_batchActionsMenu;
     QPointer<QAction> m_groupMenuAction;
     QPointer<QAction> m_ocrAction;
-    QPointer<QAction> m_textTypeAction;
+    QPointer<QAction> m_textSettingsAction;
     QPointer<QActionGroup> m_textTypeActions;
+    QPointer<QAction> m_quickTextSelectionAction;
     QPointer<QAction> m_applyCropAction;
     QPointer<QAction> m_cancelCropAction;
     QPointer<QAction> m_drawingAction;
@@ -1225,6 +1227,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool m_ocrSupported = false;
     bool m_formattedTextAvailable = false;
     bool m_ocrMode = false;
+    bool m_quickTextSelection = false;
     bool m_hiddenTextSelection = false;
     std::optional<TextDisplaySource> m_initialTextDisplay;
     bool m_selectionPromptPending = false;

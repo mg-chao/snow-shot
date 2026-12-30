@@ -739,6 +739,8 @@ QJsonObject recordToJson(const PinnedWindowRecord& record, const QJsonObject& pa
         {QStringLiteral("border_appearance"), borderAppearanceToJson(record.borderAppearance)},
         {QStringLiteral("checkerboard_enabled"),
          record.checkerboardEnabled ? QJsonValue(*record.checkerboardEnabled) : QJsonValue()},
+        {QStringLiteral("quick_text_selection"),
+         record.quickTextSelection ? QJsonValue(*record.quickTextSelection) : QJsonValue()},
         {QStringLiteral("recognition_visible"), record.recognitionVisible},
         {QStringLiteral("translation_visible"), record.translationVisible},
         {QStringLiteral("text_type"), record.textType == PinnedTextType::TranslationResults
@@ -1431,6 +1433,9 @@ bool parseRecord(const QJsonObject& object, const QString& root, PinnedWindowRec
         record.clickThroughMode = false;
         record.lockedMode = false;
     }
+    const QJsonValue quickTextSelection = object.value(QStringLiteral("quick_text_selection"));
+    if (quickTextSelection.isBool())
+        record.quickTextSelection = quickTextSelection.toBool();
     record.recognitionVisible = object.value(QStringLiteral("recognition_visible")).toBool(false);
     record.translationVisible = object.value(QStringLiteral("translation_visible")).toBool(false);
     const QJsonValue textType = object.value(QStringLiteral("text_type"));

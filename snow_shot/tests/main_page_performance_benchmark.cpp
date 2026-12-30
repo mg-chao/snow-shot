@@ -122,8 +122,8 @@ int main(int argc, char** argv) {
         return 2;
 #endif
     const auto args = app.arguments();
-    const int outputIndex = args.indexOf(QStringLiteral("--output"));
-    const int samplesIndex = args.indexOf(QStringLiteral("--samples"));
+    const auto outputIndex = args.indexOf(QStringLiteral("--output"));
+    const auto samplesIndex = args.indexOf(QStringLiteral("--samples"));
     const int samples = samplesIndex >= 0 ? args.value(samplesIndex + 1).toInt() : 11;
     if (samples < 3 || outputIndex < 0 || args.value(outputIndex + 1).isEmpty()) {
         std::cerr << "Usage: main page benchmark --output result.json [--samples 11]\n";

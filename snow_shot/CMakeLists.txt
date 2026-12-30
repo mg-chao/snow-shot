@@ -3628,6 +3628,12 @@ if(SNOW_SHOT_BUILD_TESTS)
     endif()
     snow_shot_import_offscreen_platform(snow-shot-main-window-font-tests)
     add_test(NAME snow-shot-main-window-font-tests COMMAND snow-shot-main-window-font-tests)
+    add_test(NAME snow-shot-main-window-navigation-tests
+        COMMAND snow-shot-main-window-font-tests --initial-navigation-only -platform offscreen)
+    set_tests_properties(snow-shot-main-window-navigation-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-translation-navigation-tests
         COMMAND snow-shot-main-window-font-tests --translation-navigation-only)
     set_tests_properties(snow-shot-translation-navigation-tests PROPERTIES

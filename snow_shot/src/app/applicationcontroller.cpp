@@ -185,9 +185,9 @@ class ApplicationController::Impl {
                          [this](const QString& action) { dispatchFloatingAction(action); });
         QObject::connect(&floatingToolbar,
                          &presentation::FloatingToolbarController::customizeRequested, &q, [this] {
-                             ensureMainWindow().showSettingsLocation(
-                                 QStringLiteral("desktop-tools"),
-                                 QStringLiteral("floating-toolbar"));
+                             ensureMainWindow().showLocation({QStringLiteral("desktop-tools"),
+                                                              QStringLiteral("floating-toolbar"),
+                                                              {}});
                          });
         QObject::connect(
             &floatingToolbar, &presentation::FloatingToolbarController::contentDropped, &q,
@@ -408,7 +408,7 @@ class ApplicationController::Impl {
         auto* accountSession = AccountSessionService::forClient(translationClient.get());
         QObject::connect(accountSession, &AccountSessionService::registrationActivated, &q, [this] {
             static_cast<void>(actionGate.dispatch(
-                [this] { ensureMainWindow().showSettingsLocation(QStringLiteral("account")); }));
+                [this] { ensureMainWindow().showLocation({QStringLiteral("account"), {}, {}}); }));
         });
         translationService = &translation::TranslationService::forClient(
             *translationClient, applicationStorage.configuration(),
@@ -1307,8 +1307,8 @@ class ApplicationController::Impl {
                 if (page.isEmpty())
                     ensureMainWindow().showScreenshotSettings();
                 else if (settingsRegistry->catalog().page(page))
-                    ensureMainWindow().showSettingsLocation(
-                        page, params.value(QStringLiteral("section_id")).toString());
+                    ensureMainWindow().showLocation(
+                        {page, params.value(QStringLiteral("section_id")).toString(), {}});
                 else
                     return false;
             } else if (action == u"restart") {

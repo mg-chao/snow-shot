@@ -122,6 +122,7 @@ struct PinnedWindowRecord final {
     QByteArray recognitionResults;
     QByteArray textAnnotations;
     PinnedTextType textType = PinnedTextType::RecognitionResults;
+    std::optional<bool> quickTextSelection;
     bool recognitionVisible = false;
     bool translationVisible = false;
     QDateTime updatedUtc;

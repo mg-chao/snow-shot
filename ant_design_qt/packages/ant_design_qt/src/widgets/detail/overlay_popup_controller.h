@@ -238,7 +238,8 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
   bool triggerPressActive_ = false;
   bool triggerKeyPressActive_ = false;
   bool closingFromHost_ = false;
-  bool updatingPopupVisible_ = false;
+  enum class VisibilityPhase { Idle, PreparingToOpen, Applying };
+  VisibilityPhase visibilityPhase_ = VisibilityPhase::Idle;
   bool applyingSurfaceVisibility_ = false;
   std::optional<bool> pendingPopupVisible_;
   bool pendingPopupVisibleEmitSignal_ = false;

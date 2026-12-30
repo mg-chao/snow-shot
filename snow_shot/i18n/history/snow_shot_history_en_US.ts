@@ -2368,6 +2368,10 @@ Files:
             <translation>Process image</translation>
         </message>
         <message>
+            <source>Quick text selection</source>
+            <translation>Quick text selection</translation>
+        </message>
+        <message>
             <source>Recognition results</source>
             <translation>Recognition results</translation>
         </message>
@@ -2447,8 +2451,8 @@ Files:
             <translation>Supported files (%1)</translation>
         </message>
         <message>
-            <source>Text type: %1</source>
-            <translation>Text type: %1</translation>
+            <source>Text settings: %1</source>
+            <translation>Text settings: %1</translation>
         </message>
         <message>
             <source>The animation could not be played</source>

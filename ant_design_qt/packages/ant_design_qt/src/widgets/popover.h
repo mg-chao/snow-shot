@@ -186,6 +186,9 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   void setContentWidget(QWidget* widget);
   QWidget* takeContentWidget();
 
+  // Describes custom content on the trigger even before a factory builds its widget.
+  void setContentAccessibleDescription(const QString& description);
+
   ContentFactory contentFactory() const { return contentFactory_; }
   void setContentFactory(ContentFactory factory,
                          FactoryContentLifetime lifetime = FactoryContentLifetime::Retained);
@@ -386,6 +389,7 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   QPointer<QWidget> contentWidget_;
   QMetaObject::Connection titleWidgetDestroyedConnection_;
   QMetaObject::Connection contentWidgetDestroyedConnection_;
+  QString contentAccessibleDescription_;
   ContentFactory contentFactory_;
   FactoryContentLifetime factoryContentLifetime_ = FactoryContentLifetime::Retained;
   bool updatingFactoryContent_ = false;
