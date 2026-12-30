@@ -1,5 +1,8 @@
+#include "snow_shot/platform/applicationpath.h"
 #include "snow_shot/platform/focusedfullscreenwindow.h"
+#include "../src/platform/focusedwindowrules_p.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/focusedinputcontroller.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -8,8 +11,11 @@
 #include <QEventLoop>
 #include <QHash>
 #include <QFile>
+#include <QJsonArray>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSignalBlocker>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -21,7 +27,6 @@
 #endif
 #include <windows.h>
 #include <dwmapi.h>
-#include "../src/platform/windows/focusedfullscreenwindow_p.h"
 #include "../src/platform/windows/globalshortcutbackend_p.h"
 #endif
 
@@ -33,7 +38,16 @@
 
 namespace {
 using namespace snow_shot::presentation;
+using snow_shot::platform::FocusedWindowMonitor;
+using snow_shot::platform::FocusedWindowObserver;
+using snow_shot::platform::FocusedWindowRules;
+using snow_shot::platform::FullscreenWindowFilter;
+using snow_shot::platform::WindowMatch;
 namespace shortcuts = snow_shot::shortcuts;
+
+WindowMatch windowMatch(bool matched) {
+    return matched ? WindowMatch::Matched : WindowMatch::Unmatched;
+}
 
 constexpr std::array ALL_ACTIONS{
     GlobalShortcutAction::Screenshot,
@@ -73,7 +87,7 @@ constexpr std::array ALL_ACTIONS{
     GlobalShortcutAction::HideShowAllWindows,
     GlobalShortcutAction::ToggleGlobalShortcuts,
     GlobalShortcutAction::ToggleGlobalMouse,
-    GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
+    GlobalShortcutAction::ToggleFocusedWindowRules,
 };
 
 void require(bool condition, const char* message) {
@@ -127,124 +141,6 @@ class FakeBackend final : public GlobalShortcutBackend {
 };
 
 #ifdef Q_OS_WIN
-void windowsFullscreenMatchesMonitorBounds() {
-    using snow_shot::platform::windows::detail::FullscreenWindowQueries;
-    using snow_shot::platform::windows::detail::matchesFullscreenWindow;
-
-    for (const RECT& monitor : {RECT{0, 0, 1920, 1080}, RECT{-2560, -320, 0, 1120}}) {
-        RECT window = monitor;
-        bool windowAvailable = true;
-        bool visibleFrameAvailable = false;
-        int visibleFrameQueries = 0;
-        const FullscreenWindowQueries queries{
-            .windowBounds =
-                [&](RECT& bounds) {
-                    bounds = window;
-                    return windowAvailable;
-                },
-            .visibleFrameBounds =
-                [&](RECT& bounds) {
-                    ++visibleFrameQueries;
-                    bounds = monitor;
-                    return visibleFrameAvailable;
-                },
-        };
-        const auto matches = [&](LONG_PTR style) {
-            return matchesFullscreenWindow(style, monitor, false, queries);
-        };
-
-        require(matches(WS_POPUP) && visibleFrameQueries == 0,
-                "use matching window bounds without requesting the visible frame");
-        require(matches(WS_POPUP | WS_MAXIMIZE), "allow a maximized borderless fullscreen window");
-        require(!matches(WS_BORDER | WS_MAXIMIZE),
-                "reject a maximized bordered window even when it fills the monitor");
-
-        window = {monitor.left - 2, monitor.top + 2, monitor.right + 2, monitor.bottom - 2};
-        require(matches(WS_POPUP), "allow a two-pixel difference on all four monitor edges");
-        for (const auto edge : {&RECT::left, &RECT::top, &RECT::right, &RECT::bottom}) {
-            window = monitor;
-            window.*edge += 3;
-            require(!matches(WS_POPUP), "reject any edge outside the two-pixel tolerance");
-        }
-        window = {monitor.left, monitor.top, monitor.right, monitor.bottom - 40};
-        require(!matches(WS_POPUP), "reject a window that only fills the monitor work area");
-
-        visibleFrameAvailable = true;
-        window = {monitor.left - 8, monitor.top, monitor.right + 8, monitor.bottom + 8};
-        require(matches(WS_POPUP), "use the visible frame when resize borders extend beyond it");
-        windowAvailable = false;
-        require(matches(WS_POPUP),
-                "use the visible frame when the window rectangle is unavailable");
-        visibleFrameAvailable = false;
-        require(!matches(WS_POPUP), "require at least one available rectangle to match");
-    }
-}
-
-void windowsFullscreenGameFallbackFollowsWindowFilter() {
-    using snow_shot::platform::windows::detail::FullscreenWindowQueries;
-    using snow_shot::platform::windows::detail::matchesFullscreenWindow;
-
-    constexpr RECT monitor{0, 0, 1920, 1080};
-    RECT window = monitor;
-    bool knownGame = false;
-    HRESULT result = S_OK;
-    QUERY_USER_NOTIFICATION_STATE state = QUNS_RUNNING_D3D_FULL_SCREEN;
-    int gameQueries = 0;
-    int shellQueries = 0;
-    const FullscreenWindowQueries queries{
-        .windowBounds =
-            [&](RECT& bounds) {
-                bounds = window;
-                return true;
-            },
-        .visibleFrameBounds = [](RECT&) { return false; },
-        .isKnownGame =
-            [&] {
-                ++gameQueries;
-                return knownGame;
-            },
-        .notificationState =
-            [&](QUERY_USER_NOTIFICATION_STATE* queriedState) {
-                ++shellQueries;
-                *queriedState = state;
-                return result;
-            },
-    };
-    const auto matches = [&](bool gamesOnly, LONG_PTR style = WS_POPUP) {
-        gameQueries = 0;
-        shellQueries = 0;
-        return matchesFullscreenWindow(style, monitor, gamesOnly, queries);
-    };
-
-    window.bottom -= 3;
-    require(!matches(true) && gameQueries == 0 && shellQueries == 0,
-            "require fullscreen geometry before checking any game signals");
-    window = monitor;
-    require(!matches(true, WS_BORDER | WS_MAXIMIZE) && gameQueries == 0 && shellQueries == 0,
-            "the exclusive Direct3D state cannot admit a regular maximized window");
-    require(matches(false) && gameQueries == 0 && shellQueries == 0,
-            "all-window fullscreen mode skips both game checks");
-
-    knownGame = true;
-    state = QUNS_ACCEPTS_NOTIFICATIONS;
-    require(matches(true) && gameQueries == 1 && shellQueries == 0,
-            "a known borderless game does not need the exclusive Direct3D signal");
-
-    knownGame = false;
-    for (const auto otherState : {QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_PRESENTATION_MODE}) {
-        state = otherState;
-        require(!matches(true) && gameQueries == 1 && shellQueries == 1,
-                "only exclusive Direct3D is sufficient when the game is unknown");
-    }
-    state = QUNS_RUNNING_D3D_FULL_SCREEN;
-    result = E_FAIL;
-    require(!matches(true) && gameQueries == 1 && shellQueries == 1,
-            "a failed shell query cannot identify a game");
-    result = S_OK;
-    require(matches(true) && gameQueries == 1 && shellQueries == 1,
-            "the exclusive Direct3D state identifies an otherwise unknown fullscreen game");
-}
-
 bool activateNativeFixtureWindow(HWND window) {
     const DWORD currentThread = GetCurrentThreadId();
     const DWORD foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
@@ -312,32 +208,53 @@ int runNativeFullscreenFixture() {
 
 bool nativeInputSuppressionFollowsFocus(HWND fullscreenWindow, HWND maximizedWindow) {
     const snow_shot::storage::GlobalShortcutSettings settings;
-    if (!settings.setDisableOnFocusedFullscreenWindow(true) ||
+    if (!settings.setFocusedWindowRulesEnabled(true) ||
         !settings.setFullscreenWindowFilter(QStringLiteral("all_windows")) ||
-        !settings.setFullscreenDisableScope(
+        !settings.setWindowDisableScope(
             {QStringLiteral("global_shortcuts"), QStringLiteral("global_mouse")})) {
         return false;
     }
 
     bool mouseSuppressed = false;
-    GlobalShortcutManager manager(std::make_unique<FakeBackend>());
-    QObject::connect(&manager, &GlobalShortcutManager::focusedFullscreenMouseSuppressionChanged,
-                     &manager, [&](bool active) { mouseSuppressed = active; });
+    FocusedWindowMonitor monitor;
+    FocusedInputController focus(monitor);
+    GlobalShortcutManager manager(std::make_unique<FakeBackend>(), &focus);
+    QObject::connect(&focus, &FocusedInputController::mouseSuppressionChanged, &manager,
+                     [&](bool active) { mouseSuppressed = active; });
+    focus.initialize();
     manager.initialize();
     if (!manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}))
         return false;
 
-    const auto suppressionMatches = [&](HWND window, bool expected) {
-        if (!activateNativeFixtureWindow(window))
-            return false;
-        manager.refreshFocusedFullscreenState();
+    // Only native events may satisfy this probe, even on a slow machine.
+    const QSignalBlocker blockPoll(monitor.findChild<QTimer*>(QStringLiteral("focusedWindowPoll")));
+    const auto suppressionMatches = [&](bool expected) {
+        if (focus.shortcutsSuppressed() != expected) {
+            QEventLoop loop;
+            QObject::connect(&focus, &FocusedInputController::shortcutSuppressionChanged, &loop,
+                             &QEventLoop::quit);
+            QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
         const auto bindings = manager.state(GlobalShortcutAction::Screenshot).bindings;
-        return manager.focusedFullscreenSuppressionActive() == expected &&
-               mouseSuppressed == expected && !bindings.isEmpty() &&
-               bindings.first().registered == !expected;
+        return focus.shortcutsSuppressed() == expected && mouseSuppressed == expected &&
+               !bindings.isEmpty() && bindings.first().registered == !expected;
     };
-    return IsZoomed(maximizedWindow) != 0 && suppressionMatches(fullscreenWindow, true) &&
-           suppressionMatches(maximizedWindow, false) && suppressionMatches(fullscreenWindow, true);
+    if (!IsZoomed(maximizedWindow) || !suppressionMatches(true) ||
+        !activateNativeFixtureWindow(maximizedWindow) || !suppressionMatches(false) ||
+        !activateNativeFixtureWindow(fullscreenWindow) || !suppressionMatches(true))
+        return false;
+
+    RECT bounds{};
+    if (!GetWindowRect(fullscreenWindow, &bounds))
+        return false;
+    const auto resize = [&](int inset) {
+        return SetWindowPos(fullscreenWindow, nullptr, 0, 0, bounds.right - bounds.left - inset,
+                            bounds.bottom - bounds.top - inset,
+                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER) &&
+               suppressionMatches(inset == 0) && GetForegroundWindow() == fullscreenWindow;
+    };
+    return resize(100) && resize(0);
 }
 
 bool nativeFullscreenGameClassificationProbe() {
@@ -371,10 +288,20 @@ bool nativeFullscreenGameClassificationProbe() {
         correct ? reinterpret_cast<HWND>(static_cast<quintptr>(handles[1].toULongLong())) : nullptr;
     correct = correct && IsWindow(window) != 0 && IsWindow(maximizedWindow) != 0;
     if (correct) {
+        using snow_shot::platform::applicationPathKey;
+        const auto matches = [](const FocusedWindowRules& rules) {
+            return snow_shot::platform::createFocusedWindowMatcher()(rules) == WindowMatch::Matched;
+        };
+        const FocusedWindowRules all{FullscreenWindowFilter::AllWindows, {}};
+        const FocusedWindowRules games{FullscreenWindowFilter::GameWindows, {}};
+        const FocusedWindowRules listed{FullscreenWindowFilter::None,
+                                        {applicationPathKey(fixturePath)}};
+        const FocusedWindowRules other{FullscreenWindowFilter::None,
+                                       {applicationPathKey(original)}};
         const bool focused = activateNativeFixtureWindow(window);
-        const bool fullscreen = snow_shot::platform::focusedFullscreenWindowExists();
-        const bool initiallyGame = snow_shot::platform::focusedFullscreenGameWindowExists();
-        correct = focused && fullscreen && !initiallyGame;
+        const bool fullscreen = matches(all);
+        const bool initiallyGame = matches(games);
+        correct = focused && fullscreen && !initiallyGame && matches(listed) && !matches(other);
         if (!correct)
             std::cerr << "Fixture admission: focused=" << focused << " fullscreen=" << fullscreen
                       << " game=" << initiallyGame << '\n';
@@ -384,16 +311,16 @@ bool nativeFullscreenGameClassificationProbe() {
         const bool written =
             config.open(QIODevice::WriteOnly) && config.write(declaration) == declaration.size();
         config.close();
-        const bool declaredGame = snow_shot::platform::focusedFullscreenGameWindowExists();
+        const bool declaredGame = matches(games);
         correct = correct && written && declaredGame;
         if (!written || !declaredGame)
             std::cerr << "Declared game: written=" << written << " game=" << declaredGame << '\n';
         correct = config.remove() && correct;
-        correct = correct && snow_shot::platform::focusedFullscreenWindowExists() &&
-                  !snow_shot::platform::focusedFullscreenGameWindowExists();
+        correct = correct && matches(all) && !matches(games) &&
+                  activateNativeFixtureWindow(maximizedWindow) && !matches(all) &&
+                  matches(listed) && !matches(other) && activateNativeFixtureWindow(window);
         if (correct && !nativeInputSuppressionFollowsFocus(window, maximizedWindow)) {
-            std::cerr << "input suppression must follow focus between fullscreen and maximized "
-                         "windows\n";
+            std::cerr << "input suppression must follow native focus and size changes\n";
             correct = false;
         }
         PostMessageW(window, WM_CLOSE, 0, 0);
@@ -452,7 +379,7 @@ void remoteBindingsReconcileAsOneConfiguration() {
     const shortcuts::ShortcutBindingList secondBindings{QStringLiteral("Ctrl+Shift+F16")};
     auto backend = std::make_unique<FakeBackend>();
     auto* native = backend.get();
-    GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::move(backend));
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(first, firstBindings) &&
@@ -470,8 +397,16 @@ void remoteBindingsReconcileAsOneConfiguration() {
 
     manager.setGlobalShortcutsEnabled(false);
     const int disabledRegistrationCalls = native->registerCalls;
+    const auto observeSwap = QObject::connect(
+        &manager, &GlobalShortcutManager::stateChanged, &manager,
+        [&](GlobalShortcutAction action, const auto&) {
+            if (action == first)
+                require(manager.state(second).shortcuts == firstBindings,
+                        "the first notification must expose both final shortcut owners");
+        });
     require(store.setCloudSyncState({}, swap) && native->registerCalls == disabledRegistrationCalls,
             "remote bindings stay unregistered while global shortcuts are disabled");
+    QObject::disconnect(observeSwap);
     requireDisabled(manager, first, secondBindings);
     requireDisabled(manager, second, firstBindings);
 
@@ -484,6 +419,69 @@ void remoteBindingsReconcileAsOneConfiguration() {
                 manager.state(second).status == GlobalShortcutStatus::Registered,
             "external ownership leaves the cloud binding configured and independent bindings live");
     clearAll(manager);
+}
+
+void focusAndBindingChangesReconcileTogether() {
+    constexpr auto action = GlobalShortcutAction::ScreenshotDelay;
+    const auto enabled = QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window");
+    const auto key = QStringLiteral("global_shortcuts/screenshot_delay");
+    const shortcuts::ShortcutBindingList original{QStringLiteral("Ctrl+Shift+F15")};
+    const shortcuts::ShortcutBindingList replacement{QStringLiteral("Ctrl+Shift+F16")};
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto previous = store.value(enabled);
+    require(store.setValue(enabled, true), "start with shortcuts suppressed");
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [](const auto&) { return WindowMatch::Matched; });
+    auto backend = std::make_unique<FakeBackend>();
+    auto* native = backend.get();
+    GlobalShortcutManager manager(std::move(backend), &focus);
+    focus.initialize();
+    manager.initialize();
+    clearAll(manager);
+    require(manager.setShortcuts(action, original), "assign a suppressed shortcut");
+    requireDisabled(manager, action, original);
+
+    QList<GlobalShortcutStatus> transitions;
+    QObject::connect(&manager, &GlobalShortcutManager::stateChanged, &manager,
+                     [&](GlobalShortcutAction changed, const auto& state) {
+                         if (changed == action)
+                             transitions.append(state.status);
+                     });
+    native->registerCalls = native->unregisterCalls = 0;
+    require(store.setCloudSyncState({}, {{enabled, false}, {key, QJsonArray{}}}) &&
+                transitions == QList{GlobalShortcutStatus::Unset} && !native->registerCalls &&
+                !native->unregisterCalls,
+            "releasing suppression and clearing a binding must never register the old shortcut");
+
+    require(store.setValues({{enabled, true}, {key, shortcuts::shortcutBindingsToJson(original)}}),
+            "restore suppression and the original binding together");
+    requireDisabled(manager, action, original);
+    transitions.clear();
+    const auto replacementKey = replacement.first().portableText;
+    native->failures.insert(replacementKey, {false, GlobalShortcutFailureReason::AlreadyInUse, 1});
+    require(store.setValues(
+                {{enabled, false}, {key, shortcuts::shortcutBindingsToJson(replacement)}}) &&
+                transitions == QList{GlobalShortcutStatus::Failed} && native->registerCalls == 1 &&
+                !native->unregisterCalls,
+            "one explicit mixed edit must attempt only the final binding, exactly once");
+    native->failures.clear();
+    require(manager.setShortcuts(action, replacement) && native->registerCalls == 2 &&
+                registrationId(*native, replacementKey),
+            "a subsequent explicit edit of the same binding can retry the failed registration");
+
+    require(store.setValue(enabled, true), "suppress before importing a snapshot");
+    auto snapshot = store.snapshot();
+    snapshot.insert(enabled, false);
+    snapshot.remove(key);
+    // The store reports supplied keys and restored defaults separately for a single import.
+    const QSet<QString> supplied{enabled};
+    transitions.clear();
+    native->registerCalls = native->unregisterCalls = 0;
+    require(store.applySnapshot(snapshot, 0, &supplied) &&
+                transitions == QList{GlobalShortcutStatus::Unset} && !native->registerCalls &&
+                !native->unregisterCalls,
+            "the two import notifications must expose only the final shortcut assignment");
+    require(store.setValue(enabled, previous), "restore focus settings after mixed edits");
 }
 
 void screenshotQuickActionShortcutsRegisterActivateAndPersist() {
@@ -500,7 +498,7 @@ void screenshotQuickActionShortcutsRegisterActivateAndPersist() {
     {
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(backend));
         manager.initialize();
         clearAll(manager);
         QVector<GlobalShortcutAction> activated;
@@ -524,13 +522,13 @@ void screenshotQuickActionShortcutsRegisterActivateAndPersist() {
         require(!manager.validateShortcut(actions[1], bindings[0].first()).supported,
                 "screenshot actions participate in global hotkey conflict detection");
     }
-    GlobalShortcutManager restored(std::make_unique<FakeBackend>(), nullptr, [] { return false; });
+    GlobalShortcutManager restored(std::make_unique<FakeBackend>());
     restored.initialize();
-    const snow_shot::storage::ShortcutSettings settings;
-    require(settings.screenshotScrolling() == bindings[0] &&
-                settings.screenshotSave() == bindings[1] &&
-                settings.screenshotQuickSave() == bindings[2] &&
-                settings.screenshotPinWindowToScreen() == bindings[3],
+    const snow_shot::storage::GlobalShortcutSettings settings;
+    require(settings.bindings(GlobalShortcutAction::ScreenshotScrolling) == bindings[0] &&
+                settings.bindings(GlobalShortcutAction::ScreenshotSave) == bindings[1] &&
+                settings.bindings(GlobalShortcutAction::ScreenshotQuickSave) == bindings[2] &&
+                settings.bindings(GlobalShortcutAction::ScreenshotPinWindowToScreen) == bindings[3],
             "screenshot actions persist under distinct settings keys");
     for (std::size_t i = 0; i < actions.size(); ++i) {
         require(restored.state(actions[i]).shortcuts == bindings[i] &&
@@ -549,7 +547,7 @@ void switchGroupShortcutPersistsAndReportsBinding() {
     {
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(backend));
         manager.initialize();
         require(manager.state(action).shortcuts.isEmpty(), "switcher starts unset");
         require(manager.setShortcuts(action, keys), "set both switcher bindings");
@@ -573,7 +571,7 @@ void switchGroupShortcutPersistsAndReportsBinding() {
         }
         require(actions == 2, "legacy activation remains once per press");
     }
-    GlobalShortcutManager restored(std::make_unique<FakeBackend>(), nullptr, [] { return false; });
+    GlobalShortcutManager restored(std::make_unique<FakeBackend>());
     restored.initialize();
     require(restored.state(action).shortcuts == keys, "switcher bindings survive reload");
     require(restored.setShortcuts(action, {}), "clear switcher fixture");
@@ -596,7 +594,9 @@ void nativeGroupKeyStateUsesEveryShortcutKey() {
     api.keyState = [&](int key) { return static_cast<SHORT>(down.contains(key) ? 0x8000 : 0); };
     api.available = [&] { return available; };
     auto backend = createWindowsGlobalShortcutBackend(api);
-    require(backend->registerShortcut(123, {QStringLiteral("Ctrl+Alt+Shift+Meta+F8")}).registered,
+    require(backend->registrationBatch()
+                .add(123, {QStringLiteral("Ctrl+Alt+Shift+Meta+F8")})
+                .registered,
             "register injectable shortcut");
     require((observedModifiers & MOD_NOREPEAT) != 0, "held keys do not repeat");
     for (int key : {VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_F8}) {
@@ -616,7 +616,7 @@ void nativeGroupKeyStateUsesEveryShortcutKey() {
     } while (std::next_permutation(releaseOrder.begin(), releaseOrder.end()));
     down = {VK_F9};
     require(!backend->inputState(123)->anyShortcutKeyDown, "unrelated key does not delay release");
-    require(backend->registerShortcut(124, {QStringLiteral("F8")}).registered,
+    require(backend->registrationBatch().add(124, {QStringLiteral("F8")}).registered,
             "modifierless shortcut registers");
     down = {VK_CONTROL};
     require(!backend->inputState(124)->anyShortcutKeyDown,
@@ -639,7 +639,7 @@ void pinnedManagementShortcutCanBeAssignedAndRestored() {
     {
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(backend));
         manager.initialize();
         require(manager.state(action).status == GlobalShortcutStatus::Unset &&
                     manager.state(action).shortcuts.isEmpty(),
@@ -656,7 +656,7 @@ void pinnedManagementShortcutCanBeAssignedAndRestored() {
         require(activated, "pinned management hotkey must dispatch its action");
     }
     auto backend = std::make_unique<FakeBackend>();
-    GlobalShortcutManager restored(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager restored(std::move(backend));
     restored.initialize();
     require(restored.state(action).status == GlobalShortcutStatus::Registered &&
                 restored.state(action).shortcuts == shortcuts::ShortcutBindingList{binding},
@@ -670,7 +670,7 @@ void hideShowAllWindowsShortcutCanBeAssignedAndRestored() {
     {
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(backend));
         manager.initialize();
         require(manager.state(action).status == GlobalShortcutStatus::Unset &&
                     manager.state(action).shortcuts.isEmpty(),
@@ -688,12 +688,13 @@ void hideShowAllWindowsShortcutCanBeAssignedAndRestored() {
                          });
         input->handler(input->registrations.constBegin().key());
         require(activations == 1, "hide/show hotkey activates exactly once");
-        require(snow_shot::storage::ShortcutSettings().hideShowAllWindows() ==
+        require(snow_shot::storage::GlobalShortcutSettings().bindings(
+                    GlobalShortcutAction::HideShowAllWindows) ==
                     shortcuts::ShortcutBindingList{binding},
                 "hide/show bindings must persist through the typed settings adapter");
     }
     auto backend = std::make_unique<FakeBackend>();
-    GlobalShortcutManager restored(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager restored(std::move(backend));
     restored.initialize();
     require(restored.state(action).status == GlobalShortcutStatus::Registered &&
                 restored.state(action).shortcuts == shortcuts::ShortcutBindingList{binding},
@@ -727,7 +728,7 @@ void hiddenFloatingToolsPreserveGlobalShortcuts() {
                 "configure initial floating layout");
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(backend));
         manager.initialize();
         clearAll(manager);
         QHash<int, GlobalShortcutAction> expected;
@@ -783,7 +784,7 @@ void globalCanvasShortcutCanBeAssignedAndRestored() {
     {
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(backend));
         manager.initialize();
         require(manager.state(action).status == GlobalShortcutStatus::Unset &&
                     manager.state(action).shortcuts.isEmpty(),
@@ -800,7 +801,7 @@ void globalCanvasShortcutCanBeAssignedAndRestored() {
         require(activated, "global canvas hotkey must dispatch its action");
     }
     auto backend = std::make_unique<FakeBackend>();
-    GlobalShortcutManager restored(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager restored(std::move(backend));
     restored.initialize();
     require(restored.state(action).status == GlobalShortcutStatus::Registered &&
                 restored.state(action).shortcuts == shortcuts::ShortcutBindingList{binding},
@@ -814,7 +815,7 @@ void selectedImagesShortcutsRegisterAndPersist(GlobalShortcutAction action) {
     {
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager manager(std::move(backend));
         manager.initialize();
         require(manager.state(action).status == GlobalShortcutStatus::Unset &&
                     manager.state(action).shortcuts.isEmpty(),
@@ -823,14 +824,7 @@ void selectedImagesShortcutsRegisterAndPersist(GlobalShortcutAction action) {
         require(manager.setShortcuts(action, bindings) &&
                     manager.state(action).status == GlobalShortcutStatus::Registered &&
                     input->registrations.size() == 2 &&
-                    (action == GlobalShortcutAction::CompressSelectedImages
-                         ? snow_shot::storage::ShortcutSettings().compressSelectedImages()
-                     : action == GlobalShortcutAction::EditSelectedImages
-                         ? snow_shot::storage::ShortcutSettings().editSelectedImages()
-                     : action == GlobalShortcutAction::SplitSelectedImages
-                         ? snow_shot::storage::ShortcutSettings().splitSelectedImages()
-                         : snow_shot::storage::ShortcutSettings().stitchSelectedImages()) ==
-                        bindings,
+                    snow_shot::storage::GlobalShortcutSettings().bindings(action) == bindings,
                 "both selected-image shortcuts register and persist under their own key");
         int activations = 0;
         QObject::connect(&manager, &GlobalShortcutManager::activated, &manager,
@@ -852,7 +846,7 @@ void selectedImagesShortcutsRegisterAndPersist(GlobalShortcutAction action) {
                 "reenabling hotkeys restores image bindings");
     }
     auto backend = std::make_unique<FakeBackend>();
-    GlobalShortcutManager restored(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager restored(std::move(backend));
     restored.initialize();
     require(restored.state(action).status == GlobalShortcutStatus::Registered &&
                 restored.state(action).shortcuts == bindings,
@@ -865,7 +859,10 @@ void selectedImagesShortcutsRegisterAndPersist(GlobalShortcutAction action) {
 void globalCanvasFullscreenGateTracksSession() {
     auto backend = std::make_unique<FakeBackend>();
     auto* input = backend.get();
-    GlobalShortcutManager manager(std::move(backend), nullptr, [] { return true; });
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [](const auto&) { return WindowMatch::Matched; });
+    GlobalShortcutManager manager(std::move(backend), &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::GlobalCanvas, {QStringLiteral("Ctrl+F8")}),
@@ -906,7 +903,7 @@ void globalCanvasFullscreenGateTracksSession() {
 void backendAvailabilityInvalidatesOwnershipAndRecovers() {
     auto backend = std::make_unique<FakeBackend>();
     auto* input = backend.get();
-    GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::move(backend));
     manager.initialize();
     clearAll(manager);
     const QString binding = QStringLiteral("Ctrl+F12");
@@ -974,68 +971,6 @@ void validationCoversSupportedAndRejectedKeys() {
 #endif
 }
 
-void fullscreenClassificationUsesTheFocusedLayerZeroWindow() {
-    using snow_shot::platform::focusedWindowCoversDisplay;
-    using snow_shot::platform::FocusedWindowSnapshot;
-
-    const QVector<QRectF> displays{QRectF(0.0, 0.0, 1728.0, 1117.0),
-                                   QRectF(1728.0, 0.0, 1920.0, 1080.0)};
-    const QVector<FocusedWindowSnapshot> secondMonitor{{41, 0, 1.0, displays.last()}};
-    require(focusedWindowCoversDisplay(41, secondMonitor, {displays.last()}) &&
-                !focusedWindowCoversDisplay(41, secondMonitor, {displays.first()}),
-            "monitor-scoped fullscreen detection must ignore another monitor");
-    require(!focusedWindowCoversDisplay(41, {{41, 0, 1.0, QRectF(0.0, 0.0, 1728.0, 1069.0)}},
-                                        {displays.first()}),
-            "a maximized window excluding the taskbar is not fullscreen");
-    require(focusedWindowCoversDisplay(41,
-                                       {{22, 0, 1.0, displays.first()},
-                                        {41, 8, 1.0, displays.first()},
-                                        {41, 0, 1.0, QRectF(1727.5, 0.5, 1920.0, 1079.0)}},
-                                       displays),
-            "the visible frontmost layer-zero window may match any complete display");
-    require(!focusedWindowCoversDisplay(
-                41,
-                {{41, 0, 1.0, QRectF(0.0, 0.0, 1600.0, 1000.0)}, {41, 0, 1.0, displays.first()}},
-                displays),
-            "the first ordered frontmost layer-zero window must be authoritative");
-    require(!focusedWindowCoversDisplay(41,
-                                        {{22, 0, 1.0, displays.first()},
-                                         {41, 3, 1.0, displays.first()},
-                                         {41, 0, 0.0, displays.first()}},
-                                        displays),
-            "wrong-owner, nonzero-layer, and invisible windows must be ignored");
-    require(
-        !focusedWindowCoversDisplay(41, {{41, 0, 1.0, QRectF(0.0, 0.0, 1726.0, 1117.0)}}, displays),
-        "a partial window outside the one-point tolerance must not be fullscreen");
-    require(!focusedWindowCoversDisplay(0, {{41, 0, 1.0, displays.first()}}, displays) &&
-                !focusedWindowCoversDisplay(41, {}, displays) &&
-                !focusedWindowCoversDisplay(41, {{41, 0, 1.0, displays.first()}}, {}),
-            "missing process, window, or display snapshots must fail closed");
-}
-
-void fullscreenClassificationIgnoresSnowShotWindows() {
-    using snow_shot::platform::focusedWindowCoversDisplay;
-    using snow_shot::platform::FocusedWindowSnapshot;
-
-    const qint64 ownProcess = QCoreApplication::applicationPid();
-    const qint64 externalProcess = ownProcess + 1;
-    const QVector<QRectF> displays{QRectF(0.0, 0.0, 1920.0, 1080.0),
-                                   QRectF(-1920.0, 0.0, 1920.0, 1080.0)};
-    const QVector<FocusedWindowSnapshot> windows{{ownProcess, 0, 1.0, displays.first()},
-                                                 {ownProcess, 0, 1.0, displays.last()},
-                                                 {externalProcess, 0, 1.0, displays.last()}};
-    require(!focusedWindowCoversDisplay(ownProcess, windows, displays),
-            "Snow Shot fullscreen windows must not trigger fullscreen suppression");
-    for (const auto& display : displays) {
-        require(!focusedWindowCoversDisplay(ownProcess, windows, {display}),
-                "Snow Shot fullscreen windows must be ignored on every monitor");
-    }
-    require(focusedWindowCoversDisplay(externalProcess, windows, displays) &&
-                focusedWindowCoversDisplay(externalProcess, windows, {displays.last()}) &&
-                !focusedWindowCoversDisplay(externalProcess, windows, {displays.first()}),
-            "own windows must not mask the focused external fullscreen window");
-}
-
 void fullscreenGameFilterControlsRegistration() {
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     const QString enabledKey =
@@ -1056,27 +991,30 @@ void fullscreenGameFilterControlsRegistration() {
     int gameSamples = 0;
     auto native = std::make_unique<FakeBackend>();
     auto* input = native.get();
-    GlobalShortcutManager manager(
-        std::move(native), nullptr,
-        [&] {
-            ++allSamples;
-            return fullscreen;
-        },
-        [&] {
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&](const FocusedWindowRules& rules) {
+        if (rules.fullscreen == FullscreenWindowFilter::GameWindows) {
             ++gameSamples;
-            return fullscreen && game;
-        });
+            return windowMatch(fullscreen && game);
+        }
+        require(rules.fullscreen == FullscreenWindowFilter::AllWindows,
+                "a fullscreen rule must be selected before inspecting the window");
+        ++allSamples;
+        return windowMatch(fullscreen);
+    });
+    GlobalShortcutManager manager(std::move(native), &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}) &&
                 manager.setShortcuts(GlobalShortcutAction::ToggleGlobalShortcuts,
                                      {QStringLiteral("Ctrl+F11")}) &&
-                manager.setShortcuts(GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
+                manager.setShortcuts(GlobalShortcutAction::ToggleFocusedWindowRules,
                                      {QStringLiteral("Ctrl+F12")}),
             "configure filtered fullscreen fixtures");
     int notifications = 0;
-    QObject::connect(&manager, &GlobalShortcutManager::focusedFullscreenSuppressionChanged,
-                     &manager, [&](bool) { ++notifications; });
+    QObject::connect(&focus, &FocusedInputController::shortcutSuppressionChanged, &manager,
+                     [&](bool) { ++notifications; });
     for (const QString& filter : {QStringLiteral("all_windows"), QStringLiteral("game_windows")}) {
         for (const bool enabled : {false, true}) {
             for (const bool focusedFullscreen : {false, true}) {
@@ -1087,22 +1025,20 @@ void fullscreenGameFilterControlsRegistration() {
                             "set the fullscreen filter matrix");
                     const int previousAllSamples = allSamples;
                     const int previousGameSamples = gameSamples;
-                    manager.refreshFocusedFullscreenState();
+                    focus.refresh();
                     const bool suppressed =
                         enabled && fullscreen && (filter == QStringLiteral("all_windows") || game);
-                    require(
-                        manager.focusedFullscreenSuppressionActive() == suppressed &&
-                            manager.state(GlobalShortcutAction::Screenshot)
+                    require(focus.shortcutsSuppressed() == suppressed &&
+                                manager.state(GlobalShortcutAction::Screenshot)
+                                        .bindings.first()
+                                        .registered == !suppressed &&
+                                manager.state(GlobalShortcutAction::ToggleGlobalShortcuts)
                                     .bindings.first()
-                                    .registered == !suppressed &&
-                            manager.state(GlobalShortcutAction::ToggleGlobalShortcuts)
-                                .bindings.first()
-                                .registered &&
-                            manager
-                                .state(GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow)
-                                .bindings.first()
-                                .registered,
-                        "filtered fullscreen suppresses only regular shortcuts in the matrix");
+                                    .registered &&
+                                manager.state(GlobalShortcutAction::ToggleFocusedWindowRules)
+                                    .bindings.first()
+                                    .registered,
+                            "filtered fullscreen suppresses only regular shortcuts in the matrix");
                     require(allSamples - previousAllSamples ==
                                     (enabled && filter == QStringLiteral("all_windows") ? 1 : 0) &&
                                 gameSamples - previousGameSamples ==
@@ -1115,9 +1051,9 @@ void fullscreenGameFilterControlsRegistration() {
     fullscreen = true;
     game = false;
     require(store.setValue(filterKey, QStringLiteral("all_windows")) &&
-                manager.focusedFullscreenSuppressionActive() &&
+                focus.shortcutsSuppressed() &&
                 store.setValue(filterKey, QStringLiteral("game_windows")) &&
-                !manager.focusedFullscreenSuppressionActive(),
+                !focus.shortcutsSuppressed(),
             "changing filters immediately releases and restores non-game fullscreen hotkeys");
     const int oldId =
         input->registrations.key(snow_shot::shortcuts::ShortcutBinding{QStringLiteral("Ctrl+F10")});
@@ -1126,21 +1062,174 @@ void fullscreenGameFilterControlsRegistration() {
                      [&](GlobalShortcutAction) { ++activations; });
     game = true;
     input->handler(oldId);
-    require(activations == 0 && manager.focusedFullscreenSuppressionActive(),
+    require(activations == 0 && focus.shortcutsSuppressed(),
             "activation rechecks game identity even before the next timer tick");
     game = false;
-    manager.refreshFocusedFullscreenState();
-    require(!manager.focusedFullscreenSuppressionActive() && notifications > 0,
+    focus.refresh();
+    require(!focus.shortcutsSuppressed() && notifications > 0,
             "focus between fullscreen games and non-games updates suppression notifications");
     manager.setGlobalShortcutsEnabled(false);
     game = true;
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     game = false;
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     require(!manager.state(GlobalShortcutAction::Screenshot).bindings.first().registered,
             "leaving a game preserves manual disablement");
     require(store.setValues({{enabledKey, previousEnabled}, {filterKey, previousFilter}}),
             "restore fullscreen game fixture settings");
+}
+
+void specificAppsShareTheWindowRules() {
+    using snow_shot::platform::applicationPathKey;
+    const snow_shot::storage::GlobalShortcutSettings settings;
+    const auto oldFilter = settings.fullscreenWindowFilter();
+    const auto oldEnabled = settings.focusedWindowRulesEnabled();
+    const auto oldApps = settings.specificApps();
+#ifdef Q_OS_WIN
+    const QString first = QStringLiteral("C:/Work/Editor.exe");
+    const QString second = QStringLiteral("D:/Tools/Editor.exe");
+#else
+    const QString first = QStringLiteral("/Applications/Editor.app");
+    const QString second = QStringLiteral("/Users/Test/Applications/Editor.app");
+#endif
+    require(settings.setFullscreenWindowFilter(QStringLiteral("none")) &&
+                settings.setSpecificApps({first}) && settings.setFocusedWindowRulesEnabled(true),
+            "configure an app-only rule before startup");
+    auto backend = std::make_unique<FakeBackend>();
+    auto* input = backend.get();
+    QString focused = applicationPathKey(second);
+    bool fullscreen = false;
+    int samples = 0;
+    struct Observer final : FocusedWindowObserver {
+        bool refreshTarget(bool track) override {
+            trackGeometry = track;
+            return true;
+        }
+        bool trackGeometry = false;
+    };
+    QPointer<Observer> observer;
+    FocusedWindowMonitor monitor([&] {
+        auto source = std::make_unique<Observer>();
+        observer = source.get();
+        return source;
+    });
+    FocusedInputController focus(monitor, [&](const FocusedWindowRules& rules) {
+        ++samples;
+        return windowMatch(rules.appPaths.contains(focused) ||
+                           (rules.fullscreen == FullscreenWindowFilter::AllWindows && fullscreen));
+    });
+    GlobalShortcutManager manager(std::move(backend), &focus);
+    focus.initialize();
+    manager.initialize();
+    clearAll(manager);
+    require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}) &&
+                observer && !observer->trackGeometry && input->registrations.size() == 1,
+            "a different installation of the same name must not match at startup");
+    QVector<bool> changes;
+    QObject::connect(&focus, &FocusedInputController::shortcutSuppressionChanged, &manager,
+                     [&](bool active) { changes.append(active); });
+    int activations = 0;
+    QObject::connect(&manager, &GlobalShortcutManager::activated, &manager,
+                     [&](GlobalShortcutAction) { ++activations; });
+    focused = applicationPathKey(first);
+    input->handler(input->registrations.cbegin().key());
+    require(activations == 0 && changes == QVector<bool>{true} && input->registrations.isEmpty(),
+            "a windowed app suppresses activation even before the focus event arrives");
+    const int registrations = input->registerCalls;
+    require(settings.setSpecificApps({first, second}), "add the second installation");
+    focused = applicationPathKey(second);
+    observer->foregroundChanged();
+    QCoreApplication::processEvents();
+    fullscreen = true;
+    require(settings.setFullscreenWindowFilter(QStringLiteral("all_windows")) &&
+                observer->trackGeometry && settings.setSpecificApps({}) &&
+                changes == QVector<bool>{true} && input->registerCalls == registrations,
+            "switching between matching apps and fullscreen rules must not re-register inputs");
+    const int beforeDisable = samples;
+    require(settings.setFullscreenWindowFilter(QStringLiteral("none")) && !observer &&
+                changes == QVector<bool>({true, false}) && input->registrations.size() == 1,
+            "None with an empty list restores inputs and stops observation");
+    focus.refresh();
+    require(samples == beforeDisable, "an empty rule set never queries the foreground window");
+    require(settings.setFocusedWindowRulesEnabled(oldEnabled) &&
+                settings.setSpecificApps(oldApps) && settings.setFullscreenWindowFilter(oldFilter),
+            "restore original focused window rules");
+}
+
+void unstableFocusCannotAdmitAnActivation() {
+    const snow_shot::storage::GlobalShortcutSettings settings;
+    const auto oldFilter = settings.fullscreenWindowFilter();
+#ifdef Q_OS_WIN
+    const QString first = QStringLiteral("C:/A/Editor.exe");
+    const QString second = QStringLiteral("C:/B/Editor.exe");
+#else
+    const QString first = QStringLiteral("/Applications/A.app");
+    const QString second = QStringLiteral("/Applications/B.app");
+#endif
+    require(settings.setFullscreenWindowFilter(QStringLiteral("none")) &&
+                settings.setSpecificApps({first, second}) &&
+                settings.setFocusedWindowRulesEnabled(true),
+            "configure two excluded installations");
+    QString current;
+    int changesRemaining = 0;
+    int samples = 0;
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&](const FocusedWindowRules& rules) {
+        ++samples;
+        const auto observed = current;
+        return snow_shot::platform::detail::matchesFocusedWindowRules(
+            QCoreApplication::applicationPid() + 1, rules, [&] { return observed; },
+            [&](auto) {
+                if (changesRemaining > 0) {
+                    --changesRemaining;
+                    current = observed == first ? second : first;
+                }
+                return true;
+            },
+            [&] { return observed == current; });
+    });
+    auto backend = std::make_unique<FakeBackend>();
+    auto* input = backend.get();
+    GlobalShortcutManager manager(std::move(backend), &focus);
+    focus.initialize();
+    manager.initialize();
+    clearAll(manager);
+    require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}),
+            "set ordinary shortcut before a focus race");
+    int activations = 0;
+    QObject::connect(&manager, &GlobalShortcutManager::activated, &manager,
+                     [&](auto) { ++activations; });
+    const int id = registrationId(*input, QStringLiteral("Ctrl+F10"));
+    current = first;
+    changesRemaining = 2;
+    samples = 0;
+    input->handler(id);
+    auto* retry = focus.findChild<QTimer*>(QStringLiteral("focusedWindowRefresh"));
+    require(samples == 2 && !activations && input->registrations.contains(id) && retry &&
+                retry->isActive() && retry->interval() > 0,
+            "two unstable samples decline the activation and schedule a bounded retry");
+    require(QMetaObject::invokeMethod(retry, "timeout", Qt::DirectConnection) &&
+                focus.shortcutsSuppressed() && input->registrations.isEmpty(),
+            "the retry samples the new owner without another key press");
+    changesRemaining = 2;
+    focus.refresh();
+    require(focus.shortcutsSuppressed() && input->registrations.isEmpty(),
+            "churn must not release existing suppression");
+    current.clear();
+    focus.refresh();
+    const int restored = registrationId(*input, QStringLiteral("Ctrl+F10"));
+    current = first;
+    changesRemaining = 1;
+    samples = 0;
+    input->handler(restored);
+    require(samples == 2 && !activations && focus.shortcutsSuppressed() &&
+                input->registrations.isEmpty() && !retry->isActive(),
+            "the second listed owner suppresses activation on a stable immediate retry");
+    input->handler(restored);
+    require(samples == 2, "a released ID must not inspect the foreground window");
+    require(settings.setFocusedWindowRulesEnabled(false) && settings.setSpecificApps({}) &&
+                settings.setFullscreenWindowFilter(oldFilter),
+            "restore race fixture");
 }
 
 void ownFullscreenFocusPreservesAndRestoresShortcuts() {
@@ -1152,29 +1241,31 @@ void ownFullscreenFocusPreservesAndRestoresShortcuts() {
     const qint64 ownProcess = QCoreApplication::applicationPid();
     const qint64 externalProcess = ownProcess + 1;
     qint64 frontmostProcess = ownProcess;
-    const QVector<QRectF> displays{QRectF(0.0, 0.0, 1920.0, 1080.0)};
-    const QVector<snow_shot::platform::FocusedWindowSnapshot> windows{
-        {ownProcess, 0, 1.0, displays.first()}, {externalProcess, 0, 1.0, displays.first()}};
     auto native = std::make_unique<FakeBackend>();
     FakeBackend* input = native.get();
-    GlobalShortcutManager manager(std::move(native), nullptr, [&] {
-        return snow_shot::platform::focusedWindowCoversDisplay(frontmostProcess, windows, displays);
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&](const FocusedWindowRules& rules) {
+        return snow_shot::platform::detail::matchesFocusedWindowRules(
+            frontmostProcess, rules, [] { return QString(); }, [](auto) { return true; },
+            [] { return true; });
     });
+    GlobalShortcutManager manager(std::move(native), &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}),
             "configure fullscreen ownership shortcut");
-    require(!manager.focusedFullscreenSuppressionActive() && input->registrations.size() == 1,
+    require(!focus.shortcutsSuppressed() && input->registrations.size() == 1,
             "starting with an own fullscreen window must keep hotkeys registered");
 
     frontmostProcess = externalProcess;
-    manager.refreshFocusedFullscreenState();
-    require(manager.focusedFullscreenSuppressionActive() && input->registrations.isEmpty(),
+    focus.refresh();
+    require(focus.shortcutsSuppressed() && input->registrations.isEmpty(),
             "focusing external fullscreen must still release regular hotkeys");
 
     frontmostProcess = ownProcess;
-    manager.refreshFocusedFullscreenState();
-    require(!manager.focusedFullscreenSuppressionActive() && input->registrations.size() == 1,
+    focus.refresh();
+    require(!focus.shortcutsSuppressed() && input->registrations.size() == 1,
             "focusing own fullscreen must restore hotkeys despite external fullscreen behind it");
     require(store.setValue(key, previousSuppression), "restore fullscreen ownership preference");
 }
@@ -1182,7 +1273,7 @@ void ownFullscreenFocusPreservesAndRestoresShortcuts() {
 void deterministicOwnershipPartialFailureAndSuspension() {
     auto native = std::make_unique<FakeBackend>();
     FakeBackend* input = native.get();
-    GlobalShortcutManager manager(std::move(native), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::move(native));
     manager.initialize();
     clearAll(manager);
     input->registerCalls = 0;
@@ -1288,7 +1379,7 @@ void deterministicOwnershipPartialFailureAndSuspension() {
 void toggleShortcutSurvivesGlobalShortcutDisablement() {
     auto native = std::make_unique<FakeBackend>();
     FakeBackend* input = native.get();
-    GlobalShortcutManager manager(std::move(native), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::move(native));
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}) &&
@@ -1365,50 +1456,53 @@ void focusedFullscreenSuppressionPublishesState() {
     const auto previousSuppression = store.value(key);
     require(store.setValue(key, true), "enable fullscreen suppression notification fixture");
     bool focusedFullscreen = true;
-    GlobalShortcutManager manager(std::make_unique<FakeBackend>(), nullptr,
-                                  [&focusedFullscreen] { return focusedFullscreen; });
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&focusedFullscreen](const auto&) {
+        return focusedFullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager manager(std::make_unique<FakeBackend>(), &focus);
     QVector<bool> notifications;
-    QObject::connect(&manager, &GlobalShortcutManager::focusedFullscreenSuppressionChanged,
-                     &manager, [&](bool active) {
-                         require(manager.focusedFullscreenSuppressionActive() == active,
+    QObject::connect(&focus, &FocusedInputController::shortcutSuppressionChanged, &manager,
+                     [&](bool active) {
+                         require(focus.shortcutsSuppressed() == active,
                                  "fullscreen suppression observers see the current state");
                          notifications.append(active);
                      });
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
-    require(manager.globalShortcutsEnabled() && manager.focusedFullscreenSuppressionActive() &&
+    require(manager.globalShortcutsEnabled() && focus.shortcutsSuppressed() &&
                 notifications == QVector<bool>{true},
             "startup fullscreen suppression publishes independently of bindings and manual state");
-    manager.refreshFocusedFullscreenState();
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
+    focus.refresh();
     manager.setGlobalShortcutsEnabled(false);
     require(notifications == QVector<bool>{true},
             "unchanged focus and manual toggles must not republish fullscreen suppression");
 
     focusedFullscreen = false;
-    manager.refreshFocusedFullscreenState();
-    require(!manager.globalShortcutsEnabled() && !manager.focusedFullscreenSuppressionActive() &&
+    focus.refresh();
+    require(!manager.globalShortcutsEnabled() && !focus.shortcutsSuppressed() &&
                 notifications == QVector<bool>{true, false},
             "leaving fullscreen clears suppression while preserving manual disablement");
     const auto suspension = manager.suspendRegistrations();
     focusedFullscreen = true;
-    manager.refreshFocusedFullscreenState();
-    require(manager.focusedFullscreenSuppressionActive() &&
-                notifications == QVector<bool>{true, false, true},
+    focus.refresh();
+    require(focus.shortcutsSuppressed() && notifications == QVector<bool>{true, false, true},
             "fullscreen suppression remains observable during registration suspension");
     require(store.setValue(key, false), "disable suppression while fullscreen remains focused");
-    require(!manager.focusedFullscreenSuppressionActive() &&
+    require(!focus.shortcutsSuppressed() &&
                 notifications == QVector<bool>{true, false, true, false},
             "turning off the setting immediately publishes the cleared suppression state");
     require(store.setValue(key, true), "re-enable suppression while fullscreen remains focused");
     manager.resumeRegistrations(suspension);
     manager.setGlobalShortcutsEnabled(true);
-    require(manager.focusedFullscreenSuppressionActive() &&
+    require(focus.shortcutsSuppressed() &&
                 notifications == QVector<bool>{true, false, true, false, true},
             "re-enabling suppression publishes once and survives manual and suspension changes");
     focusedFullscreen = false;
-    manager.refreshFocusedFullscreenState();
-    require(!manager.focusedFullscreenSuppressionActive() &&
+    focus.refresh();
+    require(!focus.shortcutsSuppressed() &&
                 notifications == QVector<bool>{true, false, true, false, true, false},
             "restoring ordinary focus publishes the final suppression transition");
     require(store.setValue(key, previousSuppression),
@@ -1419,12 +1513,16 @@ void fullscreenToggleSurvivesFullscreenSuppression() {
     auto native = std::make_unique<FakeBackend>();
     FakeBackend* input = native.get();
     bool focusedFullscreen = false;
-    GlobalShortcutManager manager(std::move(native), nullptr,
-                                  [&focusedFullscreen] { return focusedFullscreen; });
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&focusedFullscreen](const auto&) {
+        return focusedFullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager manager(std::move(native), &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}) &&
-                manager.setShortcuts(GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
+                manager.setShortcuts(GlobalShortcutAction::ToggleFocusedWindowRules,
                                      {QStringLiteral("Ctrl+F11")}),
             "configure the fullscreen toggle and a regular shortcut");
 
@@ -1440,8 +1538,7 @@ void fullscreenToggleSurvivesFullscreenSuppression() {
                      [&screenshotActivations, &toggleActivations](GlobalShortcutAction action) {
                          if (action == GlobalShortcutAction::Screenshot) {
                              ++screenshotActivations;
-                         } else if (action ==
-                                    GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow) {
+                         } else if (action == GlobalShortcutAction::ToggleFocusedWindowRules) {
                              ++toggleActivations;
                          }
                      });
@@ -1459,7 +1556,7 @@ void fullscreenToggleSurvivesFullscreenSuppression() {
 
     const int releasesBeforeFullscreen = input->unregisterCalls;
     focusedFullscreen = true;
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     require(!input->registrations.contains(screenshotRegistrationId) &&
                 input->registrations.contains(toggleRegistrationId) &&
                 input->unregisterCalls == releasesBeforeFullscreen + 1,
@@ -1467,8 +1564,8 @@ void fullscreenToggleSurvivesFullscreenSuppression() {
     requireDisabled(manager, GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")});
     const int registerCallsWhileFullscreen = input->registerCalls;
     const int unregisterCallsWhileFullscreen = input->unregisterCalls;
-    manager.refreshFocusedFullscreenState();
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
+    focus.refresh();
     require(input->registerCalls == registerCallsWhileFullscreen &&
                 input->unregisterCalls == unregisterCallsWhileFullscreen,
             "unchanged fullscreen observations must not churn native registrations");
@@ -1485,7 +1582,7 @@ void fullscreenToggleSurvivesFullscreenSuppression() {
     require(input->registrations.size() == 1 && input->registrations.contains(toggleRegistrationId),
             "re-enabling fullscreen suppression immediately releases regular registration");
     focusedFullscreen = false;
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     const int restoredId = registrationId(*input, QStringLiteral("Ctrl+F10"));
     require(restoredId != 0 && restoredId != preferenceRestoredId &&
                 registrationId(*input, QStringLiteral("Ctrl+F11")) == toggleRegistrationId,
@@ -1504,9 +1601,8 @@ void fullscreenToggleSurvivesFullscreenSuppression() {
 
 void gateControlShortcutsSurviveBothShortcutGates() {
     for (const GlobalShortcutAction action : ALL_ACTIONS) {
-        const bool expected =
-            action == GlobalShortcutAction::ToggleGlobalShortcuts ||
-            action == GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow;
+        const bool expected = action == GlobalShortcutAction::ToggleGlobalShortcuts ||
+                              action == GlobalShortcutAction::ToggleFocusedWindowRules;
         require(controlsGlobalShortcutGates(action) == expected,
                 "only the hotkey-gate toggles may bypass activation gates");
     }
@@ -1514,14 +1610,18 @@ void gateControlShortcutsSurviveBothShortcutGates() {
     auto native = std::make_unique<FakeBackend>();
     FakeBackend* input = native.get();
     bool focusedFullscreen = false;
-    GlobalShortcutManager manager(std::move(native), nullptr,
-                                  [&focusedFullscreen] { return focusedFullscreen; });
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&focusedFullscreen](const auto&) {
+        return focusedFullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager manager(std::move(native), &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}) &&
                 manager.setShortcuts(GlobalShortcutAction::ToggleGlobalShortcuts,
                                      {QStringLiteral("Ctrl+F12")}) &&
-                manager.setShortcuts(GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
+                manager.setShortcuts(GlobalShortcutAction::ToggleFocusedWindowRules,
                                      {QStringLiteral("Ctrl+F11")}),
             "configure both gate-control shortcuts and a regular shortcut");
 
@@ -1541,8 +1641,7 @@ void gateControlShortcutsSurviveBothShortcutGates() {
                              ++screenshotActivations;
                          } else if (action == GlobalShortcutAction::ToggleGlobalShortcuts) {
                              ++globalToggleActivations;
-                         } else if (action ==
-                                    GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow) {
+                         } else if (action == GlobalShortcutAction::ToggleFocusedWindowRules) {
                              ++fullscreenToggleActivations;
                          }
                      });
@@ -1570,7 +1669,7 @@ void gateControlShortcutsSurviveBothShortcutGates() {
 
     manager.setGlobalShortcutsEnabled(false);
     focusedFullscreen = true;
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     require(input->registrations.size() == 2 && input->registrations.contains(globalToggleId) &&
                 input->registrations.contains(fullscreenToggleId),
             "both gates release regular hotkeys and retain only their control shortcuts");
@@ -1589,7 +1688,7 @@ void gateControlShortcutsSurviveBothShortcutGates() {
 
     focusedFullscreen = false;
     manager.setGlobalShortcutsEnabled(false);
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     requireDisabled(manager, GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")});
     fireAll();
     require(screenshotActivations == 0 && globalToggleActivations == 3 &&
@@ -1618,7 +1717,7 @@ void shortcutGatesApplyBeforeInitialRegistration() {
     require(store.setValue(suppressionKey, true), "enable startup fullscreen suppression");
     {
         auto backend = std::make_unique<FakeBackend>();
-        GlobalShortcutManager fixture(std::move(backend), nullptr, [] { return false; });
+        GlobalShortcutManager fixture(std::move(backend));
         fixture.initialize();
         clearAll(fixture);
         require(
@@ -1631,18 +1730,22 @@ void shortcutGatesApplyBeforeInitialRegistration() {
     for (const bool fullscreenAtStartup : {false, true}) {
         auto backend = std::make_unique<FakeBackend>();
         auto* input = backend.get();
-        GlobalShortcutManager manager(std::move(backend), nullptr,
-                                      [fullscreenAtStartup] { return fullscreenAtStartup; });
+        FocusedWindowMonitor monitor(nullptr);
+        FocusedInputController focus(monitor, [fullscreenAtStartup](const auto&) {
+            return fullscreenAtStartup ? WindowMatch::Matched : WindowMatch::Unmatched;
+        });
+        GlobalShortcutManager manager(std::move(backend), &focus);
         if (!fullscreenAtStartup) {
             manager.setGlobalShortcutsEnabled(false);
         }
+        focus.initialize();
         manager.initialize();
         require(input->registerCalls == 1 && input->unregisterCalls == 0 &&
                     input->registrations.size() == 1 &&
                     registrationId(*input, QStringLiteral("Ctrl+F12")) != 0,
                 "startup gates must prevent regular registration and preserve control hotkeys");
         requireDisabled(manager, GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")});
-        manager.refreshFocusedFullscreenState();
+        focus.refresh();
         require(input->registerCalls == 1 && input->unregisterCalls == 0,
                 "unchanged startup suppression must not churn native registrations");
     }
@@ -1653,7 +1756,7 @@ void shortcutGatesApplyBeforeInitialRegistration() {
 void disabledDuplicateBindingBecomesAvailableToGateControl() {
     auto backend = std::make_unique<FakeBackend>();
     auto* input = backend.get();
-    GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::move(backend));
     manager.initialize();
     clearAll(manager);
     const shortcuts::ShortcutBinding shared{QStringLiteral("Ctrl+F10")};
@@ -1685,18 +1788,104 @@ void disabledDuplicateBindingBecomesAvailableToGateControl() {
             "reopening the gate must restore normal deterministic duplicate precedence");
 }
 
-void focusedFullscreenTimerReleasesAndRestoresShortcuts(const QString& filter) {
+void focusChangesCanTransferAnExemptBinding() {
+    const snow_shot::storage::GlobalShortcutSettings settings;
+    const bool previous = settings.focusedWindowRulesEnabled();
+    require(settings.setFocusedWindowRulesEnabled(true), "enable automatic suppression");
+    const shortcuts::ShortcutBinding shared{QStringLiteral("Ctrl+F10")};
+    const shortcuts::ShortcutBinding unique{QStringLiteral("Ctrl+F11")};
+    constexpr auto ordinary = GlobalShortcutAction::Screenshot;
+    for (const auto exempt :
+         {GlobalShortcutAction::ToggleGlobalShortcuts,
+          GlobalShortcutAction::ToggleFocusedWindowRules, GlobalShortcutAction::GlobalCanvas}) {
+        auto result = WindowMatch::Matched;
+        int samples = 0;
+        FocusedWindowMonitor monitor(nullptr);
+        FocusedInputController focus(monitor, [&](const auto&) {
+            ++samples;
+            return result;
+        });
+        auto backend = std::make_unique<FakeBackend>();
+        auto* native = backend.get();
+        GlobalShortcutManager manager(std::move(backend), &focus);
+        focus.initialize();
+        manager.initialize();
+        clearAll(manager);
+        manager.setGlobalCanvasActive(exempt == GlobalShortcutAction::GlobalCanvas);
+        require(manager.setShortcuts(ordinary, {shared}) &&
+                    manager.setShortcuts(exempt, {shared, unique}),
+                "configure a shared shortcut and an independent exempt shortcut");
+        const int sharedId = registrationId(*native, shared.portableText);
+        const int uniqueId = registrationId(*native, unique.portableText);
+        require(sharedId && uniqueId &&
+                    manager.state(exempt).status == GlobalShortcutStatus::Registered,
+                "the exempt action owns both shortcuts during suppression");
+        QList<GlobalShortcutAction> fired;
+        QObject::connect(&manager, &GlobalShortcutManager::activated, &manager,
+                         [&](auto action) { fired.append(action); });
+        native->handler(sharedId);
+        require(fired == QList{exempt}, "a stable suppressed window permits the exempt owner");
+        fired.clear();
+        result = WindowMatch::Stale;
+        const int before = samples;
+        native->handler(uniqueId);
+        require(fired == QList{exempt} && samples == before,
+                "a shortcut whose owner cannot change needs no foreground query");
+        fired.clear();
+        native->handler(sharedId);
+        require(fired.isEmpty() && native->registrations.contains(sharedId),
+                "unstable focus cannot confirm the owner of a shared shortcut");
+
+        result = WindowMatch::Unmatched;
+        monitor.foregroundChanged();
+        native->handler(sharedId);
+        const int restored = registrationId(*native, shared.portableText);
+        require(fired.isEmpty() && restored && restored != sharedId &&
+                    manager.state(ordinary).status == GlobalShortcutStatus::Registered &&
+                    native->registrations.contains(uniqueId),
+                "a pending focus change must transfer ownership before dispatching a stale ID");
+        native->handler(restored);
+        require(fired == QList{ordinary},
+                "the restored registration dispatches the regular action");
+        clearAll(manager);
+    }
+    require(settings.setFocusedWindowRulesEnabled(previous), "restore automatic suppression");
+}
+
+void focusedFullscreenEventsReleaseAndRestoreShortcuts(const QString& filter) {
     auto backend = std::make_unique<FakeBackend>();
     auto* input = backend.get();
     bool focusedFullscreen = false;
     bool focusedGame = false;
-    GlobalShortcutManager manager(
-        std::move(backend), nullptr, [&focusedFullscreen] { return focusedFullscreen; },
-        [&] { return focusedFullscreen && focusedGame; });
+    int samples = 0;
+    QPointer<FocusedWindowObserver> observer;
+    const auto detect = [&](const FocusedWindowRules& rules) {
+        require(observer, "subscribe before sampling the initial window");
+        ++samples;
+        return windowMatch(focusedFullscreen &&
+                           (rules.fullscreen == FullscreenWindowFilter::AllWindows || focusedGame));
+    };
+    struct CompleteObserver final : FocusedWindowObserver {
+        bool refreshTarget(bool) override {
+            return true;
+        }
+    };
+    FocusedWindowMonitor monitor([&] {
+        auto source = std::make_unique<CompleteObserver>();
+        observer = source.get();
+        return source;
+    });
+    FocusedInputController focus(monitor, detect);
+    GlobalShortcutManager manager(std::move(backend), &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}),
-            "configure fullscreen timer fixture");
+            "configure fullscreen observation fixture");
+    auto* poll = monitor.findChild<QTimer*>(QStringLiteral("focusedWindowPoll"));
+    auto* refresh = focus.findChild<QTimer*>(QStringLiteral("focusedWindowRefresh"));
+    require(poll && refresh && !poll->isActive() && !refresh->isActive() && !observer && !samples,
+            "disabled monitoring must not subscribe, poll or inspect windows");
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     const QString suppressionKey =
         QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window");
@@ -1705,61 +1894,130 @@ void focusedFullscreenTimerReleasesAndRestoresShortcuts(const QString& filter) {
     const auto previousFilter = store.value(filterKey);
     require(store.setValues({{suppressionKey, true}, {filterKey, filter}}),
             "enable background fullscreen observation");
+    require(observer && samples == 1 && poll->isActive() && !poll->isSingleShot() &&
+                poll->interval() == 3000 && refresh->isSingleShot(),
+            "subscribe and sample immediately with an independent three-second poll");
+    const auto pollId = poll->id();
     QVector<bool> suppressionNotifications;
-    QObject::connect(&manager, &GlobalShortcutManager::focusedFullscreenSuppressionChanged,
-                     &manager, [&](bool active) { suppressionNotifications.append(active); });
+    QObject::connect(&focus, &FocusedInputController::shortcutSuppressionChanged, &manager,
+                     [&](bool active) { suppressionNotifications.append(active); });
     const int oldId = registrationId(*input, QStringLiteral("Ctrl+F10"));
-    const auto waitForStatus = [&](GlobalShortcutStatus expected) {
-        QEventLoop loop;
-        QTimer timeout;
-        timeout.setSingleShot(true);
-        bool observed = false;
-        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-        QObject::connect(
-            &manager, &GlobalShortcutManager::stateChanged, &loop,
-            [&](GlobalShortcutAction action, const GlobalShortcutRegistrationState& state) {
-                if (action == GlobalShortcutAction::Screenshot && state.status == expected) {
-                    observed = true;
-                    loop.quit();
-                }
-            });
-        timeout.start(5000);
-        loop.exec();
-        require(observed, "background fullscreen observation must update hotkey registration");
-    };
+
+    observer->geometryChanged();
+    observer->foregroundChanged();
+    observer->foregroundChanged();
+    observer->geometryChanged();
+    require(samples == 1 && refresh->isActive() && refresh->interval() == 0,
+            "defer inspection and prioritize foreground changes over resizes");
     focusedFullscreen = true;
     focusedGame = true;
-    waitForStatus(GlobalShortcutStatus::Disabled);
-    require(input->registrations.isEmpty() && suppressionNotifications == QVector<bool>{true},
-            "the fullscreen timer releases hotkeys without receiving a keyboard activation");
+    QCoreApplication::processEvents();
+    require(samples == 2 && !refresh->isActive() && input->registrations.isEmpty() &&
+                suppressionNotifications == QVector<bool>{true},
+            "one check of the latest window releases hotkeys without a keyboard activation");
+
+    const int registrations = input->registerCalls;
+    const int removals = input->unregisterCalls;
+    observer->foregroundChanged();
+    QCoreApplication::processEvents();
+    require(samples == 3 && input->registerCalls == registrations &&
+                input->unregisterCalls == removals && suppressionNotifications.size() == 1,
+            "unchanged results must not churn native registrations or notifications");
+
     focusedFullscreen = filter == QStringLiteral("game_windows");
     focusedGame = false;
-    waitForStatus(GlobalShortcutStatus::Registered);
+    observer->geometryChanged();
+    observer->geometryChanged();
+    require(samples == 3 && refresh->isActive() && refresh->interval() > 0 &&
+                QMetaObject::invokeMethod(refresh, "timeout", Qt::DirectConnection),
+            "combine a burst of size changes until the window settles");
     const int restoredId = registrationId(*input, QStringLiteral("Ctrl+F10"));
-    require(restoredId != 0 && restoredId != oldId &&
+    require(samples == 4 && poll->id() == pollId && restoredId != 0 && restoredId != oldId &&
                 suppressionNotifications == QVector<bool>{true, false},
-            "the fullscreen timer restores a fresh native registration after focus changes");
+            "a size change restores hotkeys without postponing the fallback");
+
     int activations = 0;
     QObject::connect(&manager, &GlobalShortcutManager::activated, &manager,
                      [&](GlobalShortcutAction) { ++activations; });
     focusedFullscreen = true;
     focusedGame = true;
+    observer->foregroundChanged();
     input->handler(restoredId);
-    require(activations == 0 && input->registrations.isEmpty() &&
+    QCoreApplication::processEvents();
+    require(samples == 5 && activations == 0 && input->registrations.isEmpty() &&
                 suppressionNotifications == QVector<bool>{true, false, true},
-            "activation before the next timer tick must refresh focus and release the shortcut");
+            "activation consumes the pending focus check before dispatching a shortcut");
     focusedFullscreen = false;
-    manager.refreshFocusedFullscreenState();
+    require(QMetaObject::invokeMethod(poll, "timeout", Qt::DirectConnection) && samples == 6 &&
+                registrationId(*input, QStringLiteral("Ctrl+F10")) != 0,
+            "polling restores unregistered hotkeys when a native event is missed");
+    observer->foregroundChanged();
     require(store.setValues({{suppressionKey, previousSuppression}, {filterKey, previousFilter}}),
             "restore background fullscreen observation preference");
+    QCoreApplication::processEvents();
+    require(!observer && !poll->isActive() && !refresh->isActive() && samples == 6,
+            "disabling monitoring destroys the observer and cancels queued work");
+}
+
+void fullscreenMonitoringSurvivesUnavailableEvents() {
+    const snow_shot::storage::GlobalShortcutSettings settings;
+    require(settings.setFocusedWindowRulesEnabled(true),
+            "enable fullscreen detection before initialization");
+    int subscriptions = 0;
+    int samples = 0;
+    bool fullscreen = true;
+    QPointer<FocusedWindowObserver> observer;
+    {
+        FocusedWindowMonitor monitor([&]() -> std::unique_ptr<FocusedWindowObserver> {
+            if (++subscriptions == 1)
+                return nullptr;
+            auto source = std::make_unique<FocusedWindowObserver>();
+            observer = source.get();
+            return source;
+        });
+        FocusedInputController focus(monitor, [&](const auto&) {
+            ++samples;
+            return windowMatch(fullscreen);
+        });
+        GlobalShortcutManager manager(std::make_unique<FakeBackend>(), &focus);
+        focus.initialize();
+        manager.initialize();
+        auto* poll = monitor.findChild<QTimer*>(QStringLiteral("focusedWindowPoll"));
+        require(subscriptions == 1 && focus.shortcutsSuppressed() && poll && poll->isActive() &&
+                    poll->interval() == 1000,
+                "failed subscription must not prevent initial detection or polling");
+        fullscreen = false;
+        require(QMetaObject::invokeMethod(poll, "timeout", Qt::DirectConnection) &&
+                    !focus.shortcutsSuppressed() && subscriptions == 1,
+                "polling alone restores inputs without repeated subscription attempts");
+        require(settings.setFocusedWindowRulesEnabled(false) &&
+                    settings.setFocusedWindowRulesEnabled(true) && observer,
+                "re-enabling monitoring must subscribe again");
+        observer->foregroundChanged();
+        require(settings.setFocusedWindowRulesEnabled(false) && !observer &&
+                    settings.setFocusedWindowRulesEnabled(true) && observer,
+                "rapid toggles must replace the native subscription");
+        const int before = samples;
+        QCoreApplication::processEvents();
+        require(samples == before, "a queued event from an earlier subscription must be discarded");
+        observer->geometryChanged();
+    }
+    const int before = samples;
+    QCoreApplication::processEvents();
+    require(!observer && samples == before, "destruction stops observation and pending checks");
+    require(settings.setFocusedWindowRulesEnabled(false), "restore fullscreen preference");
 }
 
 void disabledShortcutsReconcileEditsAvailabilityAndSuspension() {
     auto backend = std::make_unique<FakeBackend>();
     auto* input = backend.get();
     bool focusedFullscreen = false;
-    GlobalShortcutManager manager(std::move(backend), nullptr,
-                                  [&focusedFullscreen] { return focusedFullscreen; });
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&focusedFullscreen](const auto&) {
+        return focusedFullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager manager(std::move(backend), &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}) &&
@@ -1821,7 +2079,7 @@ void disabledShortcutsReconcileEditsAvailabilityAndSuspension() {
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F8")}),
             "edit a suspended and disabled hotkey");
     focusedFullscreen = true;
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     input->availabilityHandler({});
     require(input->registrations.isEmpty() && input->registerCalls == registrationsWhileSuspended,
             "gate changes and availability refreshes must respect recorder suspension");
@@ -1834,7 +2092,7 @@ void disabledShortcutsReconcileEditsAvailabilityAndSuspension() {
     require(input->registrations.size() == 1,
             "manual re-enable must not override focused fullscreen suppression");
     focusedFullscreen = false;
-    manager.refreshFocusedFullscreenState();
+    focus.refresh();
     const int latestId = registrationId(*input, QStringLiteral("Ctrl+F8"));
     require(latestId != 0 && latestId != restoredId && latestId != oldId &&
                 input->registrations.size() == 2,
@@ -1865,6 +2123,7 @@ struct SymbolicHotKeyFixture {
 QList<SymbolicHotKeyFixture> symbolicHotKeys;
 OSStatus symbolicLookupStatus = noErr;
 OSStatus nativeRegistrationStatus = noErr;
+int symbolicLookupCalls = 0;
 int nativeRegistrationCalls = 0;
 int nativeUnregistrationCalls = 0;
 UInt32 lastNativeKey = 0;
@@ -1872,6 +2131,7 @@ UInt32 lastNativeModifiers = 0;
 OptionBits lastNativeOptions = 0;
 
 OSStatus copySymbolicHotKeyFixture(CFArrayRef* output) {
+    ++symbolicLookupCalls;
     auto array = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
     for (const auto& entry : symbolicHotKeys) {
         auto dictionary = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
@@ -1921,15 +2181,16 @@ void disabledMacOSSystemReservationsRemainUsable() {
     // Qt PortableText Meta represents physical Control on macOS.
     const shortcuts::ShortcutBinding controlOne{QStringLiteral("Meta+1")};
     symbolicHotKeys = {{kVK_ANSI_1, controlKey, false}};
-    require(backend->registerShortcut(1, controlOne).registered && lastNativeKey == kVK_ANSI_1 &&
-                lastNativeModifiers == controlKey && lastNativeOptions == kEventHotKeyNoOptions,
+    require(backend->registrationBatch().add(1, controlOne).registered &&
+                lastNativeKey == kVK_ANSI_1 && lastNativeModifiers == controlKey &&
+                lastNativeOptions == kEventHotKeyNoOptions,
             "disabled Control+1 system reservation must allow normal Carbon registration");
     backend->unregisterShortcut(1);
     require(nativeUnregistrationCalls == 1, "normal Carbon registration must be released");
 
     symbolicHotKeys.append({kVK_ANSI_1, controlKey, true});
     const int callsBeforeConflict = nativeRegistrationCalls;
-    const auto conflict = backend->registerShortcut(2, controlOne);
+    const auto conflict = backend->registrationBatch().add(2, controlOne);
     require(!conflict.registered &&
                 conflict.failureReason == GlobalShortcutFailureReason::AlreadyInUse &&
                 conflict.nativeErrorCode == eventHotKeyExistsErr &&
@@ -1937,25 +2198,25 @@ void disabledMacOSSystemReservationsRemainUsable() {
             "an enabled system owner must win even if a disabled entry also matches");
 
     symbolicHotKeys = {{kVK_ANSI_2, controlKey | shiftKey, false}};
-    require(backend->registerShortcut(3, {QStringLiteral("Meta+Shift+2")}).registered &&
+    require(backend->registrationBatch().add(3, {QStringLiteral("Meta+Shift+2")}).registered &&
                 lastNativeKey == kVK_ANSI_2 && lastNativeModifiers == (controlKey | shiftKey) &&
                 lastNativeOptions == kEventHotKeyNoOptions,
             "disabled system reservations must work for other keys and modifier combinations");
     backend->unregisterShortcut(3);
 
     symbolicHotKeys = {{kVK_ANSI_1, controlKey, true}};
-    require(backend->registerShortcut(4, {QStringLiteral("Ctrl+1")}).registered &&
+    require(backend->registrationBatch().add(4, {QStringLiteral("Ctrl+1")}).registered &&
                 lastNativeModifiers == cmdKey && lastNativeOptions == kEventHotKeyExclusive,
             "Command+1 must remain distinct from the system's Control+1 reservation");
     backend->unregisterShortcut(4);
 
     symbolicHotKeys.clear();
-    require(backend->registerShortcut(5, controlOne).registered &&
+    require(backend->registrationBatch().add(5, controlOne).registered &&
                 lastNativeOptions == kEventHotKeyExclusive,
             "unreserved shortcuts must retain exclusive registration");
     backend->unregisterShortcut(5);
     nativeRegistrationStatus = eventHotKeyExistsErr;
-    const auto nativeConflict = backend->registerShortcut(6, controlOne);
+    const auto nativeConflict = backend->registrationBatch().add(6, controlOne);
     require(!nativeConflict.registered &&
                 nativeConflict.failureReason == GlobalShortcutFailureReason::AlreadyInUse &&
                 nativeConflict.nativeErrorCode == eventHotKeyExistsErr,
@@ -1963,7 +2224,7 @@ void disabledMacOSSystemReservationsRemainUsable() {
     nativeRegistrationStatus = noErr;
     symbolicLookupStatus = paramErr;
     const int callsBeforeLookupFailure = nativeRegistrationCalls;
-    const auto lookupFailure = backend->registerShortcut(7, controlOne);
+    const auto lookupFailure = backend->registrationBatch().add(7, controlOne);
     require(!lookupFailure.registered &&
                 lookupFailure.failureReason == GlobalShortcutFailureReason::SystemError &&
                 lookupFailure.nativeErrorCode == paramErr &&
@@ -1980,7 +2241,9 @@ void macGroupInputTracksPhysicalKeys() {
     api.keyDown = [&](CGKeyCode key) { return down.contains(key); };
     api.inputAvailable = [&] { return available; };
     auto backend = createMacOSGlobalShortcutBackend(api);
-    require(backend->registerShortcut(123, {QStringLiteral("Ctrl+Alt+Shift+Meta+F8")}).registered,
+    require(backend->registrationBatch()
+                .add(123, {QStringLiteral("Ctrl+Alt+Shift+Meta+F8")})
+                .registered,
             "register injected macOS chord");
     for (const CGKeyCode key :
          {CGKeyCode(kVK_Command), CGKeyCode(kVK_RightCommand), CGKeyCode(kVK_Control),
@@ -2004,12 +2267,20 @@ void macOSSystemReservationChangesReconcileLiveBindings() {
     auto backend = createMacOSGlobalShortcutBackend(
         {copySymbolicHotKeyFixture, registerHotKeyFixture, unregisterHotKeyFixture});
     auto* input = backend.get();
-    GlobalShortcutManager manager(std::move(backend), nullptr, [] { return false; });
+    GlobalShortcutManager manager(std::move(backend));
     manager.initialize();
     clearAll(manager);
+    const int before = symbolicLookupCalls;
     require(manager.setShortcuts(GlobalShortcutAction::Screenshot,
                                  {{QStringLiteral("Meta+1")}, {QStringLiteral("Ctrl+1")}}),
             "configure a system-reserved binding and an independent binding");
+    require(symbolicLookupCalls == before + 1,
+            "both bindings share one system reservation snapshot");
+    manager.setGlobalShortcutsEnabled(false);
+    require(symbolicLookupCalls == before + 1,
+            "releasing bindings needs no system reservation query");
+    manager.setGlobalShortcutsEnabled(true);
+    require(symbolicLookupCalls == before + 2, "restoring the batch takes one fresh snapshot");
     require(manager.state(GlobalShortcutAction::Screenshot).status ==
                 GlobalShortcutStatus::Registered,
             "disabled system reservation must initially be usable");
@@ -2110,8 +2381,12 @@ void macOSSystemReservationChangesReconcileLiveBindings() {
 void nativeRegistrationProbe() {
 #ifdef Q_OS_MACOS
     bool focusedFullscreen = false;
-    GlobalShortcutManager manager(nullptr, nullptr,
-                                  [&focusedFullscreen] { return focusedFullscreen; });
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&focusedFullscreen](const auto&) {
+        return focusedFullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager manager(nullptr, &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     EventHotKeyRef probe = nullptr;
@@ -2143,7 +2418,7 @@ void nativeRegistrationProbe() {
         if (fullscreenSuppression) {
             require(store.setValue(suppressionKey, true), "enable native fullscreen suppression");
             focusedFullscreen = true;
-            manager.refreshFocusedFullscreenState();
+            focus.refresh();
         } else {
             manager.setGlobalShortcutsEnabled(false);
         }
@@ -2155,7 +2430,7 @@ void nativeRegistrationProbe() {
         require(UnregisterEventHotKey(probe) == noErr, "release disabled Carbon probe");
         if (fullscreenSuppression) {
             focusedFullscreen = false;
-            manager.refreshFocusedFullscreenState();
+            focus.refresh();
         } else {
             manager.setGlobalShortcutsEnabled(true);
         }
@@ -2167,8 +2442,12 @@ void nativeRegistrationProbe() {
     }
 #elif defined(Q_OS_WIN)
     bool focusedFullscreen = false;
-    GlobalShortcutManager manager(nullptr, nullptr,
-                                  [&focusedFullscreen] { return focusedFullscreen; });
+    FocusedWindowMonitor monitor(nullptr);
+    FocusedInputController focus(monitor, [&focusedFullscreen](const auto&) {
+        return focusedFullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager manager(nullptr, &focus);
+    focus.initialize();
     manager.initialize();
     clearAll(manager);
     constexpr int probeId = 0x6A01;
@@ -2200,7 +2479,7 @@ void nativeRegistrationProbe() {
         if (fullscreenSuppression) {
             require(store.setValue(suppressionKey, true), "enable native fullscreen suppression");
             focusedFullscreen = true;
-            manager.refreshFocusedFullscreenState();
+            focus.refresh();
         } else {
             manager.setGlobalShortcutsEnabled(false);
         }
@@ -2210,7 +2489,7 @@ void nativeRegistrationProbe() {
         require(UnregisterHotKey(nullptr, probeId) != FALSE, "release disabled Windows probe");
         if (fullscreenSuppression) {
             focusedFullscreen = false;
-            manager.refreshFocusedFullscreenState();
+            focus.refresh();
         } else {
             manager.setGlobalShortcutsEnabled(true);
         }
@@ -2244,10 +2523,10 @@ int main(int argc, char** argv) {
         storage.shutdown();
         return success ? 0 : 1;
     }
-    windowsFullscreenMatchesMonitorBounds();
-    windowsFullscreenGameFallbackFollowsWindowFilter();
 #endif
     fullscreenGameFilterControlsRegistration();
+    specificAppsShareTheWindowRules();
+    unstableFocusCannotAdmitAnActivation();
     require(snow_shot::storage::GlobalShortcutSettings().setFullscreenWindowFilter(
                 QStringLiteral("all_windows")),
             "legacy fullscreen fixtures explicitly test all-window suppression");
@@ -2259,6 +2538,7 @@ int main(int argc, char** argv) {
     }
     screenshotQuickActionShortcutsRegisterActivateAndPersist();
     remoteBindingsReconcileAsOneConfiguration();
+    focusAndBindingChangesReconcileTogether();
     switchGroupShortcutPersistsAndReportsBinding();
 #ifdef Q_OS_WIN
     nativeGroupKeyStateUsesEveryShortcutKey();
@@ -2277,8 +2557,6 @@ int main(int argc, char** argv) {
     macOSSystemReservationChangesReconcileLiveBindings();
     macGroupInputTracksPhysicalKeys();
 #endif
-    fullscreenClassificationUsesTheFocusedLayerZeroWindow();
-    fullscreenClassificationIgnoresSnowShotWindows();
     ownFullscreenFocusPreservesAndRestoresShortcuts();
     deterministicOwnershipPartialFailureAndSuspension();
     toggleShortcutSurvivesGlobalShortcutDisablement();
@@ -2287,8 +2565,10 @@ int main(int argc, char** argv) {
     gateControlShortcutsSurviveBothShortcutGates();
     shortcutGatesApplyBeforeInitialRegistration();
     disabledDuplicateBindingBecomesAvailableToGateControl();
-    focusedFullscreenTimerReleasesAndRestoresShortcuts(QStringLiteral("all_windows"));
-    focusedFullscreenTimerReleasesAndRestoresShortcuts(QStringLiteral("game_windows"));
+    focusChangesCanTransferAnExemptBinding();
+    focusedFullscreenEventsReleaseAndRestoreShortcuts(QStringLiteral("all_windows"));
+    focusedFullscreenEventsReleaseAndRestoreShortcuts(QStringLiteral("game_windows"));
+    fullscreenMonitoringSurvivesUnavailableEvents();
     disabledShortcutsReconcileEditsAvailabilityAndSuspension();
     if (application.arguments().contains(QStringLiteral("--native-registration-smoke"))) {
         nativeRegistrationProbe();

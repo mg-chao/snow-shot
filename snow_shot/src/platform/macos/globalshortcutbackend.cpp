@@ -218,8 +218,6 @@ class MacOSGlobalShortcutBackend final : public GlobalShortcutBackend {
             return {false, GlobalShortcutFailureReason::SystemError,
                     static_cast<qint64>(m_handlerStatus)};
         }
-        // Read afresh for explicit edits/resume as well as periodic changes.
-        updateSystemReservations();
         const auto policy = m_reservations.policyFor(native);
         if (policy.status != noErr) {
             return {false,
@@ -271,6 +269,10 @@ class MacOSGlobalShortcutBackend final : public GlobalShortcutBackend {
     }
 
   private:
+    void prepareRegistrations() override {
+        updateSystemReservations();
+    }
+
     void updateSystemReservations() {
         auto reservations = readSystemReservations(m_api);
         if (reservations != m_reservations) {

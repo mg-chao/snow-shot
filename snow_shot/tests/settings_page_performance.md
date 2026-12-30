@@ -217,3 +217,14 @@ runtime setup and ends before navigation. `startup_ms` includes setup, resizing 
 explicit render. Each run uses empty temporary storage. For collection scaling, use
 `snow-shot-main-page-performance-benchmark` with its synthetic records. Native presentation and
 thumbnail readiness require separate measurements.
+
+
+## Focus transition cost
+
+Use `--focus-only --samples 500 --output focus.json` with the settings page benchmark from
+the Release performance preset. Run with `QT_QPA_PLATFORM=offscreen`. The fixture alternates
+between a listed app and an unlisted app after 20 warm-up transitions. It exercises the
+observer signal, queued focus check, shortcut reconciliation and settings session with
+simulated focus and native hotkey ownership. It excludes OS queries and UI rendering.
+The report contains median and p95 latency, shortcut notifications and full session refreshes.
+Expect shortcut notifications on transitions and zero full session refreshes.

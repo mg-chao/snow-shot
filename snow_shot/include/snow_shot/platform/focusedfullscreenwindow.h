@@ -2,29 +2,35 @@
 #define SNOW_SHOT_PLATFORM_FOCUSEDFULLSCREENWINDOW_H
 
 #include <QRectF>
-#include <QVector>
+#include <QSet>
+#include <QString>
+#include <functional>
 
 class QScreen;
 
 namespace snow_shot::platform {
 
-struct FocusedWindowSnapshot {
-    qint64 ownerProcessId = 0;
-    int layer = 0;
-    qreal alpha = 0.0;
-    QRectF bounds;
+enum class FullscreenWindowFilter { None, AllWindows, GameWindows };
+
+enum class WindowMatch { Matched, Unmatched, Stale };
+
+struct FocusedWindowRules {
+    FullscreenWindowFilter fullscreen = FullscreenWindowFilter::None;
+    // Precomputed applicationPathKey() values for this device.
+    QSet<QString> appPaths;
 };
 
-// Only windows from another process may trigger fullscreen suppression.
+// Only windows from another process may trigger input suppression.
 [[nodiscard]] bool isExternalFocusedWindowProcess(qint64 processId);
 
-[[nodiscard]] bool focusedWindowCoversDisplay(qint64 frontmostProcessId,
-                                              const QVector<FocusedWindowSnapshot>& orderedWindows,
-                                              const QVector<QRectF>& displayBounds);
+[[nodiscard]] bool focusedWindowCoversDisplay(const QRectF& window, const QRectF& display);
 
-// Permission-free best-effort checks for external focused fullscreen windows.
-[[nodiscard]] bool focusedFullscreenWindowExists();
-[[nodiscard]] bool focusedFullscreenGameWindowExists();
+// A matcher belongs to one observer of the foreground window. It may retain bounded
+// application metadata between samples, never window visibility or fullscreen state.
+using FocusedWindowMatcher = std::function<WindowMatch(const FocusedWindowRules&)>;
+[[nodiscard]] FocusedWindowMatcher createFocusedWindowMatcher();
+
+// The floating toolbar has its own per-screen fullscreen policy.
 [[nodiscard]] bool focusedFullscreenWindowOnScreen(QScreen* screen);
 
 } // namespace snow_shot::platform

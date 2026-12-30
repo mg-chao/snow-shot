@@ -2157,8 +2157,8 @@
             <translation>自动禁用</translation>
         </message>
         <message>
-            <source>Automatic disabling in fullscreen windows</source>
-            <translation>全屏窗口自动禁用</translation>
+            <source>Automatic disabling based on the focused window</source>
+            <translation>根据焦点窗口自动禁用</translation>
         </message>
         <message>
             <source>Automatic text recognition</source>
@@ -2169,8 +2169,8 @@
             <translation>根据菜单栏背景自动调整图标颜色。使用图像的透明度确定形状，忽略其原始颜色</translation>
         </message>
         <message>
-            <source>Automatically disable when a focused fullscreen window exists</source>
-            <translation>焦点窗口全屏时自动禁用</translation>
+            <source>Automatically disable based on the focused window</source>
+            <translation>根据焦点窗口自动禁用</translation>
         </message>
         <message>
             <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
@@ -2601,16 +2601,16 @@
             <translation>选择哪些文件类型显示 Snow Shot 操作</translation>
         </message>
         <message>
-            <source>Choose which fullscreen windows trigger automatic disabling</source>
-            <translation>选择哪些全屏窗口会触发自动禁用</translation>
-        </message>
-        <message>
             <source>Choose which inputs to disable</source>
             <translation>选择要禁用的输入功能</translation>
         </message>
         <message>
             <source>Choose which tasks run after a successful image export</source>
             <translation>选择图像导出成功后执行的任务</translation>
+        </message>
+        <message>
+            <source>Choose which types of fullscreen windows trigger automatic disabling</source>
+            <translation>选择哪些类型的全屏窗口会触发自动禁用</translation>
         </message>
         <message>
             <source>Clear</source>
@@ -3377,6 +3377,10 @@
             <translation>焦点窗口</translation>
         </message>
         <message>
+            <source>Focused window settings</source>
+            <translation>焦点窗口设置</translation>
+        </message>
+        <message>
             <source>Follow guide visibility</source>
             <translation>跟随辅助线显示状态</translation>
         </message>
@@ -3409,12 +3413,12 @@
             <translation>全屏画布（开启/关闭鼠标穿透）</translation>
         </message>
         <message>
-            <source>Fullscreen input settings</source>
-            <translation>全屏输入设置</translation>
-        </message>
-        <message>
             <source>Fullscreen suppression</source>
             <translation>全屏抑制</translation>
+        </message>
+        <message>
+            <source>Fullscreen window filter type</source>
+            <translation>全屏窗口筛选类型</translation>
         </message>
         <message>
             <source>Function settings</source>
@@ -4249,8 +4253,12 @@
             <translation>暂停或恢复全局鼠标</translation>
         </message>
         <message>
-            <source>Pause the selected inputs while a matching focused window occupies an entire monitor</source>
-            <translation>当前焦点窗口符合筛选条件且占据整个显示器时，暂停所选的输入功能</translation>
+            <source>Pause the selected inputs when a window of any selected app gains focus</source>
+            <translation>所选任一应用的窗口获得焦点时，暂停所选的输入功能</translation>
+        </message>
+        <message>
+            <source>Pause the selected inputs when the focused window matches either rule below</source>
+            <translation>焦点窗口符合以下任一规则时，暂停所选的输入功能</translation>
         </message>
         <message>
             <source>Performance</source>
@@ -5493,6 +5501,10 @@
             <translation>源语言</translation>
         </message>
         <message>
+            <source>Specific apps</source>
+            <translation>特定应用</translation>
+        </message>
+        <message>
             <source>Speech bubble</source>
             <translation>对话气泡</translation>
         </message>
@@ -5721,12 +5733,8 @@
             <translation>切换鼠标指针所在窗口的置顶状态</translation>
         </message>
         <message>
-            <source>Toggle automatic disabling in fullscreen windows</source>
-            <translation>切换全屏自动禁用</translation>
-        </message>
-        <message>
-            <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
-            <translation>切换全屏时自动禁用所选输入功能。启用自动禁用后，此快捷键仍然有效</translation>
+            <source>Toggle automatic disabling based on the focused window</source>
+            <translation>切换根据焦点窗口自动禁用的开关</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>
@@ -5883,6 +5891,10 @@
         <message>
             <source>Turn every global shortcut off or back on; this shortcut stays active while global shortcuts are disabled</source>
             <translation>关闭或重新开启所有全局快捷键；即使全局快捷键已被禁用，此快捷键仍然有效</translation>
+        </message>
+        <message>
+            <source>Turn the fullscreen and specific app rules on or off. This shortcut stays active while automatic disabling is enabled</source>
+            <translation>启用或停用全屏窗口和特定应用规则。开启自动禁用时，此快捷键仍然可用</translation>
         </message>
         <message>
             <source>UIA</source>
@@ -6067,10 +6079,6 @@
         <message>
             <source>Window element API</source>
             <translation>窗口元素 API</translation>
-        </message>
-        <message>
-            <source>Window filter type</source>
-            <translation>窗口筛选类型</translation>
         </message>
         <message>
             <source>Window grouping</source>
@@ -6376,6 +6384,68 @@ Unavailable: %2</source>
         <message>
             <source>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</source>
             <translation>此快捷键已暂时禁用并解除注册，其他应用程序可以使用该组合键。启用全局快捷键且当前焦点窗口允许使用时，将恢复此快捷键</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettings</name>
+        <message>
+            <source>Add app</source>
+            <translation>添加应用</translation>
+        </message>
+        <message>
+            <source>Applications (*.exe)</source>
+            <translation>应用程序 (*.exe)</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettingsWidget</name>
+        <message>
+            <source>Add app</source>
+            <translation>添加应用</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Could not save the app list. Try again</source>
+            <translation>无法保存应用列表，请重试</translation>
+        </message>
+        <message>
+            <source>Manage apps (%1)</source>
+            <translation>管理应用 (%1)</translation>
+        </message>
+        <message>
+            <source>No apps added</source>
+            <translation>尚未添加应用</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>移除</translation>
+        </message>
+        <message>
+            <source>Remove %1</source>
+            <translation>移除 %1</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>保存</translation>
+        </message>
+        <message>
+            <source>Select a local application bundle (.app)</source>
+            <translation>请选择本地应用程序包 (.app)</translation>
+        </message>
+        <message>
+            <source>Select a local executable file (.exe)</source>
+            <translation>请选择本地可执行文件 (.exe)</translation>
+        </message>
+        <message>
+            <source>The app list changed. Reopen the dialog to review it</source>
+            <translation>应用列表已更改，请重新打开对话框查看</translation>
+        </message>
+        <message>
+            <source>This app is already in the list</source>
+            <translation>此应用已在列表中</translation>
         </message>
     </context>
     <context>

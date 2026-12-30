@@ -1,4 +1,5 @@
 #include "snow_shot/shortcuts/shortcutresolver.h"
+#include "snow_shot/shortcuts/globalactioncatalog.h"
 #include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/shortcuts/pinnedshortcutcontext.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -649,270 +650,6 @@ bool WindowMemorySettings::setTranslationWindowSize(const QSize& size) const {
 }
 #endif
 
-shortcuts::ShortcutBindingList ShortcutSettings::screenshot() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot"));
-}
-
-bool ShortcutSettings::setScreenshot(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotDelay() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_delay"));
-}
-
-bool ShortcutSettings::setScreenshotDelay(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_delay"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotPinToScreen() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_fixed"));
-}
-
-bool ShortcutSettings::setScreenshotPinToScreen(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_fixed"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotOcr() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_ocr"));
-}
-
-bool ShortcutSettings::setScreenshotOcr(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_ocr"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotOcrCopy() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_ocr_copy"));
-}
-
-bool ShortcutSettings::setScreenshotOcrCopy(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_ocr_copy"), bindings);
-}
-
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotTranslation() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_translation"));
-}
-#endif
-
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-bool ShortcutSettings::setScreenshotTranslation(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_translation"), bindings);
-}
-#endif
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotScrolling() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_scrolling"));
-}
-
-bool ShortcutSettings::setScreenshotScrolling(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_scrolling"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotCopy() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_copy"));
-}
-
-bool ShortcutSettings::setScreenshotCopy(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_copy"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotSave() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_save"));
-}
-
-bool ShortcutSettings::setScreenshotSave(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_save"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotQuickSave() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_quick_save"));
-}
-
-bool ShortcutSettings::setScreenshotQuickSave(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_quick_save"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotPinWindowToScreen() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_pin_window_to_screen"));
-}
-
-bool ShortcutSettings::setScreenshotPinWindowToScreen(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_pin_window_to_screen"),
-                            bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotFullScreen() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_full_screen"));
-}
-
-bool ShortcutSettings::setScreenshotFullScreen(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_full_screen"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotFocusedWindow() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_focused_window"));
-}
-
-bool ShortcutSettings::setScreenshotFocusedWindow(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_focused_window"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenshotRepeatLastCapture() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture"));
-}
-
-bool ShortcutSettings::setScreenshotRepeatLastCapture(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture"),
-                            bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenRecord() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screen_record"));
-}
-
-bool ShortcutSettings::setScreenRecord(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screen_record"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::screenRecordCopy() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/screen_record_copy"));
-}
-
-bool ShortcutSettings::setScreenRecordCopy(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/screen_record_copy"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::openScreenRecordingFolder() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/open_screen_recording_folder"));
-}
-
-bool ShortcutSettings::setOpenScreenRecordingFolder(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/open_screen_recording_folder"),
-                            bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::openCaptureHistory() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/open_capture_history"));
-}
-
-bool ShortcutSettings::setOpenCaptureHistory(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/open_capture_history"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::switchWindowGroup() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/switch_window_group"));
-}
-
-bool ShortcutSettings::setSwitchWindowGroup(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/switch_window_group"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::radialMenu() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/radial_menu"));
-}
-
-bool ShortcutSettings::setRadialMenu(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/radial_menu"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::globalCanvas() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/global_canvas"));
-}
-
-bool ShortcutSettings::setGlobalCanvas(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/global_canvas"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::stitchSelectedImages() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/stitch_selected_images"));
-}
-
-bool ShortcutSettings::setStitchSelectedImages(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/stitch_selected_images"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::splitSelectedImages() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/split_selected_images"));
-}
-
-bool ShortcutSettings::setSplitSelectedImages(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/split_selected_images"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::editSelectedImages() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/edit_selected_images"));
-}
-
-bool ShortcutSettings::setEditSelectedImages(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/edit_selected_images"), bindings);
-}
-shortcuts::ShortcutBindingList ShortcutSettings::compressSelectedImages() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/compress_selected_images"));
-}
-
-bool ShortcutSettings::setCompressSelectedImages(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/compress_selected_images"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::openPinToScreenManagement() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/open_pin_to_screen_management"));
-}
-
-bool ShortcutSettings::setOpenPinToScreenManagement(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/open_pin_to_screen_management"),
-                            bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::openSettings() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/open_settings"));
-}
-
-bool ShortcutSettings::setOpenSettings(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/open_settings"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::toggleGlobalShortcuts() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/toggle_global_hotkeys"));
-}
-
-bool ShortcutSettings::setToggleGlobalShortcuts(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/toggle_global_hotkeys"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::toggleGlobalMouse() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/toggle_global_mouse"));
-}
-
-bool ShortcutSettings::setToggleGlobalMouse(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/toggle_global_mouse"), bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::toggleDisableOnFocusedFullscreenWindow() const {
-    return shortcutValue(
-        QStringLiteral("global_shortcuts/toggle_disable_on_focused_fullscreen_window"));
-}
-
-bool ShortcutSettings::setToggleDisableOnFocusedFullscreenWindow(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(
-        QStringLiteral("global_shortcuts/toggle_disable_on_focused_fullscreen_window"), bindings);
-}
-
 #if SNOW_SHOT_ENABLE_EXTENDED_FEATURES
 bool ExtendedFeaturesSettings::translationPageEnabled() const {
     return cache()
@@ -954,71 +691,17 @@ bool ExtendedFeaturesSettings::setTranslationPageEnabled(bool enabled) const {
 }
 #endif
 
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-shortcuts::ShortcutBindingList ShortcutSettings::translateSelectedText() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/translate_selected_text"));
-}
-#endif
-
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-bool ShortcutSettings::setTranslateSelectedText(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/translate_selected_text"), bindings);
-}
-#endif
-
-shortcuts::ShortcutBindingList ShortcutSettings::toggleWindowUnderCursorAlwaysOnTop() const {
-#ifdef Q_OS_WIN
-    return shortcutValue(
-        QStringLiteral("global_shortcuts/toggle_window_under_cursor_always_on_top"));
-#else
-    return {};
-#endif
+shortcuts::ShortcutBindingList
+GlobalShortcutSettings::bindings(presentation::GlobalShortcutAction action) const {
+    if (!presentation::globalActionSupportedInBuild(action))
+        return {};
+    return shortcutValue(presentation::globalShortcutConfigurationKey(action));
 }
 
-bool ShortcutSettings::setToggleWindowUnderCursorAlwaysOnTop(
-    const shortcuts::ShortcutBindingList& bindings) const {
-#ifdef Q_OS_WIN
-    return setShortcutValue(
-        QStringLiteral("global_shortcuts/toggle_window_under_cursor_always_on_top"), bindings);
-#else
-    Q_UNUSED(bindings);
-    return false;
-#endif
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::pinClipboardContent() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/pin_clipboard_content"));
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::pinSelectedFiles() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/pin_selected_files"));
-}
-
-bool ShortcutSettings::setPinSelectedFiles(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/pin_selected_files"), bindings);
-}
-shortcuts::ShortcutBindingList ShortcutSettings::restoreLastClosedWindows() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/restore_last_closed_windows"));
-}
-
-bool ShortcutSettings::setRestoreLastClosedWindows(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/restore_last_closed_windows"),
-                            bindings);
-}
-
-shortcuts::ShortcutBindingList ShortcutSettings::hideShowAllWindows() const {
-    return shortcutValue(QStringLiteral("global_shortcuts/hide_show_all_windows"));
-}
-
-bool ShortcutSettings::setHideShowAllWindows(const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/hide_show_all_windows"), bindings);
-}
-
-bool ShortcutSettings::setPinClipboardContent(
-    const shortcuts::ShortcutBindingList& bindings) const {
-    return setShortcutValue(QStringLiteral("global_shortcuts/pin_clipboard_content"), bindings);
+bool GlobalShortcutSettings::setBindings(presentation::GlobalShortcutAction action,
+                                         const shortcuts::ShortcutBindingList& bindings) const {
+    return presentation::globalActionSupportedInBuild(action) &&
+           setShortcutValue(presentation::globalShortcutConfigurationKey(action), bindings);
 }
 
 bool GlobalShortcutSettings::infoAlertDismissed() const {
@@ -1029,15 +712,16 @@ bool GlobalShortcutSettings::dismissInfoAlert() const {
     return saveDeviceMarker(kGlobalShortcutInfoDismissed);
 }
 
-bool GlobalShortcutSettings::disableOnFocusedFullscreenWindow() const {
+// Keep the original configuration keys for saved preferences and synced profiles.
+bool GlobalShortcutSettings::focusedWindowRulesEnabled() const {
     return cache()
         .value(QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window"))
         .toBool();
 }
 
-bool GlobalShortcutSettings::setDisableOnFocusedFullscreenWindow(bool disabled) const {
+bool GlobalShortcutSettings::setFocusedWindowRulesEnabled(bool enabled) const {
     return cache().setValue(QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window"),
-                            disabled);
+                            enabled);
 }
 
 QString GlobalShortcutSettings::fullscreenWindowFilter() const {
@@ -1048,14 +732,26 @@ bool GlobalShortcutSettings::setFullscreenWindowFilter(const QString& filter) co
     return cache().setValue(QStringLiteral("global_shortcuts/fullscreen_window_filter"), filter);
 }
 
-QStringList GlobalShortcutSettings::fullscreenDisableScope() const {
+QStringList GlobalShortcutSettings::specificApps() const {
+    return cache()
+        .value(QStringLiteral("global_shortcuts/specific_apps"))
+        .toVariant()
+        .toStringList();
+}
+
+bool GlobalShortcutSettings::setSpecificApps(const QStringList& paths) const {
+    return cache().setValue(QStringLiteral("global_shortcuts/specific_apps"),
+                            QJsonArray::fromStringList(paths));
+}
+
+QStringList GlobalShortcutSettings::windowDisableScope() const {
     return cache()
         .value(QStringLiteral("global_shortcuts/fullscreen_disable_scope"))
         .toVariant()
         .toStringList();
 }
 
-bool GlobalShortcutSettings::setFullscreenDisableScope(const QStringList& scope) const {
+bool GlobalShortcutSettings::setWindowDisableScope(const QStringList& scope) const {
     return cache().setValue(QStringLiteral("global_shortcuts/fullscreen_disable_scope"),
                             QJsonArray::fromStringList(scope));
 }

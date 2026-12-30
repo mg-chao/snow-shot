@@ -371,10 +371,7 @@ BuiltInSettingsBackend::BuiltInSettingsBackend(
             [this](const QString&) { emit synchronized(); });
 
     connect(&m_shortcutManager, &GlobalShortcutManager::stateChanged, this,
-            [this](GlobalShortcutAction action, const GlobalShortcutRegistrationState& state) {
-                emit shortcutStateChanged(action, state);
-                emit synchronized();
-            });
+            &SettingsBackend::shortcutStateChanged);
 
     auto& applicationStorage = storage::ApplicationStorage::instance();
     if (!applicationStorage.isInitialized()) {
@@ -1175,8 +1172,8 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::RecordingSettings().notifyAfterExportCompletes();
     case SettingsSwitchBinding::ScreenRecordingDeleteFilesOnRecordingClose:
         return storage::RecordingSettings().deleteFilesOnRecordingClose();
-    case SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen:
-        return storage::GlobalShortcutSettings().disableOnFocusedFullscreenWindow();
+    case SettingsSwitchBinding::FocusedWindowRulesEnabled:
+        return storage::GlobalShortcutSettings().focusedWindowRulesEnabled();
     case SettingsSwitchBinding::ContextMenuMerge:
         return storage::ApplicationStorage::instance()
             .configuration()
@@ -1571,8 +1568,8 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::ScreenRecordingDeleteFilesOnRecordingClose) {
         return storage::RecordingSettings().setDeleteFilesOnRecordingClose(value);
     }
-    if (binding == SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen) {
-        return storage::GlobalShortcutSettings().setDisableOnFocusedFullscreenWindow(value);
+    if (binding == SettingsSwitchBinding::FocusedWindowRulesEnabled) {
+        return storage::GlobalShortcutSettings().setFocusedWindowRulesEnabled(value);
     }
     if (binding == SettingsSwitchBinding::ContextMenuMerge)
         return applyContextMenuSettings({{kContextMenuMergeKey, value}});
@@ -1664,7 +1661,7 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::ScreenRecordingAutoExitAfterRecordingEnds:
     case SettingsSwitchBinding::ScreenRecordingNotifyAfterExportCompletes:
     case SettingsSwitchBinding::ScreenRecordingDeleteFilesOnRecordingClose:
-    case SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen:
+    case SettingsSwitchBinding::FocusedWindowRulesEnabled:
     case SettingsSwitchBinding::ContextMenuMerge:
     case SettingsSwitchBinding::McpEnabled:
     case SettingsSwitchBinding::AutoStartAtBoot:
@@ -1815,8 +1812,8 @@ QVariantList BuiltInSettingsBackend::multiSelectValue(SettingsMultiSelectBinding
             .value(kContextMenuOptionsKey)
             .toArray()
             .toVariantList();
-    } else if (binding == SettingsMultiSelectBinding::FullscreenDisableScope) {
-        for (const QString& value : storage::GlobalShortcutSettings().fullscreenDisableScope()) {
+    } else if (binding == SettingsMultiSelectBinding::WindowDisableScope) {
+        for (const QString& value : storage::GlobalShortcutSettings().windowDisableScope()) {
             values.push_back(value);
         }
     } else if (binding == SettingsMultiSelectBinding::PinIgnoredExportImageProcessing) {
@@ -1855,8 +1852,8 @@ bool BuiltInSettingsBackend::applyMultiSelectValue(SettingsMultiSelectBinding bi
     if (binding == SettingsMultiSelectBinding::ContextMenuOptions)
         return applyContextMenuSettings(
             {{kContextMenuOptionsKey, QJsonArray::fromStringList(tools)}});
-    if (binding == SettingsMultiSelectBinding::FullscreenDisableScope) {
-        return storage::GlobalShortcutSettings().setFullscreenDisableScope(tools);
+    if (binding == SettingsMultiSelectBinding::WindowDisableScope) {
+        return storage::GlobalShortcutSettings().setWindowDisableScope(tools);
     }
     if (binding == SettingsMultiSelectBinding::PinIgnoredExportImageProcessing) {
         return storage::PinToScreenSettings().setIgnoredExportImageProcessing(tools);
@@ -2562,11 +2559,11 @@ bool BuiltInSettingsBackend::triggerAction(SettingsActionBinding binding, const 
             return true;
         }
         storage::ApplicationStorage& applicationStorage = storage::ApplicationStorage::instance();
-        // An import preserves omitted local directories and redacted credentials.
+        // An import preserves device-local paths and redacted credentials.
         // Other keys the archive does not carry revert to schema defaults, using
         // the same salvage and upgrade rules as loading persisted configuration.
         const auto current = applicationStorage.configuration().snapshot();
-        read.preserveOmittedDirectories(current);
+        read.preserveLocalPaths(current);
         read.preserveOmittedCredentials(current);
         std::shared_future<storage::StorageResult> completion;
         const bool accepted = importConfigurationSnapshot(read.values, read.schemaVersion,
@@ -2609,6 +2606,14 @@ bool BuiltInSettingsBackend::applyTextTranslationConfigurations(
     return storage::ApiConfigurationSettings().setTextTranslationConfigurations(models);
 }
 #endif
+
+QStringList BuiltInSettingsBackend::specificApps() const {
+    return storage::GlobalShortcutSettings().specificApps();
+}
+
+bool BuiltInSettingsBackend::applySpecificApps(const QStringList& paths) {
+    return storage::GlobalShortcutSettings().setSpecificApps(paths);
+}
 
 CloudUploadSettings BuiltInSettingsBackend::cloudUploadSettings() const {
     return storage::CloudUploadConfigurationSettings().settings();

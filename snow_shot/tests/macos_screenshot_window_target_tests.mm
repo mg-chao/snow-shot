@@ -1,4 +1,5 @@
 #include "../src/platform/macos/screenshotwindowtarget_p.h"
+#include "../src/platform/macos/focusedwindowtarget_p.h"
 
 #import <Foundation/Foundation.h>
 #include <cstdlib>
@@ -25,11 +26,44 @@ NSDictionary* window(int number, int owner, int layer = 0, double alpha = 1,
     CFRelease(rectangle);
     return result;
 }
+
+void focusedAppRulesAllowPanels() {
+    using Filter = snow_shot::platform::FullscreenWindowFilter;
+    using namespace snow_shot::platform::detail;
+    constexpr pid_t owner = 42;
+    for (const auto level :
+         {kCGFloatingWindowLevelKey, kCGModalPanelWindowLevelKey, kCGUtilityWindowLevelKey}) {
+        const auto layer = CGWindowLevelForKey(level);
+        NSArray* windows = @[ window(1, 84), window(2, owner, layer) ];
+        const auto snapshot = reinterpret_cast<CFArrayRef>(windows);
+        require(focusedRuleWindowTarget(snapshot, owner, Filter::None).id == 2,
+                "a listed app can have only a floating or modal panel");
+        require(!focusedWindowTarget(snapshot, owner).id &&
+                    !focusedRuleWindowTarget(snapshot, owner, Filter::AllWindows).id &&
+                    !focusedRuleWindowTarget(snapshot, owner, Filter::GameWindows).id,
+                "focused capture and fullscreen rules still require a normal window");
+    }
+    const auto floating = CGWindowLevelForKey(kCGFloatingWindowLevelKey);
+    NSArray* hidden = @[
+        window(1, 84), window(2, owner, floating, 0), window(3, owner, floating, 1, CGRectZero),
+        window(4, owner, CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey)),
+        window(5, owner, CGWindowLevelForKey(kCGDesktopWindowLevelKey))
+    ];
+    const auto snapshot = reinterpret_cast<CFArrayRef>(hidden);
+    require(!focusedRuleWindowTarget(snapshot, owner, Filter::None).id,
+            "another app, menus, desktop surfaces and invisible panels cannot trigger a rule");
+    NSArray* both = @[ window(6, owner, floating), window(7, owner) ];
+    const auto mixed = reinterpret_cast<CFArrayRef>(both);
+    require(focusedRuleWindowTarget(mixed, owner, Filter::None).id == 6 &&
+                focusedRuleWindowTarget(mixed, owner, Filter::AllWindows).id == 7,
+            "a floating panel must not obscure the window used for fullscreen detection");
+}
 } // namespace
 
 int main() {
     using namespace snow_shot::platform::detail;
     @autoreleasepool {
+        focusedAppRulesAllowPanels();
         constexpr pid_t self = 42;
         constexpr pid_t other = 84;
         // WindowServer order: overlay, hidden/empty surfaces, our main window,

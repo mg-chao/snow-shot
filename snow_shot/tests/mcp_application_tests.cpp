@@ -454,12 +454,29 @@ void runMcpApplicationTests() {
         return QVector<presentation::RecordingMicrophone>{
             {QStringLiteral(" USB \u03a9 "), QStringLiteral("Headset")}};
     });
+    const auto* apps = registry.fieldForCustom(settings::SettingsCustomRenderer::SpecificApps);
+#ifdef Q_OS_WIN
+    const QString privateApp = QStringLiteral("C:/Private/LocalEditor.exe");
+#else
+    const QString privateApp = QStringLiteral("/Private/LocalEditor.app");
+#endif
+    require(apps && session.submitDraft(apps->id, QStringList{privateApp}),
+            "store a local app for settings discovery");
     const auto snapshot = call(QStringLiteral("settings_get"));
     require(snapshot.ok && snapshot.result.value(QStringLiteral("fields")).toArray().size() ==
                                registry.fields().size() + 1,
             "every catalog field has discoverable runtime state");
     require(!QJsonDocument(snapshot.result).toJson().contains("api_key"),
             "settings discovery never exposes credential keys");
+    QJsonObject appSummary;
+    for (const auto& field : snapshot.result.value(QStringLiteral("fields")).toArray()) {
+        if (field.toObject().value(QStringLiteral("id")) == apps->id)
+            appSummary = field.toObject().value(QStringLiteral("value")).toObject();
+    }
+    require(appSummary.value(QStringLiteral("app_count")).toInt() == 1 &&
+                !QJsonDocument(snapshot.result).toJson().contains("LocalEditor") &&
+                session.submitDraft(apps->id, QStringList{}),
+            "settings discovery exposes only the number of apps on this device");
     const auto microphone = QStringLiteral("screen-recording.microphone-device");
     const auto microphoneField = [&](const ScreenshotMcpResponse& response) {
         for (const auto& field : response.result.value(QStringLiteral("fields")).toArray()) {

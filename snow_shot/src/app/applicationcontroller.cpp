@@ -41,6 +41,7 @@
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "../presentation/services/historybatchexport_p.h"
 
+#include "snow_shot/presentation/focusedinputcontroller.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/globalcanvascontroller.h"
 #include "snow_shot/presentation/globalmousemanager.h"
@@ -134,7 +135,7 @@ const QString kTrayLeftClickActionKey = QStringLiteral("tray/left_click_action")
 const QString kTrayMiddleClickActionKey = QStringLiteral("tray/middle_click_action");
 const QString kTrayMenuOptionsKey = QStringLiteral("tray/menu_options");
 const QString kScreenshotDelaySecondsKey = QStringLiteral("screenshot/delay_seconds");
-const QString kFullscreenSuppressionKey =
+const QString kWindowSuppressionKey =
     QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window");
 const QString kOcrModelTypeKey = QStringLiteral("text_recognition/model_type");
 const QString kOcrTextDetectionProcessingKey =
@@ -334,14 +335,8 @@ class ApplicationController::Impl {
                                  !enabled);
                          });
         QObject::connect(
-            &globalShortcutManager,
-            &presentation::GlobalShortcutManager::focusedFullscreenSuppressionChanged, &systemTray,
-            &presentation::SystemTrayController::setFocusedFullscreenSuppressionActive);
-        QObject::connect(
-            &globalShortcutManager,
-            &presentation::GlobalShortcutManager::focusedFullscreenMouseSuppressionChanged,
-            &globalMouseManager,
-            &presentation::GlobalMouseManager::setFocusedFullscreenSuppressionActive);
+            &focusedInput, &presentation::FocusedInputController::shortcutSuppressionChanged,
+            &systemTray, &presentation::SystemTrayController::setFocusedWindowSuppressionActive);
         QObject::connect(&globalMouseManager,
                          &presentation::GlobalMouseManager::globalMouseEnabledChanged, &q,
                          [this](bool enabled) {
@@ -674,8 +669,8 @@ class ApplicationController::Impl {
         systemTray.setMenuOptions(stringList(configuration.value(kTrayMenuOptionsKey)));
         applyRuntimeConfiguration(configuration.value(kScreenshotDelaySecondsKey),
                                   kScreenshotDelaySecondsKey);
-        applyRuntimeConfiguration(configuration.value(kFullscreenSuppressionKey),
-                                  kFullscreenSuppressionKey);
+        applyRuntimeConfiguration(configuration.value(kWindowSuppressionKey),
+                                  kWindowSuppressionKey);
         QObject::connect(&configuration, &storage::ConfigurationStore::valueChanged, &q,
                          [this](const QString& key, const QJsonValue& value) {
                              applyRuntimeConfiguration(value, key);
@@ -1514,6 +1509,7 @@ class ApplicationController::Impl {
         permissions.refresh();
 #endif
         systemTray.show();
+        focusedInput.initialize();
         globalShortcutManager.initialize();
         globalMouseManager.setCaptureAvailable(ensureScreenshotController()->captureAvailable());
         globalMouseManager.setRadialMenuAvailable(actionsAvailable());
@@ -1739,10 +1735,9 @@ class ApplicationController::Impl {
             systemTray.setMiddleClickAction(value.toString(QStringLiteral("screenshot_fixed")));
         } else if (key == kScreenshotDelaySecondsKey) {
             systemTray.setScreenshotDelaySeconds(value.toInt(3));
-        } else if (key == kFullscreenSuppressionKey) {
+        } else if (key == kWindowSuppressionKey) {
             systemTray.setQuickActionChecked(
-                presentation::GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow,
-                value.toBool());
+                presentation::GlobalShortcutAction::ToggleFocusedWindowRules, value.toBool());
         }
     }
 
@@ -2218,10 +2213,10 @@ class ApplicationController::Impl {
         case presentation::GlobalShortcutAction::ToggleGlobalMouse:
             globalMouseManager.setGlobalMouseEnabled(!globalMouseManager.globalMouseEnabled());
             break;
-        case presentation::GlobalShortcutAction::ToggleDisableOnFocusedFullscreenWindow: {
+        case presentation::GlobalShortcutAction::ToggleFocusedWindowRules: {
             storage::GlobalShortcutSettings shortcutSettings;
-            shortcutSettings.setDisableOnFocusedFullscreenWindow(
-                !shortcutSettings.disableOnFocusedFullscreenWindow());
+            shortcutSettings.setFocusedWindowRulesEnabled(
+                !shortcutSettings.focusedWindowRulesEnabled());
             break;
         }
         }
@@ -2458,17 +2453,19 @@ class ApplicationController::Impl {
     // These services outlive the disposable configuration window.
     presentation::PinnedWindowGroupManager groupManager;
     presentation::SystemTrayController systemTray;
-    presentation::FloatingToolbarController floatingToolbar;
+    platform::FocusedWindowMonitor focusedWindows;
+    presentation::FocusedInputController focusedInput{focusedWindows};
+    presentation::FloatingToolbarController floatingToolbar{focusedWindows};
     ApplicationActionGate actionGate{[this, lifetime = QPointer<ApplicationController>(&q)] {
         return lifetime && actionsAvailable();
     }};
-    presentation::GlobalShortcutManager globalShortcutManager;
+    presentation::GlobalShortcutManager globalShortcutManager{nullptr, &focusedInput};
     std::unique_ptr<presentation::WindowGroupSwitcherController> windowGroupSwitcher;
     presentation::AppPermissionService permissions;
 #ifdef Q_OS_MACOS
     presentation::PermissionGuideController permissionGuide{permissions};
 #endif
-    presentation::GlobalMouseManager globalMouseManager;
+    presentation::GlobalMouseManager globalMouseManager{nullptr, &focusedInput};
     std::unique_ptr<presentation::RadialMenuController> radialMenu;
     // Settings are intentionally constructed on first window access.  The
     // tray and shortcut manager use only their compact bootstrap data.

@@ -111,6 +111,7 @@ permissionForRenderer(settings::SettingsCustomRenderer renderer) {
     case Renderer::FloatingToolbarEditor:
     case Renderer::RadialMenuEditor:
     case Renderer::TrayMenuOptions:
+    case Renderer::SpecificApps:
         return std::nullopt;
     }
     return std::nullopt;

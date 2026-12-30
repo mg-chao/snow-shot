@@ -6,6 +6,8 @@
 #include <QPointF>
 #include <QVector>
 #include <Qt>
+#include <atomic>
+#include <memory>
 #include <optional>
 
 namespace snow_shot::presentation {
@@ -23,6 +25,7 @@ struct GlobalMouseConfiguration {
     QVector<GlobalMouseBinding> bindings;
     bool captureAvailable = false;
     bool radialMenuAvailable = false;
+    std::shared_ptr<const std::atomic_bool> focusBlocked{};
 
     [[nodiscard]] bool allows(settings::SettingsGlobalMouseAction action) const {
         return action == settings::SettingsGlobalMouseAction::RadialMenu ? radialMenuAvailable

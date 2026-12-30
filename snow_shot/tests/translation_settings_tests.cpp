@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/focusedinputcontroller.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -132,10 +133,10 @@ void windowAlwaysOnTopShortcutSettings() {
         QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window");
     auto& store = storage::ApplicationStorage::instance().configuration();
     const auto previousFullscreen = store.value(fullscreenKey);
-    const storage::ShortcutSettings persisted;
+    const storage::GlobalShortcutSettings persisted;
     const snow_shot::shortcuts::ShortcutBindingList keys{QStringLiteral("Ctrl+Alt+F11"),
                                                          QStringLiteral("Ctrl+Alt+F12")};
-    require(persisted.toggleWindowUnderCursorAlwaysOnTop().isEmpty() &&
+    require(persisted.bindings(action).isEmpty() &&
                 !storage::TraySettings().menuOptions().contains(id),
             "window-under-cursor topmost has neither a shortcut nor a tray entry by default");
     require(storage::ExtendedFeaturesSettings().setTranslationPageEnabled(false),
@@ -144,15 +145,20 @@ void windowAlwaysOnTopShortcutSettings() {
         auto native = std::make_unique<FakeTranslationShortcutBackend>();
         auto* input = native.get();
         bool fullscreen = false;
-        GlobalShortcutManager manager(std::move(native), nullptr, [&] { return fullscreen; });
+        snow_shot::platform::FocusedWindowMonitor monitor(nullptr);
+        FocusedInputController focus(monitor, [&](const auto&) {
+            using snow_shot::platform::WindowMatch;
+            return fullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+        });
+        GlobalShortcutManager manager(std::move(native), &focus);
+        focus.initialize();
         settings::BuiltInSettingsBackend backend(manager);
         settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
         manager.initialize();
         require(session.state(id).visible && session.state(id).enabled &&
                     manager.state(action).status == GlobalShortcutStatus::Unset,
                 "the topmost action is usable while translation is disabled");
-        require(session.applyShortcuts(action, keys) &&
-                    persisted.toggleWindowUnderCursorAlwaysOnTop() == keys &&
+        require(session.applyShortcuts(action, keys) && persisted.bindings(action) == keys &&
                     manager.state(action).status == GlobalShortcutStatus::Registered,
                 "both topmost bindings register and persist through settings");
         int activations = 0;
@@ -179,24 +185,23 @@ void windowAlwaysOnTopShortcutSettings() {
         manager.setGlobalShortcutsEnabled(true);
         require(store.setValue(fullscreenKey, true), "enable fullscreen suppression");
         fullscreen = true;
-        manager.refreshFocusedFullscreenState();
+        focus.refresh();
         require(manager.state(action).status == GlobalShortcutStatus::Disabled,
                 "fullscreen suppression also disables topmost shortcuts");
         fullscreen = false;
-        manager.refreshFocusedFullscreenState();
+        focus.refresh();
         require(manager.state(action).status == GlobalShortcutStatus::Registered,
                 "leaving fullscreen restores topmost shortcuts");
     }
     {
-        GlobalShortcutManager manager(std::make_unique<FakeTranslationShortcutBackend>(), nullptr,
-                                      [] { return false; });
+        GlobalShortcutManager manager(std::make_unique<FakeTranslationShortcutBackend>());
         settings::BuiltInSettingsBackend backend(manager);
         manager.initialize();
         require(manager.state(action).shortcuts == keys &&
                     manager.state(action).status == GlobalShortcutStatus::Registered,
                 "topmost bindings survive manager recreation");
         require(backend.resetSection(settings::SettingsSectionReset::OtherShortcuts) &&
-                    persisted.toggleWindowUnderCursorAlwaysOnTop().isEmpty() &&
+                    persisted.bindings(action).isEmpty() &&
                     manager.state(action).status == GlobalShortcutStatus::Unset,
                 "Other reset clears topmost shortcuts and their native registrations");
     }
@@ -208,8 +213,8 @@ void selectedTextShortcutSettings() {
     using namespace snow_shot::presentation;
     namespace storage = snow_shot::storage;
     const auto action = GlobalShortcutAction::TranslateSelectedText;
-    const storage::ShortcutSettings persisted;
-    require(persisted.translateSelectedText().isEmpty(),
+    const storage::GlobalShortcutSettings persisted;
+    require(persisted.bindings(action).isEmpty(),
             "selected text shortcut is unassigned by default");
     const storage::TraySettings tray;
     const QStringList defaultMenu = tray.menuOptions();
@@ -226,7 +231,13 @@ void selectedTextShortcutSettings() {
         auto native = std::make_unique<FakeTranslationShortcutBackend>();
         auto* input = native.get();
         bool fullscreen = false;
-        GlobalShortcutManager manager(std::move(native), nullptr, [&]() { return fullscreen; });
+        snow_shot::platform::FocusedWindowMonitor monitor(nullptr);
+        FocusedInputController focus(monitor, [&](const auto&) {
+            using snow_shot::platform::WindowMatch;
+            return fullscreen ? WindowMatch::Matched : WindowMatch::Unmatched;
+        });
+        GlobalShortcutManager manager(std::move(native), &focus);
+        focus.initialize();
         settings::BuiltInSettingsBackend backend(manager);
         settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
         manager.initialize();
@@ -268,7 +279,7 @@ void selectedTextShortcutSettings() {
         require(tray.menuOptions().contains(menuId),
                 "editing another tray option preserves the hidden translation preference");
         manager.setShortcuts(action, keys);
-        require(persisted.translateSelectedText() == keys &&
+        require(persisted.bindings(action) == keys &&
                     !input->registrations.values().contains(keys.first()),
                 "disabled feature preserves configured keys without native registration");
         require(
@@ -284,7 +295,7 @@ void selectedTextShortcutSettings() {
                 "restore tray configuration after feature checks");
         require(session.state(QStringLiteral("quick.translate-selected-text")).visible,
                 "enabling feature reveals shortcut controls");
-        require(session.applyShortcuts(action, keys) && persisted.translateSelectedText() == keys &&
+        require(session.applyShortcuts(action, keys) && persisted.bindings(action) == keys &&
                     manager.state(action).status == GlobalShortcutStatus::Registered,
                 "editing selected text bindings updates storage and native registrations");
         {
@@ -329,7 +340,7 @@ void selectedTextShortcutSettings() {
                              .acceptedValue.toBool() &&
                         !session.state(QStringLiteral("quick.translate-selected-text")).visible &&
                         !input->registrations.values().contains(keys.first()) &&
-                        persisted.translateSelectedText() == keys,
+                        persisted.bindings(action) == keys,
                     "reset disables translation, refreshes UI and hotkeys, and preserves bindings");
             require(!thumbIsOnRight(toggle), "reset moves the translation thumb to the left");
             requireCompactTrayOptions(trayWidget.get());
@@ -376,7 +387,7 @@ void selectedTextShortcutSettings() {
                 "master off disables child controls without clearing either preference");
         input->handler(id);
         require(activations == 1 && !input->registrations.values().contains(keys.first()) &&
-                    persisted.translateSelectedText() == keys,
+                    persisted.bindings(action) == keys,
                 "disable unregisters and suppresses stale activation without deleting keys");
         require(storage::ExtendedFeaturesSettings().setTranslationPageEnabled(true),
                 "re-enable feature live");
@@ -387,7 +398,7 @@ void selectedTextShortcutSettings() {
         require(
             !input->registrations.values().contains(keys.first()) &&
                 !input->registrations.values().contains(keys.last()) &&
-                persisted.translateSelectedText() == keys,
+                persisted.bindings(action) == keys,
             "manual hotkey disablement releases both selected text bindings and preserves keys");
         input->handler(id);
         require(activations == 1, "disabled global hotkeys suppress selected text translation");
@@ -407,15 +418,15 @@ void selectedTextShortcutSettings() {
         const auto previousFullscreen = store.value(fullscreenKey);
         require(store.setValue(fullscreenKey, true), "enable fullscreen suppression");
         fullscreen = true;
-        manager.refreshFocusedFullscreenState();
+        focus.refresh();
         require(!input->registrations.values().contains(keys.first()) &&
                     !input->registrations.values().contains(keys.last()) &&
-                    persisted.translateSelectedText() == keys,
+                    persisted.bindings(action) == keys,
                 "focused fullscreen releases both selected text bindings and preserves keys");
         input->handler(id);
         require(activations == 2, "fullscreen suppression ignores released translation IDs");
         fullscreen = false;
-        manager.refreshFocusedFullscreenState();
+        focus.refresh();
         const int fullscreenRestoredId = input->registrations.key(keys.first());
         require(fullscreenRestoredId != 0 && fullscreenRestoredId != id &&
                     input->registrations.values().contains(keys.last()),
@@ -425,7 +436,7 @@ void selectedTextShortcutSettings() {
         input->handler(fullscreenRestoredId);
         require(activations == 3, "leaving fullscreen restores selected text translation");
         require(store.setValue(fullscreenKey, previousFullscreen), "restore fullscreen preference");
-        const auto conflict = persisted.pinClipboardContent();
+        const auto conflict = persisted.bindings(GlobalShortcutAction::PinClipboardContent);
         require(!conflict.isEmpty(), "pin clipboard default provides a conflict fixture");
         manager.setShortcuts(action, {conflict.first()});
         require(manager.state(action).status == GlobalShortcutStatus::Failed &&
@@ -433,14 +444,13 @@ void selectedTextShortcutSettings() {
                         GlobalShortcutFailureReason::AlreadyInUse,
                 "selected text shortcut reports native conflicts through existing status");
         require(session.reset(settings::SettingsSectionReset::OtherShortcuts) &&
-                    persisted.translateSelectedText().isEmpty() &&
+                    persisted.bindings(action).isEmpty() &&
                     manager.state(action).status == GlobalShortcutStatus::Unset,
                 "Other reset clears selected text bindings and unregisters them");
         require(session.applyShortcuts(action, keys), "prepare selected text bindings for reload");
     }
     {
-        GlobalShortcutManager reloaded(std::make_unique<FakeTranslationShortcutBackend>(), nullptr,
-                                       []() { return false; });
+        GlobalShortcutManager reloaded(std::make_unique<FakeTranslationShortcutBackend>());
         reloaded.initialize();
         require(reloaded.state(action).shortcuts == keys &&
                     reloaded.state(action).status == GlobalShortcutStatus::Registered,
@@ -959,15 +969,19 @@ int main(int argc, char** argv) {
             "save pinned middle-click action before restart");
     const snow_shot::shortcuts::ShortcutBindingList selectedTextKeys{
         QStringLiteral("Ctrl+Alt+T"), QStringLiteral("Ctrl+Shift+T")};
-    require(storage::ShortcutSettings().setTranslateSelectedText(selectedTextKeys),
-            "save selected text shortcut bindings before restart");
+    require(
+        storage::GlobalShortcutSettings().setBindings(
+            snow_shot::presentation::GlobalShortcutAction::TranslateSelectedText, selectedTextKeys),
+        "save selected text shortcut bindings before restart");
     applicationStorage.shutdown();
     require(applicationStorage.initialize({executable, temporary.path(), 60000}).success &&
                 storage::PinToScreenSettings().doubleClickAction() == QStringLiteral("reset_zoom"),
             "pinned double-click action must survive a storage restart");
     require(storage::ExtendedFeaturesSettings().translationPageEnabled(),
             "feature opt-in survives storage restart");
-    require(storage::ShortcutSettings().translateSelectedText() == selectedTextKeys,
+    require(storage::GlobalShortcutSettings().bindings(
+                snow_shot::presentation::GlobalShortcutAction::TranslateSelectedText) ==
+                selectedTextKeys,
             "both selected text shortcut bindings survive a storage restart");
     require(storage::PinToScreenSettings().middleMouseButtonAction() == QStringLiteral("destroy"),
             "pinned middle-click action must survive a storage restart");

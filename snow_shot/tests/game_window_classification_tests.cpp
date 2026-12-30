@@ -53,6 +53,40 @@ void registryIdentityRequiresAnExactPath() {
     }
 }
 
+void metadataCacheIsBoundedByTimeAndProcessIdentity() {
+    using namespace std::chrono_literals;
+    WindowsGameMetadataCache cache;
+    WindowsGameIdentity key{12, 100, QStringLiteral("C:/Apps/Game.exe"), {}};
+    const auto start = WindowsGameMetadataCache::Clock::time_point{};
+    int reads = 0;
+    bool listed = true;
+    const auto lookup = [&](const QString&) {
+        ++reads;
+        return listed ? QStringList{key.executablePath} : QStringList{};
+    };
+    require(cache.matches(key, lookup, start) && cache.matches(key, lookup, start + 900ms) &&
+                reads == 1,
+            "a burst reuses one metadata lookup");
+    listed = false;
+    require(!cache.matches(key, lookup, start + 1s) &&
+                !cache.matches(key, lookup, start + 1100ms) && reads == 2,
+            "hits do not postpone expiration and negative results are cached");
+    listed = true;
+    ++key.creationTime;
+    require(cache.matches(key, lookup, start + 1200ms) && reads == 3,
+            "reused process IDs do not inherit the previous game's metadata");
+    key.windowClass = QStringLiteral("UnrealWindow");
+    require(cache.matches(key, lookup, start + 1300ms) && reads == 4,
+            "the window class participates in runtime game evidence");
+    key.executablePath = QStringLiteral("C:/Other/Game.exe");
+    require(cache.matches(key, lookup, start + 1400ms) && reads == 5,
+            "a different installation invalidates the cache");
+    key.creationTime = 0;
+    require(cache.matches(key, lookup, start + 1500ms) &&
+                cache.matches(key, lookup, start + 1600ms) && reads == 7,
+            "an unknown process lifetime is never cached");
+}
+
 void microsoftGameConfigMustDeclareTheFocusedExecutable() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "create game config fixture directory");
@@ -177,6 +211,7 @@ void macOSMetadataIsExplicitAndIndependentOfGameModeState() {
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     registryIdentityRequiresAnExactPath();
+    metadataCacheIsBoundedByTimeAndProcessIdentity();
     microsoftGameConfigMustDeclareTheFocusedExecutable();
     runtimeEvidenceMustBeSpecific();
     macOSMetadataIsExplicitAndIndependentOfGameModeState();

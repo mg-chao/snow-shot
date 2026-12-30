@@ -879,7 +879,7 @@ class SystemTrayController::Impl {
 #else
         constexpr bool templateIcon = false;
 #endif
-        if (globalShortcutsDisabled || focusedFullscreenSuppressionActive) {
+        if (globalShortcutsDisabled || focusedWindowSuppressionActive) {
             icon = withShortcutsDisabledBadge(icon, templateIcon);
         }
         icon.setIsMask(templateIcon);
@@ -930,7 +930,7 @@ class SystemTrayController::Impl {
     bool darkTheme =
         adqt::theme::ThemeManager::instance().config().scheme == adqt::theme::ThemeScheme::Dark;
     bool globalShortcutsDisabled = false;
-    bool focusedFullscreenSuppressionActive = false;
+    bool focusedWindowSuppressionActive = false;
 };
 
 SystemTrayController::SystemTrayController(QObject* parent)
@@ -1153,11 +1153,11 @@ void SystemTrayController::setQuickActionChecked(GlobalShortcutAction action, bo
     }
 }
 
-void SystemTrayController::setFocusedFullscreenSuppressionActive(bool active) {
-    if (m_impl->focusedFullscreenSuppressionActive == active) {
+void SystemTrayController::setFocusedWindowSuppressionActive(bool active) {
+    if (m_impl->focusedWindowSuppressionActive == active) {
         return;
     }
-    m_impl->focusedFullscreenSuppressionActive = active;
+    m_impl->focusedWindowSuppressionActive = active;
     m_impl->updateIcon();
 }
 } // namespace snow_shot::presentation

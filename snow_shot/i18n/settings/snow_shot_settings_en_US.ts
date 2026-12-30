@@ -2157,8 +2157,8 @@
             <translation>Automatic disabling</translation>
         </message>
         <message>
-            <source>Automatic disabling in fullscreen windows</source>
-            <translation>Automatic disabling in fullscreen windows</translation>
+            <source>Automatic disabling based on the focused window</source>
+            <translation>Automatic disabling based on the focused window</translation>
         </message>
         <message>
             <source>Automatic text recognition</source>
@@ -2169,8 +2169,8 @@
             <translation>Automatically adapt the icon color to the menu bar background. Uses the image's transparency as its shape and ignores its original colors</translation>
         </message>
         <message>
-            <source>Automatically disable when a focused fullscreen window exists</source>
-            <translation>Automatically disable when a focused fullscreen window exists</translation>
+            <source>Automatically disable based on the focused window</source>
+            <translation>Automatically disable based on the focused window</translation>
         </message>
         <message>
             <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
@@ -2601,16 +2601,16 @@
             <translation>Choose which file types show Snow Shot actions in File Explorer</translation>
         </message>
         <message>
-            <source>Choose which fullscreen windows trigger automatic disabling</source>
-            <translation>Choose which fullscreen windows trigger automatic disabling</translation>
-        </message>
-        <message>
             <source>Choose which inputs to disable</source>
             <translation>Choose which inputs to disable</translation>
         </message>
         <message>
             <source>Choose which tasks run after a successful image export</source>
             <translation>Choose which tasks run after a successful image export</translation>
+        </message>
+        <message>
+            <source>Choose which types of fullscreen windows trigger automatic disabling</source>
+            <translation>Choose which types of fullscreen windows trigger automatic disabling</translation>
         </message>
         <message>
             <source>Clear</source>
@@ -3377,6 +3377,10 @@
             <translation>Focused window</translation>
         </message>
         <message>
+            <source>Focused window settings</source>
+            <translation>Focused window settings</translation>
+        </message>
+        <message>
             <source>Follow guide visibility</source>
             <translation>Follow guide visibility</translation>
         </message>
@@ -3409,12 +3413,12 @@
             <translation>Full-screen canvas (enable/disable click-through)</translation>
         </message>
         <message>
-            <source>Fullscreen input settings</source>
-            <translation>Fullscreen input settings</translation>
-        </message>
-        <message>
             <source>Fullscreen suppression</source>
             <translation>Fullscreen suppression</translation>
+        </message>
+        <message>
+            <source>Fullscreen window filter type</source>
+            <translation>Fullscreen window filter type</translation>
         </message>
         <message>
             <source>Function settings</source>
@@ -4249,8 +4253,12 @@
             <translation>Pause or resume configured global mouse gestures</translation>
         </message>
         <message>
-            <source>Pause the selected inputs while a matching focused window occupies an entire monitor</source>
-            <translation>Pause the selected inputs while a matching focused window occupies an entire monitor</translation>
+            <source>Pause the selected inputs when a window of any selected app gains focus</source>
+            <translation>Pause the selected inputs when a window of any selected app gains focus</translation>
+        </message>
+        <message>
+            <source>Pause the selected inputs when the focused window matches either rule below</source>
+            <translation>Pause the selected inputs when the focused window matches either rule below</translation>
         </message>
         <message>
             <source>Performance</source>
@@ -5493,6 +5501,10 @@
             <translation>Source language</translation>
         </message>
         <message>
+            <source>Specific apps</source>
+            <translation>Specific apps</translation>
+        </message>
+        <message>
             <source>Speech bubble</source>
             <translation>Speech bubble</translation>
         </message>
@@ -5721,12 +5733,8 @@
             <translation>Toggle always on top for the window under the cursor</translation>
         </message>
         <message>
-            <source>Toggle automatic disabling in fullscreen windows</source>
-            <translation>Toggle automatic disabling in fullscreen windows</translation>
-        </message>
-        <message>
-            <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
-            <translation>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</translation>
+            <source>Toggle automatic disabling based on the focused window</source>
+            <translation>Toggle automatic disabling based on the focused window</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>
@@ -5883,6 +5891,10 @@
         <message>
             <source>Turn every global shortcut off or back on; this shortcut stays active while global shortcuts are disabled</source>
             <translation>Turn every global shortcut off or back on; this shortcut stays active while global shortcuts are disabled</translation>
+        </message>
+        <message>
+            <source>Turn the fullscreen and specific app rules on or off. This shortcut stays active while automatic disabling is enabled</source>
+            <translation>Turn the fullscreen and specific app rules on or off. This shortcut stays active while automatic disabling is enabled</translation>
         </message>
         <message>
             <source>UIA</source>
@@ -6067,10 +6079,6 @@
         <message>
             <source>Window element API</source>
             <translation>Window element API</translation>
-        </message>
-        <message>
-            <source>Window filter type</source>
-            <translation>Window filter type</translation>
         </message>
         <message>
             <source>Window grouping</source>
@@ -6376,6 +6384,68 @@ Unavailable: %2</translation>
         <message>
             <source>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</source>
             <translation>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettings</name>
+        <message>
+            <source>Add app</source>
+            <translation>Add app</translation>
+        </message>
+        <message>
+            <source>Applications (*.exe)</source>
+            <translation>Applications (*.exe)</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettingsWidget</name>
+        <message>
+            <source>Add app</source>
+            <translation>Add app</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Could not save the app list. Try again</source>
+            <translation>Could not save the app list. Try again</translation>
+        </message>
+        <message>
+            <source>Manage apps (%1)</source>
+            <translation>Manage apps (%1)</translation>
+        </message>
+        <message>
+            <source>No apps added</source>
+            <translation>No apps added</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>Remove</translation>
+        </message>
+        <message>
+            <source>Remove %1</source>
+            <translation>Remove %1</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>Save</translation>
+        </message>
+        <message>
+            <source>Select a local application bundle (.app)</source>
+            <translation>Select a local application bundle (.app)</translation>
+        </message>
+        <message>
+            <source>Select a local executable file (.exe)</source>
+            <translation>Select a local executable file (.exe)</translation>
+        </message>
+        <message>
+            <source>The app list changed. Reopen the dialog to review it</source>
+            <translation>The app list changed. Reopen the dialog to review it</translation>
+        </message>
+        <message>
+            <source>This app is already in the list</source>
+            <translation>This app is already in the list</translation>
         </message>
     </context>
     <context>

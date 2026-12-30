@@ -1,3 +1,4 @@
+#include "snow_shot/platform/focusedwindowmonitor.h"
 #include "snow_shot/presentation/floatingtoolbarcontroller.h"
 #include "snow_shot/presentation/screenshotcontentdrop.h"
 #include "snow_shot/presentation/styles/thememanager.h"
@@ -216,7 +217,8 @@ void verifyNativeDrops() {
     settings.setToolbarMode(false);
     settings.setPlacement({{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.35}});
     settings.setEnabled(true);
-    FloatingToolbarController controller(nullptr, [](QScreen*) { return false; });
+    snow_shot::platform::FocusedWindowMonitor focusMonitor(nullptr);
+    FloatingToolbarController controller(focusMonitor, [](QScreen*) { return false; });
     pump();
     ScreenshotClipboardContentSnapshot snapshot;
     QStringList paths;

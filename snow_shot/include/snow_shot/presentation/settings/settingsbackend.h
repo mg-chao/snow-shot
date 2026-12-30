@@ -182,6 +182,13 @@ class SettingsBackend : public QObject {
         return false;
     }
 
+    [[nodiscard]] virtual QStringList specificApps() const {
+        return {};
+    }
+    [[nodiscard]] virtual bool applySpecificApps(const QStringList&) {
+        return false;
+    }
+
     [[nodiscard]] virtual CloudUploadSettings cloudUploadSettings() const {
         return {};
     }
@@ -416,6 +423,8 @@ class BuiltInSettingsBackend final : public SettingsBackend {
     [[nodiscard]] SettingsActionState actionState(SettingsActionBinding binding) const override;
     [[nodiscard]] bool triggerAction(SettingsActionBinding binding, const QString& filePath = {},
                                      bool includeToolbarStyles = false) override;
+    [[nodiscard]] QStringList specificApps() const override;
+    [[nodiscard]] bool applySpecificApps(const QStringList& paths) override;
     [[nodiscard]] CloudUploadSettings cloudUploadSettings() const override;
     bool applyCloudUploadSettings(const CloudUploadSettings& values) override;
 #if SNOW_SHOT_ENABLE_API_CONFIGURATION

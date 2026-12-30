@@ -5,6 +5,7 @@
 #include "snow_shot/app/mcp/mcpstartuperror.h"
 #include "snow_shot/presentation/components/clouduploadsettingswidget.h"
 #include "snow_shot/presentation/components/settingscustomwidget.h"
+#include "snow_shot/presentation/components/specificappssettingswidget.h"
 #include "snow_shot/presentation/components/formfields.h"
 #include "snow_shot/presentation/components/settingspageutils.h"
 #include "snow_shot/app/edition.h"
@@ -1431,6 +1432,8 @@ SettingsCustomWidget* createSettingsCustomWidget(
     Q_UNUSED(openAccount);
 #endif
     switch (renderer) {
+    case SettingsCustomRenderer::SpecificApps:
+        return new SpecificAppsSettingsWidget(definition, runtimeSession, parent);
     case SettingsCustomRenderer::CloudUploadConfigurations:
         return new CloudUploadSettingsWidget(runtimeSession, parent);
     case SettingsCustomRenderer::McpStatus:

@@ -61,8 +61,6 @@ template <typename T>
 concept HasTranslationConfiguration =
     requires(const T& settings) { settings.textTranslationConfigurations(); };
 template <typename T>
-concept HasTranslationShortcut = requires(const T& settings) { settings.screenshotTranslation(); };
-template <typename T>
 concept HasAutomaticQrRecognition = requires(const T& settings) { settings.autoRecognizeQrCode(); };
 template <typename T>
 concept HasTableQrEntry = requires(const T& settings) { settings.tableQrTool(); };
@@ -76,7 +74,8 @@ static_assert(!HasApiModelConfiguration<settings::SettingsBackend>);
 static_assert(!HasApiModelConfiguration<settings::SettingsRuntimeSession>);
 static_assert(!HasTranslationConfiguration<settings::SettingsBackend>);
 static_assert(!HasTranslationConfiguration<settings::SettingsRuntimeSession>);
-static_assert(!HasTranslationShortcut<storage::ShortcutSettings>);
+static_assert(!presentation::globalActionSupportedInBuild(
+    presentation::GlobalShortcutAction::ScreenshotTranslation));
 static_assert(!HasAutomaticQrRecognition<storage::ScreenshotSettings>);
 static_assert(!HasTableQrEntry<storage::ScreenshotToolbarSettings>);
 

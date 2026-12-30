@@ -1459,7 +1459,8 @@
     {
       "allowedStringValues": [
         "all_windows",
-        "game_windows"
+        "game_windows",
+        "none"
       ],
       "defaultJsonType": 3,
       "defaultStringIsNull": false,
@@ -1468,6 +1469,16 @@
       "key": "global_shortcuts/fullscreen_window_filter",
       "maximumListItems": -1,
       "valueKind": "String"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
+      "defaultValue": [],
+      "integerRange": null,
+      "key": "global_shortcuts/specific_apps",
+      "maximumListItems": -1,
+      "valueKind": "Structured"
     },
     {
       "allowedStringValues": [

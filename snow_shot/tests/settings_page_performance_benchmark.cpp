@@ -1,4 +1,8 @@
+#include "settings_shortcut_backend.h"
 #include "snow_shot/presentation/components/settingspagewidget.h"
+#include "snow_shot/presentation/focusedinputcontroller.h"
+#include "snow_shot/platform/applicationpath.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/settings/settingsbackend.h"
@@ -41,6 +45,75 @@ QJsonObject distribution(QVector<double> values) {
     return {{QStringLiteral("median"), values.at(values.size() / 2)},
             {QStringLiteral("p95"), values.at((values.size() - 1) * 95 / 100)}};
 }
+
+int measureFocusTransitions(int samples, const QString& path) {
+    using namespace snow_shot;
+    using namespace snow_shot::presentation;
+    const storage::GlobalShortcutSettings prefs;
+#ifdef Q_OS_WIN
+    const auto app = QStringLiteral("C:/Applications/Editor.exe");
+#else
+    const auto app = QStringLiteral("/Applications/Editor.app");
+#endif
+    if (!prefs.setFullscreenWindowFilter(QStringLiteral("none")) || !prefs.setSpecificApps({app}) ||
+        !prefs.setFocusedWindowRulesEnabled(true))
+        return EXIT_FAILURE;
+    const auto key = platform::applicationPathKey(app);
+    QString current;
+    platform::FocusedWindowObserver* observer = nullptr;
+    platform::FocusedWindowMonitor monitor([&] {
+        auto source = std::make_unique<platform::FocusedWindowObserver>();
+        observer = source.get();
+        return source;
+    });
+    FocusedInputController focus(monitor, [&](const platform::FocusedWindowRules& rules) {
+        return rules.appPaths.contains(current) ? platform::WindowMatch::Matched
+                                                : platform::WindowMatch::Unmatched;
+    });
+    GlobalShortcutManager shortcuts(
+        std::make_unique<snow_shot::test::SettingsTestShortcutBackend>(), &focus);
+    focus.initialize();
+    shortcuts.initialize();
+    // The asynchronous login item query can otherwise finish during a transition
+    // and independently request a full session refresh.
+    snow_shot::platform::macos::LoginItemService loginItems(
+        {[] { return snow_shot::platform::macos::LoginItemSnapshot{}; }, {}, {}});
+    settings::BuiltInSettingsBackend backend(shortcuts, nullptr, nullptr, nullptr, &loginItems);
+    const auto registry = settings::buildBuiltInSettingsRegistry();
+    settings::SettingsRuntimeSession session(registry, backend);
+    drainEvents();
+    if (!observer)
+        return EXIT_FAILURE;
+    int full = 0;
+    int updates = 0;
+    QObject::connect(&session, &settings::SettingsRuntimeSession::refreshed, [&] { ++full; });
+    QObject::connect(&session, &settings::SettingsRuntimeSession::shortcutStateChanged,
+                     [&] { ++updates; });
+    QVector<double> durations;
+    for (int n = -20; n < samples; ++n) {
+        if (n == 0)
+            full = updates = 0;
+        current = n % 2 == 0 ? key : QString();
+        QElapsedTimer timer;
+        timer.start();
+        observer->foregroundChanged();
+        drainEvents();
+        if (n >= 0)
+            durations.append(milliseconds(timer));
+        if (focus.shortcutsSuppressed() != !current.isEmpty())
+            return EXIT_FAILURE;
+    }
+    const QJsonObject report{{QStringLiteral("samples"), samples},
+                             {QStringLiteral("fields"), registry.fields().size()},
+                             {QStringLiteral("focus_transition_ms"), distribution(durations)},
+                             {QStringLiteral("shortcut_updates"), updates},
+                             {QStringLiteral("full_refreshes"), full}};
+    QFile output(path);
+    const auto json = QJsonDocument(report).toJson();
+    if (!output.open(QIODevice::WriteOnly) || output.write(json) != json.size())
+        return EXIT_FAILURE;
+    return EXIT_SUCCESS;
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -54,11 +127,12 @@ int main(int argc, char** argv) {
     }
 #endif
     const auto args = application.arguments();
-    const int outputIndex = args.indexOf(QStringLiteral("--output"));
-    const int samplesIndex = args.indexOf(QStringLiteral("--samples"));
+    const auto outputIndex = args.indexOf(QStringLiteral("--output"));
+    const auto samplesIndex = args.indexOf(QStringLiteral("--samples"));
     const int samples = samplesIndex >= 0 ? args.value(samplesIndex + 1).toInt() : 15;
     if (samples < 3 || outputIndex < 0 || args.value(outputIndex + 1).isEmpty()) {
-        std::cerr << "Usage: settings benchmark --output result.json [--samples 15]\n";
+        std::cerr
+            << "Usage: settings benchmark --output result.json [--samples 15] [--focus-only]\n";
         return EXIT_FAILURE;
     }
     QTemporaryDir temporary;
@@ -69,6 +143,11 @@ int main(int argc, char** argv) {
     }
     snow_shot::presentation::LanguageManager::instance().initialize();
     snow_shot::presentation::styles::ThemeManager::instance().initialize(application);
+    if (args.contains(QStringLiteral("--focus-only"))) {
+        const int result = measureFocusTransitions(samples, args.value(outputIndex + 1));
+        storage.shutdown();
+        return result;
+    }
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     const auto registry = settings::buildBuiltInSettingsRegistry();

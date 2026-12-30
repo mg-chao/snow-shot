@@ -12,6 +12,7 @@
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/platform/focusedfullscreenwindow.h"
+#include "snow_shot/platform/focusedwindowmonitor.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
@@ -329,22 +330,20 @@ class DropSurface final : public QWidget {
 
 class FloatingToolbarController::Impl {
   public:
-    Impl(FloatingToolbarController& owner, FullscreenDetector source)
+    Impl(FloatingToolbarController& owner, platform::FocusedWindowMonitor& monitor,
+         FullscreenDetector source)
         : q(owner),
           detector(source ? std::move(source)
-                          : FullscreenDetector(platform::focusedFullscreenWindowOnScreen)) {
+                          : FullscreenDetector(platform::focusedFullscreenWindowOnScreen)),
+          fullscreen(monitor) {
         reveal.setParent(&q);
         retreat.setParent(&q);
-        fullscreen.setParent(&q);
         reveal.setObjectName(QStringLiteral("floatingToolbarRevealTimer"));
         retreat.setObjectName(QStringLiteral("floatingToolbarRetreatTimer"));
-        fullscreen.setObjectName(QStringLiteral("floatingToolbarFullscreenTimer"));
         reveal.setSingleShot(true);
         reveal.setInterval(100);
         retreat.setSingleShot(true);
         retreat.setInterval(200);
-        fullscreen.setInterval(1000);
-        fullscreen.setTimerType(Qt::PreciseTimer);
         QObject::connect(&reveal, &QTimer::timeout, &q, [this] { showToolbar(); });
         QObject::connect(&retreat, &QTimer::timeout, &q, [this] {
             if (menuDepth || dragging || dropReady() || containsCursor())
@@ -352,7 +351,7 @@ class FloatingToolbarController::Impl {
             expanded = false;
             place();
         });
-        QObject::connect(&fullscreen, &QTimer::timeout, &q, [this] {
+        QObject::connect(&fullscreen, &platform::FocusedWindowWatch::refreshRequested, &q, [this] {
             if (menuDepth || dragging)
                 return;
             const bool hidden = screen && detector(screen);
@@ -470,7 +469,7 @@ class FloatingToolbarController::Impl {
             anchorExtent(storage::FloatingToolbarSettings().toolbarMode()), bounds());
         if (!storage::FloatingToolbarSettings().toolbarMode())
             anchor = floating_toolbar::dock(anchor, iconExtent(), bounds());
-        if (fullscreen.isActive())
+        if (fullscreen.active())
             fullscreenHidden = detector(screen);
         place();
     }
@@ -782,7 +781,7 @@ class FloatingToolbarController::Impl {
         if (screen && !toolbarMode && (previousMode || scale != previousScale))
             anchor = floating_toolbar::dock(anchor, iconExtent(), bounds());
         if (!enabled) {
-            fullscreen.stop();
+            fullscreen.setMode(platform::FocusedWindowWatch::Mode::Off);
             reveal.stop();
             retreat.stop();
             closeMenus();
@@ -821,12 +820,12 @@ class FloatingToolbarController::Impl {
         if (toolbarIcon)
             updateTooltip(toolbarIcon, QStringLiteral("screenshot"));
         if (settings.hideInFullscreen()) {
-            if (!fullscreen.isActive()) {
+            if (!fullscreen.active()) {
                 fullscreenHidden = screen && detector(screen);
-                fullscreen.start();
+                fullscreen.setMode(platform::FocusedWindowWatch::Mode::Geometry);
             }
         } else {
-            fullscreen.stop();
+            fullscreen.setMode(platform::FocusedWindowWatch::Mode::Off);
             fullscreenHidden = false;
         }
         place();
@@ -1139,7 +1138,8 @@ class FloatingToolbarController::Impl {
     QVector<Group> groups;
     QHash<QString, QString> choices;
     QSet<QString> activities;
-    QTimer reveal, retreat, fullscreen;
+    QTimer reveal, retreat;
+    platform::FocusedWindowWatch fullscreen;
     QString arrangementKey;
     QPoint anchor, pressPosition, pressAnchor;
     bool dragRight = false;
@@ -1151,8 +1151,9 @@ class FloatingToolbarController::Impl {
     bool saving = false, stopped = false, contentDirty = true;
 };
 
-FloatingToolbarController::FloatingToolbarController(QObject* parent, FullscreenDetector detector)
-    : QObject(parent), m_impl(std::make_unique<Impl>(*this, std::move(detector))) {}
+FloatingToolbarController::FloatingToolbarController(platform::FocusedWindowMonitor& monitor,
+                                                     FullscreenDetector detector, QObject* parent)
+    : QObject(parent), m_impl(std::make_unique<Impl>(*this, monitor, std::move(detector))) {}
 FloatingToolbarController::~FloatingToolbarController() {
     shutdown();
 }
@@ -1186,7 +1187,7 @@ void FloatingToolbarController::setCaptureActive(const QString& source, bool act
 }
 void FloatingToolbarController::shutdown() {
     m_impl->stopped = true;
-    m_impl->fullscreen.stop();
+    m_impl->fullscreen.setMode(platform::FocusedWindowWatch::Mode::Off);
     m_impl->reveal.stop();
     m_impl->retreat.stop();
     m_impl->syncVisibility();

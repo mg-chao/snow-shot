@@ -2157,8 +2157,8 @@
             <translation>Автоматическое отключение</translation>
         </message>
         <message>
-            <source>Automatic disabling in fullscreen windows</source>
-            <translation>Автоматическое отключение в полноэкранных окнах</translation>
+            <source>Automatic disabling based on the focused window</source>
+            <translation>Автоотключение в зависимости от активного окна</translation>
         </message>
         <message>
             <source>Automatic text recognition</source>
@@ -2169,8 +2169,8 @@
             <translation>Автоматически подстраивать цвет значка под фон строки меню. Форма берётся из прозрачности изображения, исходные цвета игнорируются</translation>
         </message>
         <message>
-            <source>Automatically disable when a focused fullscreen window exists</source>
-            <translation>Автоматически отключать при наличии активного полноэкранного окна</translation>
+            <source>Automatically disable based on the focused window</source>
+            <translation>Автоматически отключать в зависимости от активного окна</translation>
         </message>
         <message>
             <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
@@ -2601,16 +2601,16 @@
             <translation>Выберите типы файлов, для которых Проводник показывает действия Snow Shot</translation>
         </message>
         <message>
-            <source>Choose which fullscreen windows trigger automatic disabling</source>
-            <translation>Выберите, какие полноэкранные окна вызывают автоматическое отключение</translation>
-        </message>
-        <message>
             <source>Choose which inputs to disable</source>
             <translation>Выберите функции ввода, которые нужно отключать</translation>
         </message>
         <message>
             <source>Choose which tasks run after a successful image export</source>
             <translation>Выберите задачи, выполняемые после успешного экспорта изображения</translation>
+        </message>
+        <message>
+            <source>Choose which types of fullscreen windows trigger automatic disabling</source>
+            <translation>Выберите, какие типы полноэкранных окон вызывают автоотключение</translation>
         </message>
         <message>
             <source>Clear</source>
@@ -3377,6 +3377,10 @@
             <translation>Активное окно</translation>
         </message>
         <message>
+            <source>Focused window settings</source>
+            <translation>Настройки активного окна</translation>
+        </message>
+        <message>
             <source>Follow guide visibility</source>
             <translation>Показывать вместе с направляющими</translation>
         </message>
@@ -3409,12 +3413,12 @@
             <translation>Полноэкранный холст (включить/отключить пропуск кликов)</translation>
         </message>
         <message>
-            <source>Fullscreen input settings</source>
-            <translation>Настройки полноэкранного ввода</translation>
-        </message>
-        <message>
             <source>Fullscreen suppression</source>
             <translation>Подавление в полноэкранном режиме</translation>
+        </message>
+        <message>
+            <source>Fullscreen window filter type</source>
+            <translation>Тип фильтра полноэкранных окон</translation>
         </message>
         <message>
             <source>Function settings</source>
@@ -4249,8 +4253,12 @@
             <translation>Приостановить или возобновить настроенные глобальные жесты мышью</translation>
         </message>
         <message>
-            <source>Pause the selected inputs while a matching focused window occupies an entire monitor</source>
-            <translation>Приостанавливать выбранные функции ввода, если активное окно соответствует фильтру и занимает весь экран</translation>
+            <source>Pause the selected inputs when a window of any selected app gains focus</source>
+            <translation>Приостанавливать выбранные функции ввода, когда окно любого из выбранных приложений получает фокус</translation>
+        </message>
+        <message>
+            <source>Pause the selected inputs when the focused window matches either rule below</source>
+            <translation>Приостанавливать выбранные функции ввода, если активное окно соответствует хотя бы одному из следующих правил</translation>
         </message>
         <message>
             <source>Performance</source>
@@ -5493,6 +5501,10 @@
             <translation>Исходный язык</translation>
         </message>
         <message>
+            <source>Specific apps</source>
+            <translation>Отдельные приложения</translation>
+        </message>
+        <message>
             <source>Speech bubble</source>
             <translation>Выноска</translation>
         </message>
@@ -5721,12 +5733,8 @@
             <translation>Переключить режим «поверх всех окон» для окна под курсором</translation>
         </message>
         <message>
-            <source>Toggle automatic disabling in fullscreen windows</source>
-            <translation>Переключить автоотключение в полноэкранном режиме</translation>
-        </message>
-        <message>
-            <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
-            <translation>Переключать автоматическое отключение выбранных функций ввода в полноэкранных окнах. Это сочетание клавиш действует и при включённом автоотключении</translation>
+            <source>Toggle automatic disabling based on the focused window</source>
+            <translation>Переключить автоотключение в зависимости от активного окна</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>
@@ -5883,6 +5891,10 @@
         <message>
             <source>Turn every global shortcut off or back on; this shortcut stays active while global shortcuts are disabled</source>
             <translation>Отключать или снова включать все глобальные горячие клавиши; эта комбинация остаётся активной, пока глобальные горячие клавиши отключены</translation>
+        </message>
+        <message>
+            <source>Turn the fullscreen and specific app rules on or off. This shortcut stays active while automatic disabling is enabled</source>
+            <translation>Включить или выключить правила для полноэкранных окон и отдельных приложений. Это сочетание клавиш действует и при включённом автоотключении</translation>
         </message>
         <message>
             <source>UIA</source>
@@ -6067,10 +6079,6 @@
         <message>
             <source>Window element API</source>
             <translation>API элементов окна</translation>
-        </message>
-        <message>
-            <source>Window filter type</source>
-            <translation>Тип фильтра окон</translation>
         </message>
         <message>
             <source>Window grouping</source>
@@ -6376,6 +6384,68 @@ Unavailable: %2</source>
         <message>
             <source>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</source>
             <translation>Это сочетание временно отключено и освобождено для других приложений. Оно будет восстановлено, когда глобальные горячие клавиши включены и активное окно это допускает</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettings</name>
+        <message>
+            <source>Add app</source>
+            <translation>Добавить приложение</translation>
+        </message>
+        <message>
+            <source>Applications (*.exe)</source>
+            <translation>Приложения (*.exe)</translation>
+        </message>
+    </context>
+    <context>
+        <name>SpecificAppsSettingsWidget</name>
+        <message>
+            <source>Add app</source>
+            <translation>Добавить приложение</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>Отмена</translation>
+        </message>
+        <message>
+            <source>Could not save the app list. Try again</source>
+            <translation>Не удалось сохранить список приложений. Повторите попытку</translation>
+        </message>
+        <message>
+            <source>Manage apps (%1)</source>
+            <translation>Управление приложениями (%1)</translation>
+        </message>
+        <message>
+            <source>No apps added</source>
+            <translation>Приложения ещё не добавлены</translation>
+        </message>
+        <message>
+            <source>Remove</source>
+            <translation>Убрать</translation>
+        </message>
+        <message>
+            <source>Remove %1</source>
+            <translation>Убрать %1</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>Сохранить</translation>
+        </message>
+        <message>
+            <source>Select a local application bundle (.app)</source>
+            <translation>Выберите локальный пакет приложения (.app)</translation>
+        </message>
+        <message>
+            <source>Select a local executable file (.exe)</source>
+            <translation>Выберите локальный исполняемый файл (.exe)</translation>
+        </message>
+        <message>
+            <source>The app list changed. Reopen the dialog to review it</source>
+            <translation>Список приложений изменился. Снова откройте это окно, чтобы проверить список</translation>
+        </message>
+        <message>
+            <source>This app is already in the list</source>
+            <translation>Это приложение уже есть в списке</translation>
         </message>
     </context>
     <context>

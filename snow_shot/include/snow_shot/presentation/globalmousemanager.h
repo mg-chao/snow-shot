@@ -10,6 +10,8 @@
 #include <memory>
 
 namespace snow_shot::presentation {
+class FocusedInputController;
+
 class GlobalMouseBackend {
   public:
     using Handler = std::function<void(GlobalMouseDragEvent)>;
@@ -54,15 +56,13 @@ class GlobalMouseBackend {
 class GlobalMouseManager final : public QObject {
     Q_OBJECT
   public:
-    explicit GlobalMouseManager(QObject* parent = nullptr);
-    explicit GlobalMouseManager(std::unique_ptr<GlobalMouseBackend> backend,
-                                QObject* parent = nullptr);
+    explicit GlobalMouseManager(std::unique_ptr<GlobalMouseBackend> backend = {},
+                                FocusedInputController* focus = nullptr, QObject* parent = nullptr);
     ~GlobalMouseManager() override;
     void initialize();
     void shutdown();
     [[nodiscard]] bool globalMouseEnabled() const;
     void setGlobalMouseEnabled(bool enabled);
-    void setFocusedFullscreenSuppressionActive(bool active);
     void setCaptureAvailable(bool available);
     void setRadialMenuAvailable(bool available);
     void cancelGesture(quint64 id);

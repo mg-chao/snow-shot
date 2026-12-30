@@ -1038,6 +1038,8 @@ QVariant SettingsRuntimeSession::readValue(const SettingsFieldDescriptor& descri
                 return QVariantList{state.enabled, state.busy};
             } else if constexpr (std::is_same_v<Payload, SettingsCustomDefinition>) {
                 switch (payload.renderer) {
+                case SettingsCustomRenderer::SpecificApps:
+                    return m_backend.specificApps();
                 case SettingsCustomRenderer::CloudUploadConfigurations:
                     return QVariant::fromValue(m_backend.cloudUploadSettings());
                 case SettingsCustomRenderer::McpStatus:
@@ -1140,6 +1142,9 @@ bool SettingsRuntimeSession::writeValue(const SettingsFieldDescriptor& descripto
                     payload.action, value.value<SettingsGlobalMouseCombination>());
             } else if constexpr (std::is_same_v<Payload, SettingsCustomDefinition>) {
                 switch (payload.renderer) {
+                case SettingsCustomRenderer::SpecificApps:
+                    return value.metaType().id() == QMetaType::QStringList &&
+                           m_backend.applySpecificApps(value.toStringList());
                 case SettingsCustomRenderer::McpStatus:
                 case SettingsCustomRenderer::CloudSettingsSync:
                 case SettingsCustomRenderer::PermissionScreenRecording:

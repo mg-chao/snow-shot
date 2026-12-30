@@ -816,6 +816,22 @@ void ConfigurationStore::announceChanges(ConfigurationWriteOrigin origin,
                    changed = std::move(changed), documentChanged]() {
         if (!values.isEmpty())
             emit valuesCommitted(origin, previous, values);
+        // applySnapshot supplies all changes together, after reporting the
+        // individual write origins. Keep runtime updates on that same boundary.
+        if (!changed.isEmpty() || origin == ConfigurationWriteOrigin::Explicit) {
+            QStringList changedKeys;
+            changedKeys.reserve(changed.size());
+            for (const auto& item : changed)
+                changedKeys.append(item.first);
+            QStringList reappliedKeys;
+            if (origin == ConfigurationWriteOrigin::Explicit && values.size() > changed.size()) {
+                for (auto it = values.cbegin(); it != values.cend(); ++it) {
+                    if (it.value() == previous.value(it.key()))
+                        reappliedKeys.append(it.key());
+                }
+            }
+            emit valuesApplied(changedKeys, reappliedKeys);
+        }
         for (const auto& item : changed) {
             emit valueChanged(item.first, item.second);
         }

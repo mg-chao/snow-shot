@@ -116,7 +116,10 @@ GlobalMouseInputResult GlobalMouseGesture::handle(const GlobalMouseInput& input,
             match = &binding;
         }
     }
-    if (match == nullptr || !configuration.allows(match->action)) {
+    // Only a new claim consults the gate. Releases for already consumed presses
+    // must still be drained, even if the focus or hook configuration changed.
+    if (match == nullptr || !configuration.allows(match->action) ||
+        (configuration.focusBlocked && configuration.focusBlocked->load())) {
         return result;
     }
     m_activeId = ++m_nextId;

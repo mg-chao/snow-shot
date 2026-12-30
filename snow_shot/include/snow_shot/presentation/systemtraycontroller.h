@@ -65,7 +65,7 @@ class SystemTrayController final : public QObject {
     void setMenuOptions(const QStringList& options, bool preserveInputPause = false);
     [[nodiscard]] QStringList menuOptions() const;
     void setQuickActionChecked(GlobalShortcutAction action, bool checked);
-    void setFocusedFullscreenSuppressionActive(bool active);
+    void setFocusedWindowSuppressionActive(bool active);
 
   signals:
     void notificationDeliveryFinished(const snow_shot::platform::SystemNotificationRequest& request,

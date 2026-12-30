@@ -114,6 +114,8 @@ function(snow_shot_add_translations target)
             snow_shot_settings_search
             snow_shot_settings
             snow_shot_permissions
+            snow_shot_focused_input
+            snow_shot_global_shortcuts
             snow_shot_global_mouse
             snow_shot_translation
             snow_shot_cloud_upload

@@ -115,6 +115,22 @@ bool isWindowsGameWindow(const QString& executablePath, const QString& windowCla
     return false;
 }
 
+bool WindowsGameMetadataCache::matches(const WindowsGameIdentity& identity,
+                                       const GameConfigStoreLookup& registeredPaths,
+                                       Clock::time_point now) {
+    // One entry bounds memory and eliminates repeated registry/XML scans during
+    // resize and activation bursts. Never extend the deadline on a cache hit.
+    if (!identity.creationTime || !identity.processId)
+        return isWindowsGameWindow(identity.executablePath, identity.windowClass, registeredPaths);
+    if (now >= m_expires || identity != m_identity) {
+        m_matched =
+            isWindowsGameWindow(identity.executablePath, identity.windowClass, registeredPaths);
+        m_identity = identity;
+        m_expires = now + std::chrono::seconds(1);
+    }
+    return m_matched;
+}
+
 bool isMacOSGameApplication(const QJsonObject& bundleMetadata) {
     // Apple categories are siblings, not child UTIs of public.app-category.games.
     static const QStringList categories{QStringLiteral("public.app-category.games"),
