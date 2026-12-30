@@ -8,6 +8,10 @@
             <translation>%1 dB</translation>
         </message>
         <message>
+            <source>Adjust gain from -24 to +24 dB. The meter shows the input level after gain and before noise reduction</source>
+            <translation>Adjust gain from -24 to +24 dB. The meter shows the input level after gain and before noise reduction</translation>
+        </message>
+        <message>
             <source>Adjust gain from -24 to +24 dB. The track shows the processed audio level</source>
             <translation>Adjust gain from -24 to +24 dB. The track shows the processed audio level</translation>
         </message>

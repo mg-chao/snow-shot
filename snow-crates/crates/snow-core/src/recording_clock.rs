@@ -10,6 +10,8 @@ pub struct PauseInterval {
 /// One precise wall-clock interval belonging to active recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActiveRecordingSpan {
+    /// Number of completed pauses preceding this span, independent of delivery order.
+    pub interval_index: usize,
     pub start: Instant,
     pub end: Instant,
     pub timeline_start: Duration,
@@ -136,7 +138,7 @@ impl RecordingClock {
         let state = self.inner.lock().unwrap();
         let end = state.pause_started_at.map_or(end, |paused| end.min(paused));
         let mut cursor = start.max(state.started_at);
-        for (paused, resumed) in &state.precise_intervals {
+        for (interval_index, (paused, resumed)) in state.precise_intervals.iter().enumerate() {
             if cursor >= end {
                 return;
             }
@@ -146,6 +148,7 @@ impl RecordingClock {
             if cursor < *paused {
                 let span_end = end.min(*paused);
                 visit(ActiveRecordingSpan {
+                    interval_index,
                     start: cursor,
                     end: span_end,
                     timeline_start: state.active_elapsed_duration(cursor),
@@ -155,6 +158,7 @@ impl RecordingClock {
         }
         if cursor < end {
             visit(ActiveRecordingSpan {
+                interval_index: state.precise_intervals.len(),
                 start: cursor,
                 end,
                 timeline_start: state.active_elapsed_duration(cursor),
@@ -273,6 +277,7 @@ mod tests {
         let mut spans = Vec::new();
         clock.visit_active_spans(start, start + Duration::from_millis(30), |span| {
             spans.push((
+                span.interval_index,
                 span.start.duration_since(start),
                 span.end.duration_since(start),
                 span.timeline_start,
@@ -282,11 +287,13 @@ mod tests {
             spans,
             [
                 (
+                    1,
                     Duration::from_micros(2_500),
                     Duration::from_micros(7_500),
                     Duration::ZERO,
                 ),
                 (
+                    2,
                     Duration::from_micros(12_500),
                     Duration::from_micros(17_500),
                     Duration::from_millis(5),

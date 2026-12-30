@@ -19,6 +19,7 @@ snow-recording-model = { path = "../snow-recording-model" }
 snow-recording-export = { path = "../snow-recording-export" }
 crossbeam-channel.workspace = true
 ffmpeg-next.workspace = true
+nnnoiseless = { version = "0.5.2", default-features = false }
 rayon.workspace = true
 num_cpus.workspace = true
 smallvec.workspace = true
@@ -65,7 +66,12 @@ windows = { workspace = true, features = [
     "Win32_System_ProcessStatus",
 ] }
 
+[[example]]
+name = "microphone_noise_reduction_benchmark"
+required-features = ["bench-audio"]
+
 [features]
+bench-audio = []
 # Compile-time metric groups for the realtime recording benchmark. Each group
 # is independently selectable so one measurement is not perturbed by the
 # instrumentation overhead of the others, and production builds (which enable

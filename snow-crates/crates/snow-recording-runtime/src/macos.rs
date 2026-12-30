@@ -1,13 +1,11 @@
 //! Native macOS recording orchestration. Drive `step` on one worker thread;
 //! the host must keep its main run loop active. Native NV12 input avoids CPU
 //! readback. FFmpeg owns muxing, audio encoding and finalization.
-use crate::direct::{LiveAudioMixer, process_audio_event};
+use crate::audio::{AudioStartup, LiveAudioMixer, RecordingAudioConfig};
 use crate::macos_effects::Effects;
 pub use crate::macos_effects::NativeEffectsConfig;
 use crate::{ScreenRecorderError, error::Result};
-use snow_audio_recorder::{
-    AudioControlHandle, AudioEvent, AudioSession, AudioStreamConfig, AudioStreamHandle,
-};
+use snow_audio_recorder::{AudioControlHandle, AudioEvent, AudioSession, AudioStreamHandle};
 use snow_core::recording_clock::RecordingClock;
 use snow_macos::{
     MacError,
@@ -27,7 +25,7 @@ use snow_recording_export::{
 };
 use std::{
     path::PathBuf,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -48,9 +46,7 @@ pub struct NativeRecordingConfig {
     pub video: snow_recording_model::VideoEncodeConfig,
     pub codec: VideoCodec,
     pub execution: ExportExecutionMode,
-    pub audio: Option<AudioStreamConfig>,
-    pub audio_mode: crate::RecordingAudioMode,
-    pub audio_bitrate_kbps: u16,
+    pub audio: RecordingAudioConfig,
     pub effects: NativeEffectsConfig,
     pub webcam: Option<snow_webcam::Config>,
 }
@@ -83,7 +79,7 @@ pub struct NativeRecordingSession {
     geometry_changes: u64,
     interruptions: u64,
     cpu_readbacks: u64,
-    stop_boundary: Option<std::sync::Arc<OnceLock<Instant>>>,
+    stop_boundary: Option<Arc<OnceLock<Instant>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,10 +146,11 @@ impl NativeRecordingConfig {
                 "HDR recording is unsupported".into(),
             ));
         }
-        if self
-            .audio
-            .as_ref()
-            .is_some_and(|audio| audio.microphone.enabled && audio.microphone.required)
+        self.audio
+            .validate(self.format)
+            .map_err(ScreenRecorderError::InvalidConfig)?;
+        if self.audio.enabled(self.format)
+            && self.audio.microphone
             && !snow_macos::microphone::microphone_authorized()
         {
             return Err(ScreenRecorderError::PermissionDenied(
@@ -171,14 +168,16 @@ impl NativeRecordingSession {
         let capture = PreparedDesktop::new(capture)
             .and_then(|prepared| prepared.open(config.output))
             .map_err(native_error)?;
-        Self::start_prepared(config, capture, AudioControlHandle::new(), |_| {})
+        let controls = config.audio.controls()?;
+        Self::start_prepared(config, capture, controls, None, |_| {})
     }
 
     fn start_prepared(
         config: NativeRecordingConfig,
         mut capture: DesktopSession,
         audio_control: AudioControlHandle,
-        publish: impl FnOnce(&mut Self),
+        recording_stop: Option<Arc<OnceLock<Instant>>>,
+        publish: impl FnOnce(&Self),
     ) -> Result<Self> {
         // Draw the pointer above both the camera and the highlight tint.
         let cursor = overlay_cursor_mode(
@@ -200,41 +199,24 @@ impl NativeRecordingSession {
             execution_mode: config.execution,
             video: config.video,
             encode_threads: 0,
-            audio: config
-                .audio
-                .as_ref()
-                .map(|audio| {
-                    let mode = if config.format == ExportFormat::Mp4 {
-                        config.audio_mode
-                    } else {
-                        crate::RecordingAudioMode::Mixed
-                    };
-                    mode.tracks(
-                        audio.system.enabled,
-                        audio.microphone.enabled,
-                        config.audio_bitrate_kbps,
-                    )
-                })
-                .unwrap_or_default(),
+            audio: config.audio.tracks(config.format),
         };
         let (mut encoder, video_output) = VideoOutput::open(
             encode_config,
             config.playback_source,
             config.animation_source,
         )?;
-        let mixer = config
-            .audio
-            .as_ref()
-            .map(|a| LiveAudioMixer::new(a.system.enabled, a.microphone.enabled));
-        let audio = config
-            .audio
-            .map(|mut audio| {
-                audio.cancellation = capture.config().cancellation.clone();
-                audio.system.output_format = snow_audio_recorder::AudioFormat::new(48_000, 2);
-                audio.microphone.output_format = snow_audio_recorder::AudioFormat::new(48_000, 2);
-                AudioSession::new()?.start_streaming_with_controls(audio, audio_control.clone())
-            })
-            .transpose()?;
+        let (audio, mixer) = if config.audio.enabled(config.format) {
+            let mut stream = config
+                .audio
+                .stream_config(&capture.config().cancellation, AudioStartup::RequireAll);
+            stream.recording_stop = recording_stop.clone();
+            let audio =
+                AudioSession::new()?.start_streaming_with_controls(stream, audio_control)?;
+            (Some(audio), Some(LiveAudioMixer::new(config.audio)))
+        } else {
+            (None, None)
+        };
         let mouse_effects_fps = crate::mouse_position::effective_fps(
             config.effects.mouse_effects_fps,
             capture.config().fps,
@@ -283,7 +265,7 @@ impl NativeRecordingSession {
             geometry_changes,
             interruptions: 0,
             cpu_readbacks: 0,
-            stop_boundary: None,
+            stop_boundary: recording_stop,
         };
         // No other slot or viewport can be published until the encoder accepts zero.
         loop {
@@ -299,7 +281,7 @@ impl NativeRecordingSession {
         startup
             .commit(|| {
                 session.encoder.retain_failed_output();
-                publish(&mut session);
+                publish(&session);
             })
             .map_err(native_error)?;
         trace.record(c"first_accepted_pts_ms", first.slot.at.as_millis() as i64);
@@ -333,9 +315,6 @@ impl NativeRecordingSession {
             if let Some(webcam) = &self.webcam_config {
                 webcam.source.set_recording_active(false);
             }
-            if let Some(mixer) = &mut self.mixer {
-                mixer.reset_alignment(None);
-            }
             if let Some(effects) = &mut self.effects {
                 effects.reset_mouse_sampling(None);
                 effects.reset(self.clock.active_elapsed_ms(at));
@@ -366,7 +345,9 @@ impl NativeRecordingSession {
         if let AudioEvent::Error(error) = event {
             return Err(ScreenRecorderError::Audio(error));
         }
-        process_audio_event(event, &self.clock, self.mixer.as_mut());
+        if let Some(mixer) = &mut self.mixer {
+            mixer.push_event(event, &self.clock);
+        }
         Ok(())
     }
 
@@ -611,9 +592,6 @@ impl NativeRecordingSession {
     pub(super) fn source_clock(&self) -> RecordingClock {
         self.clock.clone()
     }
-    pub(super) fn set_stop_boundary(&mut self, boundary: std::sync::Arc<OnceLock<Instant>>) {
-        self.stop_boundary = Some(boundary);
-    }
     pub(super) fn freeze_source(&mut self, at: Instant) {
         self.clock.controller().mark_pause(at);
         self.capture.release_capture_access();
@@ -688,7 +666,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("capture.mp4");
         let mut config = StreamingEncoderConfig::mp4(path.clone(), 16, 16, 30);
-        config.audio = crate::RecordingAudioMode::Mixed.tracks(true, false, 160);
+        config.audio = RecordingAudioConfig {
+            system: true,
+            ..Default::default()
+        }
+        .tracks(ExportFormat::Mp4);
         let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         encoder.on_first_video_packet(move |pts| tx.send(pts).unwrap());
@@ -702,7 +684,10 @@ mod tests {
         encoder
             .push_rgba_frame_at_pts(first.slot.pts, &first.frame)
             .unwrap();
-        let mut mixer = LiveAudioMixer::new(true, false);
+        let mut mixer = LiveAudioMixer::new(RecordingAudioConfig {
+            system: true,
+            ..Default::default()
+        });
         for end in [
             requested + Duration::from_millis(100),
             first_picture + Duration::from_millis(100),
@@ -721,7 +706,7 @@ mod tests {
                     ..Default::default()
                 },
             };
-            process_audio_event(AudioEvent::Packet(packet), &clock, Some(&mut mixer));
+            mixer.push_event(AudioEvent::Packet(packet), &clock);
         }
         mixer
             .emit_ready(Duration::from_millis(100), true, &mut encoder)

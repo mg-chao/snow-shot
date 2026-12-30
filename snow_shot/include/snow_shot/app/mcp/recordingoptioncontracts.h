@@ -33,6 +33,14 @@ inline const QJsonObject& recordingAutomationOptionContracts() {
         {QStringLiteral("system_audio"),
          QJsonObject{
              {QStringLiteral("type"), QStringLiteral("boolean")}}},
+        {QStringLiteral("microphone_noise_reduction"),
+         QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("string")},
+             {QStringLiteral("enum"), QJsonArray{
+                 QStringLiteral("disabled"),
+                 QStringLiteral("low"),
+                 QStringLiteral("medium"),
+                 QStringLiteral("high")}}}},
         {QStringLiteral("microphone_gain_db"),
          QJsonObject{
              {QStringLiteral("type"), QStringLiteral("integer")},

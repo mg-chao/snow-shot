@@ -6,6 +6,8 @@ use crate::packet::AudioPacket;
 /// A range of source PCM frames admitted to the active recording timeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActivePcmSpan {
+    /// Adjacent timeline frames may belong to different active recording intervals.
+    pub interval_index: usize,
     pub source_start_frame: u64,
     pub frames: u64,
     pub timeline_start_frame: u64,
@@ -45,6 +47,7 @@ pub fn admit_active_pcm(
             let within_span =
                 duration(first).saturating_sub(span.start.saturating_duration_since(started_at));
             spans.push(ActivePcmSpan {
+                interval_index: span.interval_index,
                 source_start_frame: first,
                 frames: last - first,
                 timeline_start_frame: duration_to_frames_round(
@@ -64,27 +67,35 @@ const CLOCK_RESET_MS: u64 = 50;
 #[derive(Default)]
 pub struct PcmTimeline {
     next_frame: Option<u64>,
+    interval_index: usize,
+    sequence: u64,
 }
 
 impl PcmTimeline {
-    pub fn reset(&mut self) {
-        self.next_frame = None;
-    }
-
     /// Place an admitted span, using capture time as a clock observation only
-    /// when the backend could establish it. Clipped spans break continuity.
+    /// when the backend could establish it. Control events can overtake queued
+    /// packets. Use the capture interval and packet order for both placement and
+    /// stateful processing, even when the output frames happen to be adjacent.
     pub fn place(
         &mut self,
         packet: &AudioPacket,
         span: ActivePcmSpan,
         writable: &Range<u64>,
     ) -> PcmPlacement {
+        let sequence = packet.metadata.sequence;
+        let skipped =
+            self.sequence != 0 && sequence != 0 && sequence != self.sequence.wrapping_add(1);
+        let starts_segment =
+            packet.metadata.discontinuity || span.interval_index != self.interval_index || skipped;
+        self.interval_index = span.interval_index;
+        self.sequence = sequence;
+        // A partial packet has an exact clock boundary. Don't slew it or use
+        // it to predict the next timestamp. Its retained samples can still
+        // continue the same segment, e.g. a packet clipped at Stop.
         let whole_packet = !packet.metadata.clipped_at_stop
             && span.source_start_frame == 0
             && span.frames == u64::from(packet.frames);
-        let expected = self
-            .next_frame
-            .filter(|_| whole_packet && !packet.metadata.discontinuity);
+        let expected = self.next_frame.filter(|_| whole_packet && !starts_segment);
         let observed = span.timeline_start_frame;
         let trusted = !packet.metadata.capture_time_estimated;
         let frames_per_second = u64::from(packet.format.sample_rate);
@@ -115,6 +126,7 @@ impl PcmTimeline {
         };
         self.next_frame = whole_packet.then(|| start_frame.saturating_add(output_frames));
         PcmPlacement {
+            starts_segment: starts_segment || clock_reset,
             start_frame,
             span,
             output_frames,
@@ -123,12 +135,22 @@ impl PcmTimeline {
 }
 
 pub struct PcmPlacement {
+    /// Capture continuity broke before this span. A sink can discover further
+    /// breaks when discarding overlapping, late or out-of-range samples.
+    pub starts_segment: bool,
     pub start_frame: u64,
     span: ActivePcmSpan,
     output_frames: u64,
 }
 
 impl PcmPlacement {
+    /// The sink can take ownership of the packet buffer without slicing or interpolating.
+    pub fn uses_whole_buffer(&self, packet: &AudioPacket) -> bool {
+        self.span.source_start_frame == 0
+            && self.span.frames == u64::from(packet.frames)
+            && self.output_frames == self.span.frames
+    }
+
     pub fn samples<'a>(&self, packet: &'a AudioPacket, scratch: &'a mut Vec<i16>) -> &'a [i16] {
         let channels = usize::from(packet.format.channels);
         let start = self.span.source_start_frame as usize * channels;
@@ -195,14 +217,46 @@ mod tests {
     use crate::packet::{AudioPacketMetadata, AudioSourceKind};
 
     #[test]
+    fn capture_boundaries_reanchor_despite_small_gaps_or_estimated_timestamps() {
+        for (interval_index, sequence, discontinuity, breaks) in [
+            (0, 2, false, false),
+            (1, 2, false, true),
+            (0, 3, false, true),
+            (0, 1, false, true),
+            (0, 2, true, true),
+        ] {
+            let mut pcm = packet(480);
+            let mut timeline = PcmTimeline::default();
+            let mut span = ActivePcmSpan {
+                interval_index: 0,
+                source_start_frame: 0,
+                frames: 480,
+                timeline_start_frame: 0,
+            };
+            pcm.metadata.sequence = 1;
+            timeline.place(&pcm, span, &(0..2_000));
+            pcm.metadata.sequence = sequence;
+            pcm.metadata.discontinuity = discontinuity;
+            pcm.metadata.capture_time_estimated = true;
+            span.interval_index = interval_index;
+            span.timeline_start_frame = 960;
+            let placement = timeline.place(&pcm, span, &(0..2_000));
+            assert_eq!(placement.starts_segment, breaks);
+            assert_eq!(placement.start_frame, if breaks { 960 } else { 480 });
+        }
+    }
+
+    #[test]
     fn clock_correction_interpolates_each_channel_and_preserves_endpoints() {
         let samples = [-1000, 900, 0, 100, 1000, -700, 2000, -1500];
         let mut packet = packet(4);
         packet.data.copy_from_slice(&samples);
         let mut timeline = PcmTimeline {
             next_frame: Some(1_000),
+            ..Default::default()
         };
         let mut span = ActivePcmSpan {
+            interval_index: 0,
             source_start_frame: 0,
             frames: 4,
             timeline_start_frame: 1_241,
@@ -269,6 +323,7 @@ mod tests {
                 for sample in (0..2 * 60 * 60 * 48_000u64).step_by(frames as usize) {
                     let observed = (sample * rate_ppm + 500_000) / 1_000_000;
                     let span = ActivePcmSpan {
+                        interval_index: 0,
                         source_start_frame: 0,
                         frames,
                         timeline_start_frame: observed,
@@ -289,6 +344,7 @@ mod tests {
         let mut packet = packet(480);
         let writable = 191_995_200..192_006_240;
         let span = ActivePcmSpan {
+            interval_index: 0,
             source_start_frame: 0,
             frames: 480,
             timeline_start_frame: 192_000_000,
@@ -298,6 +354,7 @@ mod tests {
             for expected in [191_990_400, 192_009_600] {
                 let mut timeline = PcmTimeline {
                     next_frame: Some(expected),
+                    ..Default::default()
                 };
                 let placement = timeline.place(&packet, span, &writable);
                 assert_eq!(placement.start_frame, span.timeline_start_frame);
@@ -311,12 +368,14 @@ mod tests {
     fn pcm_timeline_clipped_span_clears_continuity() {
         let packet = packet(480);
         let span = ActivePcmSpan {
+            interval_index: 0,
             source_start_frame: 240,
             frames: 240,
             timeline_start_frame: 2_000,
         };
         let mut timeline = PcmTimeline {
             next_frame: Some(1_000),
+            ..Default::default()
         };
         let placement = timeline.place(&packet, span, &(0..u64::MAX));
         assert_eq!(placement.start_frame, span.timeline_start_frame);
@@ -354,6 +413,7 @@ mod tests {
             assert_eq!(spans[0].frames, u64::from(expected_frames));
             let mut timeline = PcmTimeline {
                 next_frame: Some(864),
+                ..Default::default()
             };
             let placement = timeline.place(&tail, spans[0], &(0..u64::MAX));
             assert_eq!(placement.start_frame, 960);
@@ -379,11 +439,13 @@ mod tests {
             spans,
             [
                 ActivePcmSpan {
+                    interval_index: 1,
                     source_start_frame: 240,
                     frames: 480,
                     timeline_start_frame: 0,
                 },
                 ActivePcmSpan {
+                    interval_index: 2,
                     source_start_frame: 1_200,
                     frames: 480,
                     timeline_start_frame: 480,
@@ -415,6 +477,7 @@ mod tests {
         assert_eq!(
             spans,
             [ActivePcmSpan {
+                interval_index: 1,
                 source_start_frame: 121,
                 frames: 240,
                 timeline_start_frame: 1,
@@ -448,8 +511,10 @@ mod tests {
             packet.metadata.discontinuity = discontinuity;
             let mut timeline = PcmTimeline {
                 next_frame: Some(480),
+                ..Default::default()
             };
             let span = ActivePcmSpan {
+                interval_index: 0,
                 source_start_frame: 0,
                 frames: 480,
                 timeline_start_frame: 4_800,

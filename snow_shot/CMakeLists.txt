@@ -11771,6 +11771,16 @@ if(SNOW_SHOT_BUILD_BENCHMARKS AND (WIN32 OR APPLE))
             "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
             "CARGO_PROFILE_RELEASE_DEBUG=2")
     endif()
+    add_custom_target(snow-shot-microphone-noise-reduction-performance-benchmark
+        COMMAND "${CMAKE_COMMAND}" -E env ${_snow_recording_benchmark_environment}
+            "CARGO_TARGET_DIR=${SNOW_RUST_CARGO_TARGET_DIR}"
+            "FFMPEG_DIR=${SNOW_FFMPEG_ROOT}"
+            "${CARGO_EXECUTABLE}" build --locked --release
+            --target ${SNOW_SHOT_RUST_TARGET}
+            --package snow-recording-runtime --features bench-audio
+            --example microphone_noise_reduction_benchmark
+        WORKING_DIRECTORY "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
+        USES_TERMINAL VERBATIM)
     add_custom_target(snow-shot-recording-postprocessing-export-performance-benchmark
         COMMAND "${CMAKE_COMMAND}" -E env ${_snow_recording_benchmark_environment}
             "CARGO_TARGET_DIR=${SNOW_RUST_CARGO_TARGET_DIR}"

@@ -2759,12 +2759,16 @@ void m4aRecordingLifecycle() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     controls->recordingMicrophoneToggled(true);
     checkPrompt(true, false);
-    require(settings.setMicrophoneDeviceId(QStringLiteral("usb-b")), "select M4A microphone");
+    require(settings.setMicrophoneDeviceId(QStringLiteral("usb-b")) &&
+                settings.setMicrophoneNoiseReduction(QStringLiteral("medium")),
+            "select M4A microphone and noise reduction");
     controller.startRecording();
     waitForRecording(controller);
     checkPrompt(true, false);
     require(lastDirectConfig.output_format == SNOW_RECORDING_OUTPUT_FORMAT_M4A &&
                 lastRecordingMicrophoneId == "usb-b" && lastDirectConfig.enable_microphone &&
+                lastDirectConfig.microphone_noise_reduction ==
+                    SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_MEDIUM &&
                 !lastDirectConfig.enable_system_audio && !lastDirectConfig.width &&
                 !lastDirectConfig.height && !lastDirectConfig.capture_fps &&
                 !lastDirectConfig.output_fps && !lastDirectConfig.maximum_width &&
@@ -5742,7 +5746,7 @@ void recordingSettingsDialog() {
     if (!snow_shot::platform::supportsWindowCaptureExclusion()) {
         require(
             !form->field(QStringLiteral("screen-recording.capture-toolbar")) &&
-                form->items().size() == 12 + apiModeCount &&
+                form->items().size() == 13 + apiModeCount &&
                 !registry.field(QStringLiteral("screen-recording.capture-toolbar")) &&
                 !registry.field(QStringLiteral("screenshot.capture-ui-in-scrolling-screenshot")),
             "unsupported capture settings are absent from the dialog and main settings");
@@ -5761,9 +5765,18 @@ void recordingSettingsDialog() {
                 "resetting visible capture settings preserves hidden preferences");
         return;
     }
-    // Video/audio (6), animation (3), encoding (3), capture (1).
-    require(form->items().size() == expectedCount && expectedCount == 13 + apiModeCount,
+    // Video/audio (7), animation (3), encoding (3), capture (1).
+    require(form->items().size() == expectedCount && expectedCount == 14 + apiModeCount,
             "recording popup must contain exactly the requested settings categories");
+    const auto reductionId = QStringLiteral("screen-recording.microphone-noise-reduction");
+    auto* reduction = form->findChild<AdSelect*>(reductionId);
+    require(reduction && reduction->currentIndex() == 1 &&
+                reduction->currentValue().toString() == u"low" &&
+                reduction->options().size() == 4 && reduction->options()[0].label == u"Disabled" &&
+                reduction->options()[1].label == u"Low" &&
+                reduction->options()[2].label == u"Medium" &&
+                reduction->options()[3].label == u"High",
+            "recording preferences default to Low and list all four noise reduction levels");
     auto* microphone =
         form->findChild<AdSelect*>(QStringLiteral("screen-recording.microphone-device"));
     require(microphone && QTest::qWaitFor([&] { return microphone->options().size() == 3; }),
@@ -5800,6 +5813,7 @@ void recordingSettingsDialog() {
         QString translate(const char* context, const char* source, const char*,
                           int) const override {
             if (QByteArray(context) == "ScreenRecordingSettingsDialog" ||
+                QByteArray(context) == "MicrophoneNoiseReduction" ||
                 QByteArray(context) == "SettingsCatalog")
                 return QStringLiteral("Translated: ") + QString::fromUtf8(source);
             return {};
@@ -5815,6 +5829,9 @@ void recordingSettingsDialog() {
                     QStringLiteral("Translated: Default device") &&
                 microphone->placeholder() == microphone->options().first().label &&
                 microphone->options()[1].label == QStringLiteral("USB microphone (1)") &&
+                form->field(reductionId)->label() == u"Translated: Microphone noise reduction" &&
+                reduction->options()[1].label == u"Translated: Low" &&
+                reduction->currentValue().toString() == u"low" &&
                 form->field(QStringLiteral("screen-recording.audio-quality"))->label() ==
                     QStringLiteral("Translated: Audio quality") &&
                 form->field(QStringLiteral("screen-recording.audio-quality"))->tooltipText() ==
@@ -5833,6 +5850,31 @@ void recordingSettingsDialog() {
             "open recording preferences must retranslate their title, labels and options");
     QCoreApplication::removeTranslator(&translator);
     QCoreApplication::processEvents();
+    for (const auto* locale : {"zh_CN", "zh_TW", "ru"}) {
+        QTranslator catalog;
+        require(catalog.load(
+                    QDir(QStringLiteral(SNOW_SHOT_TEST_TRANSLATIONS_DIR))
+                        .filePath(
+                            QStringLiteral("snow_shot_%1.qm").arg(QString::fromLatin1(locale)))) &&
+                    QCoreApplication::installTranslator(&catalog),
+                "load recording settings translations");
+        QCoreApplication::processEvents();
+        require(form->field(reductionId)->label() ==
+                        catalog.translate("SettingsCatalog", "Microphone noise reduction") &&
+                    reduction->currentValue().toString() == u"low",
+                "retranslation preserves the microphone noise reduction selection");
+        int option = 0;
+        for (const auto* level : {"Disabled", "Low", "Medium", "High"}) {
+            const auto translated = catalog.translate("MicrophoneNoiseReduction", level);
+            require(!translated.isEmpty() && reduction->options().at(option++).label == translated,
+                    "the open recording dialog translates all four microphone levels");
+        }
+        QCoreApplication::removeTranslator(&catalog);
+        QCoreApplication::processEvents();
+        require(reduction->options()[1].label == u"Low" &&
+                    form->field(reductionId)->label() == u"Microphone noise reduction",
+                "removing the translator restores the English noise reduction labels");
+    }
     if (const QString preview = qEnvironmentVariable("SNOW_TEST_RECORDING_SETTINGS_PREVIEW");
         !preview.isEmpty()) {
         require(modal->contentWidget()->window()->grab().save(preview),
@@ -5844,13 +5886,15 @@ void recordingSettingsDialog() {
     auto* presetRow = form->field(QStringLiteral("screen-recording.encoding-preset"));
     auto* exportRow = form->field(QStringLiteral("screen-recording.export-encoding-preset"));
     auto* microphoneRow = form->field(QStringLiteral("screen-recording.microphone-device"));
+    auto* reductionRow = form->field(reductionId);
     auto* audioRow = form->field(QStringLiteral("screen-recording.audio-quality"));
     auto* tracksRow = form->field(QStringLiteral("screen-recording.separate-audio-tracks"));
     require(items.indexOf(encoderRow) == items.indexOf(videoRow) + 1 &&
                 items.indexOf(presetRow) == items.indexOf(encoderRow) + 1 &&
                 items.indexOf(exportRow) == items.indexOf(presetRow) + 1 &&
                 items.indexOf(microphoneRow) == items.indexOf(exportRow) + 1 &&
-                items.indexOf(audioRow) == items.indexOf(microphoneRow) + 1 &&
+                items.indexOf(reductionRow) == items.indexOf(microphoneRow) + 1 &&
+                items.indexOf(audioRow) == items.indexOf(reductionRow) + 1 &&
                 items.indexOf(tracksRow) == items.indexOf(audioRow) + 1 &&
                 videoRow->geometry().bottom() < encoderRow->geometry().top() &&
                 videoRow->geometry().left() == encoderRow->geometry().left() &&
@@ -5860,12 +5904,13 @@ void recordingSettingsDialog() {
                 presetRow->geometry().bottom() < exportRow->geometry().top() &&
                 encoderRow->geometry().left() == exportRow->geometry().left() &&
                 encoderRow->geometry().width() == exportRow->geometry().width() &&
-                exportRow->geometry().bottom() < audioRow->geometry().top() &&
-                microphoneRow->geometry().right() < audioRow->geometry().left() &&
-                microphoneRow->geometry().top() == audioRow->geometry().top() &&
-                tracksRow->geometry().top() > audioRow->geometry().bottom() &&
-                tracksRow->geometry().left() == microphoneRow->geometry().left() &&
-                tracksRow->geometry().width() == microphoneRow->geometry().width() &&
+                exportRow->geometry().bottom() < microphoneRow->geometry().top() &&
+                microphoneRow->geometry().right() < reductionRow->geometry().left() &&
+                microphoneRow->geometry().top() == reductionRow->geometry().top() &&
+                audioRow->geometry().top() > microphoneRow->geometry().bottom() &&
+                audioRow->geometry().left() == microphoneRow->geometry().left() &&
+                tracksRow->geometry().top() == audioRow->geometry().top() &&
+                tracksRow->geometry().left() == reductionRow->geometry().left() &&
                 items.at(items.indexOf(tracksRow) + 1)->geometry().top() >
                     tracksRow->geometry().bottom(),
             "video quality stays above the encoder, export preset and audio rows");
@@ -5923,6 +5968,7 @@ void recordingSettingsDialog() {
             "the explicit default can clear a missing device preference");
     refreshDevices(true);
     select("screen-recording.microphone-device", QByteArrayLiteral("usb-a"));
+    select("screen-recording.microphone-noise-reduction", QStringLiteral("high"));
     select("screen-recording.audio-quality", QStringLiteral("highest"));
     select("screen-recording.clarity", QStringLiteral("4k"));
     select("screen-recording.frame-rate", 60);
@@ -5968,10 +6014,14 @@ void recordingSettingsDialog() {
             saved.microphoneDeviceId() == QStringLiteral("usb-a") &&
             !saved.captureToolbarInRecording() && saved.audioQuality() == QStringLiteral("highest"),
         "every recording popup editor must persist through the shared settings backend");
-    require(saved.setFrameRate(30) && saved.setAudioQuality(QStringLiteral("medium")),
+    require(saved.microphoneNoiseReduction() == u"high",
+            "the recording popup persists the microphone noise reduction level");
+    require(saved.setFrameRate(30) && saved.setAudioQuality(QStringLiteral("medium")) &&
+                saved.setMicrophoneNoiseReduction(QStringLiteral("disabled")),
             "external settings write must succeed");
     QCoreApplication::processEvents();
-    require(form->findChild<AdSelect*>(QStringLiteral("screen-recording.frame-rate"))
+    require(reduction->currentValue().toString() == u"disabled" &&
+                form->findChild<AdSelect*>(QStringLiteral("screen-recording.frame-rate"))
                         ->currentValue()
                         .toInt() == 30 &&
                 form->findChild<AdSelect*>(QStringLiteral("screen-recording.audio-quality"))
@@ -6057,6 +6107,8 @@ void recordingSettingsDialog() {
     require(!button->isEnabled() && (retired.isNull() || !retired->isOpen()),
             "recording must disable and dismiss the preferences window");
     require(lastDirectConfig.capture_fps == 30 && lastDirectConfig.output_fps == 30 &&
+                lastDirectConfig.microphone_noise_reduction ==
+                    SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_DISABLED &&
                 lastDirectConfig.mouse_effects_fps == 95 &&
                 lastDirectConfig.maximum_width == 3840 && lastDirectConfig.maximum_height == 2160 &&
                 lastDirectConfig.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
@@ -12500,16 +12552,26 @@ template <typename Application> int runRecordingControllerTests(Application& app
                 "avoid unrelated capture exclusion warnings");
         for (const int delay : {0, 1}) {
             require(settings.setMicrophoneEnabled(true) && settings.setStartDelaySeconds(delay) &&
+                        settings.setMicrophoneNoiseReduction(QStringLiteral("low")) &&
                         settings.setMicrophoneDeviceId(QStringLiteral("usb-a")),
                     "prepare a preferred microphone before requesting a start");
             ScreenRecordingController controller(testEffectsSource);
             controller.open(QRect(10, 10, 320, 240));
             controller.startRecording();
-            require(settings.setMicrophoneDeviceId(QStringLiteral("usb-b")),
+            require(settings.setMicrophoneDeviceId(QStringLiteral("usb-b")) &&
+                        settings.setMicrophoneNoiseReduction(QStringLiteral("high")),
                     "change the preference before native startup runs");
             waitForRecording(controller);
-            require(lastRecordingMicrophoneId == "usb-a",
+            require(lastRecordingMicrophoneId == "usb-a" &&
+                        lastDirectConfig.microphone_noise_reduction ==
+                            SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_LOW,
                     "queued and delayed recordings keep the input requested at Start");
+            require(controller.automationState()
+                            .value(QStringLiteral("options"))
+                            .toObject()
+                            .value(QStringLiteral("microphone_noise_reduction"))
+                            .toString() == u"low",
+                    "recording state reports the frozen level after a preference change");
             require(!recordingAreaWindow()->findChild<adqt::widgets::AdMessageHandle*>() &&
                         settings.microphoneDeviceId() == QStringLiteral("usb-b"),
                     "starting with a missing microphone stays silent and preserves the preference");
@@ -12519,7 +12581,9 @@ template <typename Application> int runRecordingControllerTests(Application& app
             waitForIdle(controller);
             controller.startRecording();
             waitForRecording(controller);
-            require(lastRecordingMicrophoneId == "usb-b",
+            require(lastRecordingMicrophoneId == "usb-b" &&
+                        lastDirectConfig.microphone_noise_reduction ==
+                            SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_HIGH,
                     "the next recording picks up the newer preference");
             controller.stopRecordingAndCopy();
             waitForIdle(controller);
@@ -12570,6 +12634,13 @@ template <typename Application> int runRecordingControllerTests(Application& app
                     QStringLiteral("recordingAudioGainSlider"));
             require(slider != nullptr, "microphone gain slider exists");
             waitFor([&] { return slider->trackFillRatio() > 0; });
+            const auto inputLevel = slider->trackFillRatio();
+            require(RecordingSettings().setMicrophoneNoiseReduction(QStringLiteral("high")),
+                    "change noise reduction while previewing the microphone");
+            QCoreApplication::processEvents();
+            require(audioMonitorCreates == 1 && audioMonitorsActive == 1 &&
+                        slider->trackFillRatio() == inputLevel,
+                    "noise reduction leaves the input meter and preview device unchanged");
             require(microphone->popover()->title().isEmpty(),
                     "the microphone preview shows only the gain slider");
             slider->setValue(12);
@@ -12617,6 +12688,8 @@ template <typename Application> int runRecordingControllerTests(Application& app
             waitForRecording(controller);
             require(lastDirectConfig.system_audio_gain_db == 9 &&
                         lastRecordingMicrophoneId == "usb-b" &&
+                        lastDirectConfig.microphone_noise_reduction ==
+                            SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_HIGH &&
                         lastDirectConfig.microphone_gain_db == 12 && audioMonitorsActive == 0,
                     "native configuration captures gains after preview retirement");
             microphone->openAndFocus();
@@ -12678,21 +12751,53 @@ template <typename Application> int runRecordingControllerTests(Application& app
                                                 &error) &&
                         error == QStringLiteral("invalid_parameters"),
                     "automation rejects invalid gain before acquiring devices");
+            const auto reductionKey = QStringLiteral("microphone_noise_reduction");
+            for (const QJsonValue& invalid :
+                 {QJsonValue(QStringLiteral("auto")), QJsonValue(1), QJsonValue(true)}) {
+                require(!controller.startAutomation(QRect(10, 10, 320, 240),
+                                                    {{reductionKey, invalid}}, &error) &&
+                            error == QStringLiteral("invalid_parameters"),
+                        "automation rejects invalid noise reduction before acquiring devices");
+            }
             require(controller.startAutomation(QRect(10, 10, 320, 240),
-                                               {{QStringLiteral("microphone_gain_db"), -24},
+                                               {{QStringLiteral("microphone"), true},
+                                                {reductionKey, QStringLiteral("medium")},
+                                                {QStringLiteral("microphone_gain_db"), -24},
                                                 {QStringLiteral("system_audio_gain_db"), 24}},
                                                &error),
                     "automation accepts independent signed gain overrides");
             waitForRecording(controller);
+            const auto active =
+                controller.automationState().value(QStringLiteral("options")).toObject();
             require(lastDirectConfig.microphone_gain_db == -24 &&
                         lastDirectConfig.system_audio_gain_db == 24 && preferences() == saved,
                     "automation gain overrides are session-local");
-            require(controller.automationState()
-                            .value(QStringLiteral("options"))
-                            .toObject()
-                            .value(QStringLiteral("microphone_gain_db"))
-                            .toInt() == -24,
+            require(lastDirectConfig.microphone_noise_reduction ==
+                            SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_MEDIUM &&
+                        active.value(reductionKey).toString() == u"medium",
+                    "automation reports and applies its private noise reduction setting");
+            require(active.value(QStringLiteral("microphone_gain_db")).toInt() == -24,
                     "automation state exposes current gain");
+            controller.stopRecordingAndCopy();
+            waitForIdle(controller);
+            controller.detachAutomation();
+
+            require(controller.startAutomation(QRect(10, 10, 320, 240),
+                                               {{QStringLiteral("microphone"), false},
+                                                {QStringLiteral("system_audio"), true},
+                                                {reductionKey, QStringLiteral("high")}},
+                                               &error),
+                    "automation can record only system audio");
+            waitForRecording(controller);
+            require(lastDirectConfig.microphone_noise_reduction ==
+                            SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_DISABLED &&
+                        controller.automationState()
+                                .value(QStringLiteral("options"))
+                                .toObject()
+                                .value(reductionKey)
+                                .toString() == u"disabled" &&
+                        preferences() == saved,
+                    "an inactive microphone bypasses noise reduction without changing preferences");
             controller.stopRecordingAndCopy();
             waitForIdle(controller);
             controller.detachAutomation();

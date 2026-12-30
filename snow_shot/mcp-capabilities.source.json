@@ -151,6 +151,7 @@
           "ShortcutAction",
           "LocalShortcut",
           "GlobalMouseAction",
+          "MouseOperation",
           "Action",
           "Custom"
         ]
@@ -158,7 +159,6 @@
       "settings_action_bindings": {
         "adapter": "registry fieldForAction, settings_action dispatches SettingsRuntimeSession.triggerAction",
         "members": [
-          "OpenLoginItemSettings",
           "RestartAsAdministrator",
           "ClearCaptureHistory",
           "ClearPinnedHistory",
@@ -187,6 +187,8 @@
           "TrayMenuOptions",
           "TextTranslationConfigurations",
           "FloatingToolbarEditor",
+          "RadialMenuEditor",
+          "CloudSettingsSync",
           "CloudUploadConfigurations"
         ]
       },
@@ -290,6 +292,10 @@
           },
           "system_audio": {
             "type": "boolean"
+          },
+          "microphone_noise_reduction": {
+            "type": "string",
+            "enum": ["disabled", "low", "medium", "high"]
           },
           "microphone_gain_db": {
             "type": "integer",
@@ -544,7 +550,8 @@
         "adapter": "Settings metadata, writable toolbar and tray fields, permissions, status and storage APIs",
         "exclude_members": [
           "CustomAiModels",
-          "TextTranslationConfigurations"
+          "TextTranslationConfigurations",
+          "CloudSettingsSync"
         ]
       },
       "recognition_actions": {

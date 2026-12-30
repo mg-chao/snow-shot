@@ -1,6 +1,11 @@
 #include "snow_recording_macos.h"
 #include "snow_recording.h"
 #include <stddef.h>
+
+_Static_assert(sizeof(SnowCaptureDirectRecordingConfig) == 376, "recording config size");
+_Static_assert(offsetof(SnowCaptureDirectRecordingConfig, microphone_noise_reduction) == 356,
+               "microphone noise reduction offset");
+
 #define REQUIRE(condition)                                                                         \
     do {                                                                                           \
         if (!(condition))                                                                          \
@@ -27,6 +32,11 @@ int main(void) {
             SNOW_RECORDING_RESULT_INVALID_ARGUMENT);
     REQUIRE(session == NULL);
     ++config.version;
+    config.microphone_noise_reduction = SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_HIGH + 1;
+    REQUIRE(snow_recording_session_create_direct(&config, &session) ==
+            SNOW_RECORDING_RESULT_INVALID_ARGUMENT);
+    REQUIRE(session == NULL);
+    config.microphone_noise_reduction = SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_LOW;
     REQUIRE(snow_recording_session_create_direct(&config, &session) == SNOW_RECORDING_RESULT_OK);
     SnowRecordingState state;
     REQUIRE(snow_recording_session_state(session, &state));

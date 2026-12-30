@@ -490,7 +490,27 @@ The `system_audio_gain_db` and `microphone_gain_db` fields accept integer gains
 from -24 to 24 dB. Gain is applied before mixing or separate-track encoding.
 Live controls use `snow_recording_session_set_audio_gain`. Opt-in metering uses
 `snow_recording_session_set_audio_metering` and
-`snow_recording_session_take_audio_levels` to read processed peaks and source status.
+`snow_recording_session_take_audio_levels` to read post-gain peaks and source status.
+
+`microphone_noise_reduction` accepts a `SnowRecordingMicrophoneNoiseReduction`
+value. Snow Shot defaults to Low. The mixer filters only active microphone samples
+after gain and metering, before mixing or writing separate MP4 or M4A tracks.
+It uses one 10 ms block of lookahead and keeps the original timestamps and
+endpoint. Disabled bypasses the filter. Idle monitoring never runs it.
+
+The recording start option in MCP accepts `microphone_noise_reduction` with the
+values `disabled`, `low`, `medium` and `high`. Omitting the option uses the saved
+preference. An override applies to that recording only. While recording,
+`options.microphone_noise_reduction` in the recording state reports the level
+chosen at Start, or `disabled` when the session has no microphone input.
+
+The recording runtime uses `RecordingAudioConfig` for source selection, controls,
+48 kHz stereo PCM and track layout. Each source has its own timeline. Capture
+intervals, sequence gaps and discontinuity flags identify breaks in packet order.
+A track also starts a new segment after dropping overlapping or late samples.
+Queued PCM from before a break keeps its original processing history. Duplicated
+mono runs one model until the first differing stereo block, which forks that
+history into independent channel states.
 
 Recording can update exclusions without restarting video capture.
 `snow_recording_session_request_exclusions` copies the new IDs and required popup

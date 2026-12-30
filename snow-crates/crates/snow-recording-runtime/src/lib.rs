@@ -1,5 +1,11 @@
+mod audio;
 pub mod bench_timing;
 pub mod config;
+#[cfg(feature = "bench-audio")]
+#[doc(hidden)]
+pub mod audio_benchmark {
+    pub use crate::audio::{AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, AUDIO_SLOT_FRAMES, LiveAudioMixer};
+}
 pub mod direct;
 pub mod error;
 
@@ -27,10 +33,9 @@ mod worker_startup;
 pub use keyboard_overlay::{KeyboardOverlayConfig, KeyboardOverlayFont};
 pub use snow_recording_effects::KeyboardFilterConfig;
 
+pub use audio::{MicrophoneNoiseReduction, RecordingAudioConfig, RecordingAudioMode};
 pub use config::{CaptureBackendKind, RecordingRegion};
-pub use direct::{
-    DirectRecordingConfig, DirectRecordingReport, DirectRecordingSession, RecordingAudioMode,
-};
+pub use direct::{DirectRecordingConfig, DirectRecordingReport, DirectRecordingSession};
 pub use error::{AudioInputFailure, AudioInputIssue, MediaPermission, ScreenRecorderError};
 mod state;
 pub use snow_core::cancellation::CancellationToken;

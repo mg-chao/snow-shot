@@ -46,6 +46,15 @@ class McpCapabilityGenerationTests(unittest.TestCase):
                       for tool in domain['tools']}
         self.assertEqual(full_tools - mini_tools, set(manifest['mini']['disabled_tools']))
 
+    def test_cloud_upload_is_shared_but_settings_sync_is_full_only(self):
+        catalogs = generator.catalogs(self.manifest)
+        full = catalogs['mcp-capabilities.json']['surface_contracts']['settings_custom_renderers']
+        mini = catalogs['mcp-capabilities-mini.json']['surface_contracts']['settings_custom_renderers']
+        self.assertIn('CloudUploadConfigurations', full['members'])
+        self.assertIn('CloudUploadConfigurations', mini['members'])
+        self.assertIn('CloudSettingsSync', full['members'])
+        self.assertNotIn('CloudSettingsSync', mini['members'])
+
     def test_modified_or_missing_generated_outputs_are_rejected(self):
         for name in ['mcp-capabilities.json', 'mcp-capabilities-mini.json',
                      generator.RECORDING_HEADER]:

@@ -309,6 +309,7 @@ int main(int argc, char* argv[]) {
                                             : SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE;
             config.enable_system_audio = static_cast<uint8_t>(arguments.contains(u"system-audio"));
             config.enable_microphone = static_cast<uint8_t>(arguments.contains(u"microphone"));
+            config.microphone_noise_reduction = SNOW_RECORDING_MICROPHONE_NOISE_REDUCTION_LOW;
             config.show_cursor = 1;
             config.keyboard_size = 64;
             config.record_number_keys = 1;

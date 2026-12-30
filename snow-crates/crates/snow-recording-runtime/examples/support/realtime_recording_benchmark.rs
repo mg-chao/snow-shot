@@ -1165,10 +1165,6 @@ fn run_sample(
                 })
             })
             .transpose()?,
-        audio_mode: Default::default(),
-        audio_bitrate_kbps: 160,
-        system_audio_gain_db: 0,
-        microphone_gain_db: 0,
         mouse_highlight_radius: snow_recording_model::render::DEFAULT_MOUSE_HIGHLIGHT_RADIUS,
         mouse_highlight_rgba: [0; 4],
         record_mouse_clicks: false,
@@ -1190,9 +1186,10 @@ fn run_sample(
         preset: VideoEncodingSpeed::VeryFast,
         quality: 80,
         prefer_hardware_encoder: options.prefer_hardware,
-        enable_microphone: false,
-        microphone_device_id: None,
-        enable_system_audio: options.audio,
+        audio: snow_recording_runtime::RecordingAudioConfig {
+            system: options.audio,
+            ..Default::default()
+        },
         show_cursor: scenario.mouse_effects || scenario.name == "application-default",
         keyboard,
         mouse_trail_rgba: if scenario.mouse_effects {
