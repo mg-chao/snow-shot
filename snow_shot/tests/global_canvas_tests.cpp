@@ -1,6 +1,6 @@
 #include "canvas_automatic_selection_test_support.h"
 #include "angle_wheel_host_test_support.h"
-#include "canvas_text_editing_preferences_test_support.h"
+#include "canvas_preferences_test_support.h"
 #include "../../test-support/canvas_quick_selection_test_support.h"
 #include "snow_shot/presentation/globalcanvascontroller.h"
 #include "snow_shot/presentation/crosshaircursor.h"
@@ -1615,8 +1615,8 @@ int main(int argc, char** argv) {
         storage.shutdown();
         return 0;
     }
-    if (app.arguments().contains(QStringLiteral("--delete-text-after-cursor-only"))) {
-        canvas_text_editing_preferences_test::exercise([&](auto verify) {
+    if (app.arguments().contains(QStringLiteral("--canvas-preferences-only"))) {
+        canvas_preferences_test::exercise([&](auto verify) {
             presentation::GlobalCanvasController controller(
                 nullptr,
                 {[&] { return app.primaryScreen(); }, [](QWidget*, bool) { return true; }});

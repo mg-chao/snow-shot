@@ -213,6 +213,7 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
         }
 #endif
         if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
+            key != u"drawing/cursor_stroke_preview" &&
             key != u"screenshot_ui/toolbar_tooltip_delay" &&
             key != u"screen_recording/merge_consecutive_text" &&
             key != u"screen_recording/microphone_noise_reduction" &&
@@ -531,7 +532,7 @@ void cloudSyncConfiguration() {
             "microphone IDs default to empty and preserve opaque device identifiers");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
     require(
-        keys.size() == 369 &&
+        keys.size() == 370 &&
             unique.contains(QStringLiteral("screenshot_ui/toolbar_tooltip_delay")) &&
             unique.contains(QStringLiteral("global_shortcuts/screenshot_repeat_last_capture")) &&
             unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
@@ -541,7 +542,14 @@ void cloudSyncConfiguration() {
             unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
             unique.size() == keys.size() &&
             std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 199,
-        "cloud allowlist requires all 369 unique schema keys and 199 platform records");
+        "cloud allowlist requires all 370 unique schema keys and 199 platform records");
+    const auto cursorPreview = QStringLiteral("drawing/cursor_stroke_preview");
+    require(ConfigurationSchema::defaultValue(cursorPreview) == true &&
+                ConfigurationSchema::normalize(cursorPreview, false).valid &&
+                !ConfigurationSchema::normalize(cursorPreview, QStringLiteral("false")).valid &&
+                unique.contains(cursorPreview) && !cloudSettingPlatformSpecific(cursorPreview) &&
+                cloudSettingSupported(cursorPreview) == !snow_shot::app::edition::isMini,
+            "cursor stroke preview defaults on in both editions and syncs only in Full");
     for (const auto& key :
          {QStringLiteral("pin_to_screen/text_selection_on_recognition_results"),
           QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"),

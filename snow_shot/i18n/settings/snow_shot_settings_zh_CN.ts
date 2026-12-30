@@ -2908,6 +2908,10 @@
             <translation>光标辅助线颜色</translation>
         </message>
         <message>
+            <source>Cursor stroke preview</source>
+            <translation>光标描边预览</translation>
+        </message>
+        <message>
             <source>Custom AI models</source>
             <translation>自定义 AI 模型</translation>
         </message>
@@ -5398,6 +5402,10 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>在新建的固定到屏幕窗口中显示边框</translation>
+        </message>
+        <message>
+            <source>Show the current stroke width and color beside the crosshair</source>
+            <translation>在十字光标旁显示当前描边的宽度和颜色</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

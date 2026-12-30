@@ -2,7 +2,7 @@
 #include "snow_shot/presentation/imageeditingcanvas.h"
 #include "snow_shot/image/imagecontentgeometry.h"
 #include "snow_shot/presentation/crosshaircursor.h"
-#include "canvas_text_editing_preferences_test_support.h"
+#include "canvas_preferences_test_support.h"
 #include "physical_key_test_support.h"
 
 #include <QApplication>
@@ -1340,8 +1340,8 @@ void runImageEditingCanvasTests() {
     expansionPreviewFollowsTheDrag();
 }
 
-void runImageEditingTextPreferencesTests() {
-    canvas_text_editing_preferences_test::exercise([](auto verify) {
+void runImageEditingCanvasPreferencesTests() {
+    canvas_preferences_test::exercise([](auto verify) {
         snow_shot::presentation::ImageEditingDocument document;
         snow_shot::presentation::ImageEditingCanvas canvas(document);
         verify(canvas);

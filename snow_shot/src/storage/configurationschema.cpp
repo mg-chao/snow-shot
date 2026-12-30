@@ -1151,6 +1151,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"drawing/quick_selection_disabled_tools", stringsDefault(kSchemaStrings35),
      ConfigurationValueKind::StringList, nullptr, &kSchemaAllowed30},
     {u"drawing/delete_text_after_cursor", booleanDefault(true), ConfigurationValueKind::Boolean},
+    {u"drawing/cursor_stroke_preview", booleanDefault(true), ConfigurationValueKind::Boolean},
     {u"drawing/remember_last_used_tool", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"drawing/sync_tool_colors", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"drawing/shared_tool_color", stringDefault(u""), ConfigurationValueKind::String},

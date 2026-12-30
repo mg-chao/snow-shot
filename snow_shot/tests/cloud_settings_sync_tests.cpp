@@ -658,6 +658,23 @@ void colorPickerDisplayModeSync(const QString& firstPath, const QString& secondP
     require(first.store.value(key) == hide, "Always hide must sync back unchanged");
 }
 
+void cursorStrokePreviewSync(const QString& firstPath, const QString& secondPath) {
+    const auto key = u"drawing/cursor_stroke_preview"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(key) == true && first.store.setValue(key, false),
+            "disable the default cursor stroke preview");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(key) == false && second.store.setValue(key, true),
+            "the second device receives the plain crosshair and can restore the preview");
+    second.check();
+    first.check();
+    require(first.store.value(key) == true, "restoring the preview syncs to the first device");
+}
+
 void rectangularSelectionSync(const QString& firstPath, const QString& secondPath) {
     const auto enabled = u"pin_to_screen/rectangular_text_selection_when_displayed"_s;
     const auto shown = u"pin_to_screen/rectangular_text_selection_prompt_shown"_s;
@@ -1983,6 +2000,7 @@ int main(int argc, char* argv[]) {
     restorePausedAccount(temp.filePath(u"paused-account.json"_s));
     colorPickerDisplayModeSync(temp.filePath(u"picker-a.json"_s),
                                temp.filePath(u"picker-b.json"_s));
+    cursorStrokePreviewSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
     rectangularSelectionSync(temp.filePath(u"rectangle-a.json"_s),
                              temp.filePath(u"rectangle-b.json"_s));
     copyAfterRecognitionPromptSync(temp.filePath(u"ocr-prompt-a.json"_s),

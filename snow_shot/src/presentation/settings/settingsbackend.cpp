@@ -1206,6 +1206,8 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::DrawingSettings().automaticallySelectNewlyCreatedElements();
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
         return storage::DrawingSettings().deleteTextAfterCursor();
+    case SettingsSwitchBinding::DrawingCursorStrokePreview:
+        return storage::DrawingSettings().cursorStrokePreview();
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
         return storage::DrawingSettings().rememberLastUsedTool();
     case SettingsSwitchBinding::DrawingSyncToolColors:
@@ -1460,6 +1462,9 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::DrawingDeleteTextAfterCursor) {
         return storage::DrawingSettings().setDeleteTextAfterCursor(value);
     }
+    if (binding == SettingsSwitchBinding::DrawingCursorStrokePreview) {
+        return storage::DrawingSettings().setCursorStrokePreview(value);
+    }
     if (binding == SettingsSwitchBinding::DrawingRememberLastUsedTool) {
         return storage::DrawingSettings().setRememberLastUsedTool(value);
     }
@@ -1675,6 +1680,7 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::LaunchAsAdministrator:
     case SettingsSwitchBinding::DrawingAutomaticallySelectNewlyCreatedElements:
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
+    case SettingsSwitchBinding::DrawingCursorStrokePreview:
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
     case SettingsSwitchBinding::DrawingSyncToolColors:
     case SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton:
@@ -3080,6 +3086,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
                 {QStringLiteral("drawing/delete_text_after_cursor"),
                  storage::ConfigurationSchema::defaultValue(
                      QStringLiteral("drawing/delete_text_after_cursor"))},
+                {QStringLiteral("drawing/cursor_stroke_preview"),
+                 storage::ConfigurationSchema::defaultValue(
+                     QStringLiteral("drawing/cursor_stroke_preview"))},
                 {QStringLiteral("drawing/remember_last_used_tool"),
                  storage::ConfigurationSchema::defaultValue(
                      QStringLiteral("drawing/remember_last_used_tool"))},

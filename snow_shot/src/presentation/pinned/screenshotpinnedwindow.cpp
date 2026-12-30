@@ -3,7 +3,7 @@
 #include "widgets/detail/window_modality.h"
 #include "snow_shot/presentation/screenshotmanualsave.h"
 #include "snow_shot/presentation/crosshaircursor.h"
-#include "snow_shot/presentation/canvastexteditingpreferences.h"
+#include "snow_shot/presentation/canvaspreferences.h"
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/screenshotmessageservice.h"
@@ -3451,8 +3451,8 @@ void ScreenshotPinnedWindow::createUi() {
             painter.restore();
             return true;
         });
+    snow_shot::presentation::bindCanvasPreferences(*m_canvas);
     snow_shot::presentation::configureCanvasCrosshairCursor(*m_canvas);
-    snow_shot::presentation::bindCanvasTextEditingPreferences(*m_canvas);
     m_canvas->setAttribute(Qt::WA_NativeWindow, false);
     m_canvas->setAttribute(Qt::WA_OpaquePaintEvent, false);
     m_canvas->setMinimumSize(1, 1);

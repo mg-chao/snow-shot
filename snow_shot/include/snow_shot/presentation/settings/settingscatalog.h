@@ -206,6 +206,7 @@ enum class SettingsSwitchBinding {
     LaunchAsAdministrator,
     DrawingAutomaticallySelectNewlyCreatedElements,
     DrawingDeleteTextAfterCursor,
+    DrawingCursorStrokePreview,
     DrawingRememberLastUsedTool,
     DrawingSyncToolColors,
     DrawingAlwaysShowFirstToolbarGroupButton,
