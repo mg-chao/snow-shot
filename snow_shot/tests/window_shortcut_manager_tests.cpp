@@ -379,6 +379,84 @@ void managerDestructionRetiresObserversBeforeItsState() {
             "manager destruction observers may destroy registered scopes and owners safely");
 }
 
+void localCommandsResolveOwnershipBeforeAvailability() {
+    using Context = snow_shot::shortcuts::LocalShortcutContext;
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    auto context = Context::ScreenshotMoving;
+    manager.setLocalShortcutContext(&window, [&] { return context; });
+    int prints = 0;
+    int arrows = 0;
+    bool enabled = true;
+    bool accepted = true;
+    auto print = binding(QStringLiteral("print"), Qt::Key_F6, 500, [&] {
+        ++prints;
+        return true;
+    });
+    const auto* printAction = snow_shot::shortcuts::localShortcut(u"screenshot_shortcuts/print");
+    print.autoRepeat = true;
+    auto arrow = binding(QStringLiteral("arrow"), Qt::Key_F6, 1, [&] {
+        ++arrows;
+        return accepted;
+    });
+    const auto* arrowAction = snow_shot::shortcuts::localShortcut(u"drawing_shortcuts/arrow");
+    arrow.canActivate = [&](const auto&) { return enabled; };
+    require(
+        !manager.addLocalBinding(&window, snow_shot::shortcuts::localShortcut(u"unknown"), print),
+        "an unknown local action cannot bypass ownership as a window command");
+    const auto printHandle = manager.addLocalBinding(&window, printAction, std::move(print));
+    require(printHandle && manager.addLocalBinding(&window, arrowAction, std::move(arrow)),
+            "register two commands with different owning contexts");
+    const auto press = [&] { sendKey(&window, QEvent::KeyPress, Qt::Key_F6); };
+    const auto release = [&] { sendKey(&window, QEvent::KeyRelease, Qt::Key_F6); };
+    press();
+    release();
+    require(prints == 1 && arrows == 0, "Move mode gives the shortcut to Print");
+    context = Context::ScreenshotEditing;
+    enabled = false;
+    press();
+    release();
+    require(prints == 1 && arrows == 0, "a disabled annotation still reserves its shortcut");
+    enabled = true;
+    accepted = false;
+    press();
+    release();
+    require(prints == 1 && arrows == 1, "a declined annotation must not print");
+    accepted = true;
+    press();
+    context = Context::ScreenshotMoving;
+    sendKey(&window, QEvent::KeyPress, Qt::Key_F6, Qt::NoModifier, true);
+    release();
+    require(prints == 1 && arrows == 2, "a held key cannot change commands across contexts");
+    press();
+    release();
+    require(prints == 2 && arrows == 2, "the next press follows the current context");
+
+    require(manager.removeBinding(printHandle), "release the Print shortcut");
+    window.show();
+    context = Context::PinnedView;
+    int closes = 0;
+    auto close = binding(QStringLiteral("close"), Qt::Key_F6, 1, [&] {
+        ++closes;
+        return true;
+    });
+    const auto* closeAction =
+        snow_shot::shortcuts::localShortcut(u"pin_to_screen_shortcuts/close_window");
+    close.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Release;
+    require(manager.addLocalBinding(&window, closeAction, std::move(close)),
+            "register the release command");
+    press();
+    context = Context::PinnedEditing;
+    release();
+    require(closes == 0 && arrows == 2,
+            "a pending release cannot close a pin or select a tool after entering edit mode");
+    context = Context::PinnedView;
+    press();
+    release();
+    require(closes == 1, "a fresh press and release in the same view must close the pin");
+}
+
 void priorityAndFallthroughAreDeterministic() {
     QWidget window;
     QWidget child(&window);
@@ -433,6 +511,30 @@ void priorityAndFallthroughAreDeterministic() {
     require(sendKey(&child, QEvent::KeyPress, Qt::Key_J) && firstEqualCount == 1 &&
                 secondEqualCount == 1,
             "equal-priority shortcuts must dispatch in registration order");
+}
+
+void heldActionsCancelInDispatchOrder() {
+    QWidget window;
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    QList<Qt::Key> cancelled;
+    const auto hold = [&](Qt::Key key, int priority) {
+        auto item = binding(QStringLiteral("hold"), key, priority, [] { return true; });
+        item.cancel = [&, key] { cancelled.append(key); };
+        item.release = [](const auto&) { return true; };
+        require(manager.addBinding(&window, std::move(item)) &&
+                    sendKey(&window, QEvent::KeyPress, key),
+                "arm a hold before rebuilding the binding index");
+    };
+    hold(Qt::Key_J, 100);
+    hold(Qt::Key_L, 200);
+    hold(Qt::Key_K, 200);
+    const auto suspension = manager.suspendInput();
+    require(cancelled == QList<Qt::Key>{Qt::Key_L, Qt::Key_K, Qt::Key_J},
+            "cancellation follows priority and registration order after index rebuilds");
+    manager.resumeInput(suspension);
+    for (const auto key : cancelled)
+        sendKey(&window, QEvent::KeyRelease, key);
 }
 
 void shiftedTabMatchesBacktabEvents() {
@@ -2451,7 +2553,9 @@ int main(int argc, char** argv) {
     interruptedInputLifecycleIsBalanced();
     finalResumeRecoversKeysObservedDuringSuspension();
     recoveredPressSurvivesCrossManagerFallthrough();
+    localCommandsResolveOwnershipBeforeAvailability();
     priorityAndFallthroughAreDeterministic();
+    heldActionsCancelInDispatchOrder();
     shiftedTabMatchesBacktabEvents();
     scopeRepeatUpdatesAndLifetimeAreEnforced();
     bindingsCanExplicitlyHandleTransientToolWindows();

@@ -6,6 +6,7 @@
 #include "snow_draw_qt/snow_canvas_types.h"
 #include "snow_shot/presentation/screenshotuipreferences.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 
 #include <QPoint>
 #include <QPointF>
@@ -135,6 +136,7 @@ class ScreenshotPresentationServices final {
     bool m_guidesRequested = false;
     bool m_pickerSuppressed = false;
     bool m_canvasColorSamplingActive = false;
+    std::optional<snow_shot::shortcuts::LocalShortcutContext> m_shortcutContext;
     std::optional<snow_shot::shortcuts::ShortcutBindingMap> m_configuredShortcuts;
     bool m_selectionToolbarHovered = false;
     bool m_selectionMovementActive = false;

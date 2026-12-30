@@ -2208,10 +2208,6 @@
             <translation>Autostart</translation>
         </message>
         <message>
-            <source>Available in all three windows. Enter also copies in the screenshot window</source>
-            <translation>Available in all three windows. Enter also copies in the screenshot window</translation>
-        </message>
-        <message>
             <source>Available in screenshots and Image editing</source>
             <translation>Available in screenshots and Image editing</translation>
         </message>
@@ -2410,6 +2406,10 @@
         <message>
             <source>Center right</source>
             <translation>Center right</translation>
+        </message>
+        <message>
+            <source>Change the shortcut for %1 or %2 before removing %3</source>
+            <translation>Change the shortcut for %1 or %2 before removing %3</translation>
         </message>
         <message>
             <source>Check automatically</source>
@@ -3328,10 +3328,6 @@
             <translation>Export recognition result as image</translation>
         </message>
         <message>
-            <source>Export recording content</source>
-            <translation>Export recording content</translation>
-        </message>
-        <message>
             <source>Export settings</source>
             <translation>Export settings</translation>
         </message>
@@ -3474,6 +3470,10 @@
         <message>
             <source>General</source>
             <translation>General</translation>
+        </message>
+        <message>
+            <source>General action shortcut</source>
+            <translation>General action shortcut</translation>
         </message>
         <message>
             <source>General actions</source>
@@ -3646,6 +3646,10 @@
         <message>
             <source>Image recognition</source>
             <translation>Image recognition</translation>
+        </message>
+        <message>
+            <source>Image recognition shortcut</source>
+            <translation>Image recognition shortcut</translation>
         </message>
         <message>
             <source>Image rendering</source>
@@ -5236,6 +5240,14 @@
             <translation>Set the zoom percentage levels used by the mouse wheel</translation>
         </message>
         <message>
+            <source>Set up to two shortcuts for this annotation action</source>
+            <translation>Set up to two shortcuts for this annotation action</translation>
+        </message>
+        <message>
+            <source>Set up to two shortcuts for this image recognition action</source>
+            <translation>Set up to two shortcuts for this image recognition action</translation>
+        </message>
+        <message>
             <source>Set up to two shortcuts for this pinned window action</source>
             <translation>Set up to two shortcuts for this pinned window action</translation>
         </message>
@@ -5246,10 +5258,6 @@
         <message>
             <source>Set up to two shortcuts for this screenshot action</source>
             <translation>Set up to two shortcuts for this screenshot action</translation>
-        </message>
-        <message>
-            <source>Set up to two shortcuts for this screenshot annotation tool</source>
-            <translation>Set up to two shortcuts for this screenshot annotation tool</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -5284,10 +5292,6 @@
             <translation>Shared image export settings for screenshot and pin-to-screen windows</translation>
         </message>
         <message>
-            <source>Shared shortcut</source>
-            <translation>Shared shortcut</translation>
-        </message>
-        <message>
             <source>Sharp</source>
             <translation>Sharp</translation>
         </message>
@@ -5298,10 +5302,6 @@
         <message>
             <source>Shortcut hint opacity</source>
             <translation>Shortcut hint opacity</translation>
-        </message>
-        <message>
-            <source>Shortcut keys for annotation tools</source>
-            <translation>Shortcut keys for annotation tools</translation>
         </message>
         <message>
             <source>Shortcut keys for image recognition tools</source>
@@ -5320,8 +5320,12 @@
             <translation>Shortcut keys for screenshot tools and selection</translation>
         </message>
         <message>
-            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
-            <translation>Shortcuts shared by Screenshots, Pin to screen and Image editing</translation>
+            <source>Shortcuts for actions available in multiple windows</source>
+            <translation>Shortcuts for actions available in multiple windows</translation>
+        </message>
+        <message>
+            <source>Shortcuts for drawing tools, Undo and Redo</source>
+            <translation>Shortcuts for drawing tools, Undo and Redo</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>
@@ -5622,6 +5626,10 @@
         <message>
             <source>Stitch selected images</source>
             <translation>Stitch selected images</translation>
+        </message>
+        <message>
+            <source>Stop recording</source>
+            <translation>Stop recording</translation>
         </message>
         <message>
             <source>Storage and privacy</source>
@@ -6324,13 +6332,17 @@
             <translation>%1 (%2 s)</translation>
         </message>
         <message>
+            <source>%1 shortcut</source>
+            <translation>%1 shortcut</translation>
+        </message>
+        <message>
             <source>%1: %2</source>
             <translation>%1: %2</translation>
         </message>
         <message>
-            <source>&lt;p&gt;Global shortcuts let you trigger configured actions at any time, from any application. If you only want to trigger an action within the screenshot window, configure it under %1 instead.&lt;/p&gt;</source>
+            <source>&lt;p&gt;Global shortcuts work in any app. To use shortcuts only in Snow Shot, configure %1.&lt;/p&gt;</source>
             <extracomment>%1 is a link to the Application shortcuts settings page.</extracomment>
-            <translation>&lt;p&gt;Global shortcuts let you trigger configured actions at any time, from any application. If you only want to trigger an action within the screenshot window, configure it under %1 instead.&lt;/p&gt;</translation>
+            <translation>&lt;p&gt;Global shortcuts work in any app. To use shortcuts only in Snow Shot, configure %1.&lt;/p&gt;</translation>
         </message>
         <message>
             <source>Already used by another application or action</source>
@@ -6339,6 +6351,10 @@
         <message>
             <source>Cancel</source>
             <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Could not save shortcuts. Check the assignments and try again</source>
+            <translation>Could not save shortcuts. Check the assignments and try again</translation>
         </message>
         <message>
             <source>Delay: %1 seconds</source>
@@ -6377,6 +6393,10 @@ Change the shortcut and try again</translation>
             <translation>Partially registered</translation>
         </message>
         <message>
+            <source>Reassign</source>
+            <translation>Reassign</translation>
+        </message>
+        <message>
             <source>Registered</source>
             <translation>Registered</translation>
         </message>
@@ -6391,10 +6411,6 @@ Change the shortcut and try again</translation>
         <message>
             <source>Set access key for "%1"</source>
             <translation>Set access key for "%1"</translation>
-        </message>
-        <message>
-            <source>Set shortcut for "%1"</source>
-            <translation>Set shortcut for "%1"</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable

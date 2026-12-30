@@ -71,7 +71,9 @@ class ScreenshotRegionTypeControl final : public QWidget {
                     this, [this](const QString& key, const QJsonValue& value) {
                         if (key == QStringLiteral("screenshot_selection/region_type"))
                             setType(screenshotRegionTypeFromId(value.toString()));
-                        else if (key == QStringLiteral("screenshot_shortcuts/next_selection_type"))
+                        else if (key ==
+                                 snow_shot::shortcuts::screenshotShortcut(u"next_selection_type")
+                                     ->key())
                             retranslate();
                     });
         if (m_floating) {

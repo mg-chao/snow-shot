@@ -50,10 +50,6 @@ SettingsFieldKind fieldKind(const SettingsItemPayload& payload) {
         payload);
 }
 
-QString localShortcutKey(SettingsLocalShortcutScope scope, const QString& shortcutId) {
-    return QString::number(static_cast<int>(scope)) + QLatin1Char('\x1f') + shortcutId;
-}
-
 QString providerName(const QString& providerId, int index) {
     const QString trimmed = providerId.trimmed();
     return trimmed.isEmpty() ? QStringLiteral("provider-%1").arg(index) : trimmed;
@@ -215,7 +211,6 @@ void SettingsRegistry::compile(const QVector<QString>& pageProviderIds,
     m_fieldIndexByFilePath.clear();
     m_fieldIndexByDirectoryPath.clear();
     m_fieldIndexByText.clear();
-    m_fieldIndexByLocalShortcut.clear();
     m_fieldIndexByGlobalMouseAction.clear();
     m_fieldIndexByAction.clear();
     m_fieldIndexByCustom.clear();
@@ -356,11 +351,6 @@ void SettingsRegistry::compile(const QVector<QString>& pageProviderIds,
                                                static_cast<int>(payload.shortcutAction),
                                                currentIndex, QStringLiteral("shortcut action"));
                         } else if constexpr (std::is_same_v<Payload,
-                                                            SettingsLocalShortcutDefinition>) {
-                            insertStringIndex(m_fieldIndexByLocalShortcut,
-                                              localShortcutKey(payload.scope, payload.shortcutId),
-                                              currentIndex, QStringLiteral("local shortcut"));
-                        } else if constexpr (std::is_same_v<Payload,
                                                             SettingsGlobalMouseActionDefinition>) {
                             insertIntegerIndex(m_fieldIndexByGlobalMouseAction,
                                                static_cast<int>(payload.action), currentIndex,
@@ -445,10 +435,10 @@ REGISTRY_INTEGER_LOOKUP(fieldForCustom, m_fieldIndexByCustom, SettingsCustomRend
 #undef REGISTRY_INTEGER_LOOKUP
 
 const SettingsFieldDescriptor*
-SettingsRegistry::fieldForLocalShortcut(SettingsLocalShortcutScope scope,
+SettingsRegistry::fieldForLocalShortcut(shortcuts::LocalShortcutCategory scope,
                                         const QString& shortcutId) const {
-    const auto found = m_fieldIndexByLocalShortcut.constFind(localShortcutKey(scope, shortcutId));
-    return found == m_fieldIndexByLocalShortcut.cend() ? nullptr : &m_fields.at(found.value());
+    const auto* field = fieldForConfigurationKey(shortcuts::localShortcutKey(scope, shortcutId));
+    return field && field->kind == SettingsFieldKind::LocalShortcut ? field : nullptr;
 }
 
 const QVector<SettingsPagePlan>& SettingsRegistry::pagePlans() const {

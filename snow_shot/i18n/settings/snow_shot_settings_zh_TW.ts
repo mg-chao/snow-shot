@@ -2208,10 +2208,6 @@
             <translation>開機自動啟動</translation>
         </message>
         <message>
-            <source>Available in all three windows. Enter also copies in the screenshot window</source>
-            <translation>適用於三個視窗。截圖視窗也可按 Enter 複製</translation>
-        </message>
-        <message>
             <source>Available in screenshots and Image editing</source>
             <translation>適用於截圖和影像編輯</translation>
         </message>
@@ -2410,6 +2406,10 @@
         <message>
             <source>Center right</source>
             <translation>右側置中</translation>
+        </message>
+        <message>
+            <source>Change the shortcut for %1 or %2 before removing %3</source>
+            <translation>移除 %3 前，請先變更「%1」或「%2」的快速鍵</translation>
         </message>
         <message>
             <source>Check automatically</source>
@@ -3328,10 +3328,6 @@
             <translation>將辨識結果匯出為影像</translation>
         </message>
         <message>
-            <source>Export recording content</source>
-            <translation>匯出錄製內容</translation>
-        </message>
-        <message>
             <source>Export settings</source>
             <translation>匯出設定</translation>
         </message>
@@ -3474,6 +3470,10 @@
         <message>
             <source>General</source>
             <translation>一般</translation>
+        </message>
+        <message>
+            <source>General action shortcut</source>
+            <translation>通用操作快速鍵</translation>
         </message>
         <message>
             <source>General actions</source>
@@ -3646,6 +3646,10 @@
         <message>
             <source>Image recognition</source>
             <translation>影像辨識</translation>
+        </message>
+        <message>
+            <source>Image recognition shortcut</source>
+            <translation>影像辨識快速鍵</translation>
         </message>
         <message>
             <source>Image rendering</source>
@@ -5236,6 +5240,14 @@
             <translation>設定滑鼠滾輪使用的縮放百分比級距</translation>
         </message>
         <message>
+            <source>Set up to two shortcuts for this annotation action</source>
+            <translation>為此標註操作設定最多兩個快速鍵</translation>
+        </message>
+        <message>
+            <source>Set up to two shortcuts for this image recognition action</source>
+            <translation>為此影像辨識操作設定最多兩個快速鍵</translation>
+        </message>
+        <message>
             <source>Set up to two shortcuts for this pinned window action</source>
             <translation>為此固定到螢幕視窗操作設定最多兩個快速鍵</translation>
         </message>
@@ -5246,10 +5258,6 @@
         <message>
             <source>Set up to two shortcuts for this screenshot action</source>
             <translation>為此截圖操作設定最多兩個快速鍵</translation>
-        </message>
-        <message>
-            <source>Set up to two shortcuts for this screenshot annotation tool</source>
-            <translation>為此截圖標註工具設定最多兩個快速鍵</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -5284,10 +5292,6 @@
             <translation>截圖視窗和固定到螢幕視窗共用的影像匯出設定</translation>
         </message>
         <message>
-            <source>Shared shortcut</source>
-            <translation>共用快速鍵</translation>
-        </message>
-        <message>
             <source>Sharp</source>
             <translation>銳利</translation>
         </message>
@@ -5298,10 +5302,6 @@
         <message>
             <source>Shortcut hint opacity</source>
             <translation>快速鍵提示不透明度</translation>
-        </message>
-        <message>
-            <source>Shortcut keys for annotation tools</source>
-            <translation>標註工具快速鍵</translation>
         </message>
         <message>
             <source>Shortcut keys for image recognition tools</source>
@@ -5320,8 +5320,12 @@
             <translation>截圖工具和選取區的快速鍵</translation>
         </message>
         <message>
-            <source>Shortcuts shared by Screenshots, Pin to screen and Image editing</source>
-            <translation>截圖、固定到螢幕和影像編輯共用的快速鍵</translation>
+            <source>Shortcuts for actions available in multiple windows</source>
+            <translation>可在多個視窗中使用的操作快速鍵</translation>
+        </message>
+        <message>
+            <source>Shortcuts for drawing tools, Undo and Redo</source>
+            <translation>繪圖工具、復原和重做的快速鍵</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>
@@ -5622,6 +5626,10 @@
         <message>
             <source>Stitch selected images</source>
             <translation>拼接選取的影像</translation>
+        </message>
+        <message>
+            <source>Stop recording</source>
+            <translation>停止錄製</translation>
         </message>
         <message>
             <source>Storage and privacy</source>
@@ -6324,13 +6332,17 @@
             <translation>%1（%2 秒）</translation>
         </message>
         <message>
+            <source>%1 shortcut</source>
+            <translation>%1快速鍵</translation>
+        </message>
+        <message>
             <source>%1: %2</source>
             <translation>%1：%2</translation>
         </message>
         <message>
-            <source>&lt;p&gt;Global shortcuts let you trigger configured actions at any time, from any application. If you only want to trigger an action within the screenshot window, configure it under %1 instead.&lt;/p&gt;</source>
+            <source>&lt;p&gt;Global shortcuts work in any app. To use shortcuts only in Snow Shot, configure %1.&lt;/p&gt;</source>
             <extracomment>%1 is a link to the Application shortcuts settings page.</extracomment>
-            <translation>&lt;p&gt;使用全域快速鍵可隨時在任何應用程式中執行已設定的操作。若只想在截圖視窗內執行操作，請至「%1」設定。&lt;/p&gt;</translation>
+            <translation>&lt;p&gt;全域快速鍵可在任何應用程式中使用。&lt;br/&gt;僅在 Snow Shot 內使用請設定「%1」&lt;/p&gt;</translation>
         </message>
         <message>
             <source>Already used by another application or action</source>
@@ -6339,6 +6351,10 @@
         <message>
             <source>Cancel</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>Could not save shortcuts. Check the assignments and try again</source>
+            <translation>無法儲存快速鍵。請檢查快速鍵指派後再試一次</translation>
         </message>
         <message>
             <source>Delay: %1 seconds</source>
@@ -6377,6 +6393,10 @@ Change the shortcut and try again</source>
             <translation>部分已註冊</translation>
         </message>
         <message>
+            <source>Reassign</source>
+            <translation>重新指派</translation>
+        </message>
+        <message>
             <source>Registered</source>
             <translation>已註冊</translation>
         </message>
@@ -6391,10 +6411,6 @@ Change the shortcut and try again</source>
         <message>
             <source>Set access key for "%1"</source>
             <translation>為「%1」設定存取鍵</translation>
-        </message>
-        <message>
-            <source>Set shortcut for "%1"</source>
-            <translation>為「%1」設定快速鍵</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable

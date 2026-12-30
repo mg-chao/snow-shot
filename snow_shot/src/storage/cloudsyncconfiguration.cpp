@@ -5,11 +5,12 @@
 #include "snow_shot/mouseoperations.h"
 
 #include "snow_shot/app/edition.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/storage/radialmenusettings.h"
-#include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/storage/shortcutmigration.h"
 
 #include <QFile>
@@ -162,10 +163,7 @@ bool cloudSettingSupported(const QString& key) {
 bool cloudSettingPlatformSpecific(const QString& key) {
     return key.startsWith(u"context_menu_shortcuts/") || mouse::isKey(key) ||
            key.startsWith(kGlobalShortcutPrefix) || key.startsWith(kGlobalMousePrefix) ||
-           key.startsWith(QStringLiteral("screenshot_shortcuts/")) ||
-           key.startsWith(QStringLiteral("drawing_shortcuts/")) ||
-           key.startsWith(QStringLiteral("pin_to_screen_shortcuts/")) ||
-           key.startsWith(QStringLiteral("screen_recording_shortcuts/"));
+           shortcuts::localShortcutCategory(key) != shortcuts::LocalShortcutCategory::Unknown;
 }
 
 bool cloudSettingLayout(const QString& key) {
@@ -304,12 +302,14 @@ bool cloudSettingShortcutChangesValid(const QMap<QString, QJsonValue>& current,
 QJsonObject migrateCloudSyncJournal(QJsonObject journal) {
     if (journal.value(QStringLiteral("version")).toInt() != 1)
         return journal;
+    constexpr auto source = shortcutMigration::Source::BeforeSharedShortcuts;
     const auto clean = [](QJsonValue value, bool bindings = false) -> QJsonValue {
         if (value.isArray()) {
-            auto keys = value.toArray();
-            for (auto i = keys.size(); i > 0; --i) {
-                if (shortcutMigration::retiredPinKey(keys.at(i - 1).toString()))
-                    keys.removeAt(i - 1);
+            QJsonArray keys;
+            for (const auto item : value.toArray()) {
+                const auto key = item.toString();
+                if (!shortcutMigration::retiredPinKey(key))
+                    keys.append(key);
             }
             return keys;
         }
@@ -317,10 +317,13 @@ QJsonObject migrateCloudSyncJournal(QJsonObject journal) {
             return value;
         auto object = value.toObject();
         for (const auto& key : object.keys()) {
-            if (shortcutMigration::retiredPinKey(key))
+            if (shortcutMigration::retiredPinKey(key)) {
                 object.remove(key);
-            else if (bindings)
-                object.insert(key, shortcutMigration::removeBuiltIns(key, object.value(key)));
+                continue;
+            }
+            if (bindings)
+                object.insert(key,
+                              shortcutMigration::removeBuiltIns(key, object.value(key), source));
         }
         return object;
     };
@@ -331,34 +334,37 @@ QJsonObject migrateCloudSyncJournal(QJsonObject journal) {
     auto profiles = journal.value(QStringLiteral("profiles")).toObject();
     for (auto it = profiles.begin(); it != profiles.end(); ++it) {
         auto profile = it.value().toObject();
-        for (const auto& key :
-             {QStringLiteral("confirmed"), QStringLiteral("sent"), QStringLiteral("local_only"),
-              QStringLiteral("deferred_bindings"), QStringLiteral("layout_edits")})
+        for (const auto& key : {QStringLiteral("confirmed"), QStringLiteral("sent"),
+                                QStringLiteral("local_only"), QStringLiteral("layout_edits")})
             profile.insert(key, clean(profile.value(key)));
-        const auto valuesKey = QStringLiteral("values");
-        const auto seed = QStringLiteral("seed");
         // Keep every non-reserved alias until profile restoration and sync can
         // resolve ownership separately for this device and for the server.
-        profile.insert(valuesKey, clean(profile.value(valuesKey), true));
-        profile.insert(seed, clean(profile.value(seed), true));
+        for (const auto& key : {QStringLiteral("values"), QStringLiteral("seed"),
+                                QStringLiteral("deferred_bindings")})
+            profile.insert(key, clean(profile.value(key), true));
         // Keep the original server base for conflict detection. Only rewrite unsent values.
         const auto pendingKey = QStringLiteral("pending");
         auto pending = clean(profile.value(pendingKey)).toObject();
         for (auto edit = pending.begin(); edit != pending.end(); ++edit) {
             const auto key = edit.key();
             auto item = edit.value().toObject();
-            auto operation = item.value(QStringLiteral("operation")).toObject();
-            const auto value = operation.value(QStringLiteral("value"));
-            if (!value.isArray())
-                continue;
-            const auto migrated = shortcutMigration::removeBuiltIns(key, value);
-            if (migrated == value)
-                continue;
-            operation.insert(QStringLiteral("op"), migrated.toArray().isEmpty()
-                                                       ? QStringLiteral("clear")
-                                                       : QStringLiteral("set"));
-            operation.insert(QStringLiteral("value"), migrated);
-            item.insert(QStringLiteral("operation"), operation);
+            const auto fallback = QStringLiteral("fallback");
+            if (item.contains(fallback))
+                item.insert(fallback,
+                            shortcutMigration::removeBuiltIns(key, item.value(fallback), source));
+            for (const auto& field :
+                 {QStringLiteral("operation"), QStringLiteral("shortcut_repair")}) {
+                auto operation = item.value(field).toObject();
+                const auto value = operation.value(QStringLiteral("value"));
+                const auto migrated = shortcutMigration::removeBuiltIns(key, value, source);
+                if (migrated == value)
+                    continue;
+                operation.insert(QStringLiteral("op"), migrated.toArray().isEmpty()
+                                                           ? QStringLiteral("clear")
+                                                           : QStringLiteral("set"));
+                operation.insert(QStringLiteral("value"), migrated);
+                item.insert(field, operation);
+            }
             edit.value() = item;
         }
         if (profile.contains(pendingKey))

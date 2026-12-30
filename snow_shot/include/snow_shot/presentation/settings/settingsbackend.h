@@ -226,15 +226,17 @@ class SettingsBackend : public QObject {
     [[nodiscard]] virtual bool applyShortcuts(GlobalShortcutAction action,
                                               const shortcuts::ShortcutBindingList& shortcuts) = 0;
     [[nodiscard]] virtual shortcuts::ShortcutBindingList
-    localShortcuts(SettingsLocalShortcutScope scope, const QString& shortcutId) const = 0;
+    localShortcuts(shortcuts::LocalShortcutCategory scope, const QString& shortcutId) const = 0;
     [[nodiscard]] virtual GlobalShortcutValidationResult
-    validateLocalShortcut(SettingsLocalShortcutScope scope, const QString& shortcutId,
+    validateLocalShortcut(shortcuts::LocalShortcutCategory scope, const QString& shortcutId,
                           const shortcuts::ShortcutBinding& shortcut) const = 0;
     [[nodiscard]] virtual bool
-    applyLocalShortcuts(SettingsLocalShortcutScope scope, const QString& shortcutId,
+    applyLocalShortcuts(shortcuts::LocalShortcutCategory scope, const QString& shortcutId,
                         const shortcuts::ShortcutBindingList& shortcuts) = 0;
-    [[nodiscard]] virtual bool
-    applyContextMenuShortcutBatch(const QMap<QString, QJsonValue>&) {
+    // A transfer must commit all releases and the target in one transaction.
+    [[nodiscard]] virtual bool applyShortcutTransfer(const QString& targetKey,
+                                                     const ShortcutEdit& edit) = 0;
+    [[nodiscard]] virtual bool applyContextMenuShortcutBatch(const QMap<QString, QJsonValue>&) {
         return false;
     }
     [[nodiscard]] virtual quint64 suspendGlobalShortcuts() {
@@ -404,13 +406,16 @@ class BuiltInSettingsBackend final : public SettingsBackend {
     [[nodiscard]] bool applyShortcuts(GlobalShortcutAction action,
                                       const shortcuts::ShortcutBindingList& shortcuts) override;
     [[nodiscard]] shortcuts::ShortcutBindingList
-    localShortcuts(SettingsLocalShortcutScope scope, const QString& shortcutId) const override;
+    localShortcuts(shortcuts::LocalShortcutCategory scope,
+                   const QString& shortcutId) const override;
     [[nodiscard]] GlobalShortcutValidationResult
-    validateLocalShortcut(SettingsLocalShortcutScope scope, const QString& shortcutId,
+    validateLocalShortcut(shortcuts::LocalShortcutCategory scope, const QString& shortcutId,
                           const shortcuts::ShortcutBinding& shortcut) const override;
     [[nodiscard]] bool
-    applyLocalShortcuts(SettingsLocalShortcutScope scope, const QString& shortcutId,
+    applyLocalShortcuts(shortcuts::LocalShortcutCategory scope, const QString& shortcutId,
                         const shortcuts::ShortcutBindingList& shortcuts) override;
+    [[nodiscard]] bool applyShortcutTransfer(const QString& targetKey,
+                                             const ShortcutEdit& edit) override;
     [[nodiscard]] bool
     applyContextMenuShortcutBatch(const QMap<QString, QJsonValue>& changes) override;
     [[nodiscard]] quint64 suspendGlobalShortcuts() override;

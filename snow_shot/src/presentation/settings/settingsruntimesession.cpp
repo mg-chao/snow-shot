@@ -73,6 +73,16 @@ QVariant shortcutListVariant(const shortcuts::ShortcutBindingList& bindings) {
     return QVariant::fromValue(bindings);
 }
 
+void acceptFieldValue(SettingsFieldState& state, QVariant value) {
+    state.acceptedValue = value;
+    state.draftValue = std::move(value);
+    state.dirty = false;
+    state.busy = false;
+    state.conflicted = false;
+    state.phase = SettingsWritePhase::Clean;
+    state.error.clear();
+}
+
 shortcuts::ShortcutBindingList shortcutListValue(const QVariant& value) {
     if (value.canConvert<shortcuts::ShortcutBindingList>()) {
         return value.value<shortcuts::ShortcutBindingList>();
@@ -343,13 +353,7 @@ bool SettingsRuntimeSession::submitDraftInternal(const QString& fieldId, const Q
         next.busy = true;
         next.phase = SettingsWritePhase::Pending;
     } else {
-        next.acceptedValue = current;
-        next.draftValue = current;
-        next.dirty = false;
-        next.busy = false;
-        next.conflicted = false;
-        next.phase = SettingsWritePhase::Clean;
-        next.error.clear();
+        acceptFieldValue(next, current);
         m_pendingWrites.remove(fieldId);
     }
     updateState(fieldId, next);
@@ -392,12 +396,7 @@ bool SettingsRuntimeSession::discard(const QString& fieldId) {
         retireWrite(fieldId, reset.value());
         m_pendingResets.erase(reset);
     }
-    next.draftValue = next.acceptedValue;
-    next.dirty = false;
-    next.busy = false;
-    next.conflicted = false;
-    next.phase = SettingsWritePhase::Clean;
-    next.error.clear();
+    acceptFieldValue(next, next.acceptedValue);
     ++next.revision;
     updateState(fieldId, next);
     refreshCommandStates();
@@ -686,13 +685,7 @@ void SettingsRuntimeSession::refreshField(const QString& fieldId,
             next.dirty = true;
             next.phase = SettingsWritePhase::Pending;
         } else if (matchesValue(*descriptor, external, operation.target)) {
-            next.acceptedValue = external;
-            next.draftValue = external;
-            next.dirty = false;
-            next.busy = false;
-            next.conflicted = false;
-            next.phase = SettingsWritePhase::Clean;
-            next.error.clear();
+            acceptFieldValue(next, external);
             m_pendingWrites.remove(fieldId);
         } else if (matchesValue(*descriptor, external, operation.baseline)) {
             // A completed operation that did not change the backend is a
@@ -740,13 +733,7 @@ void SettingsRuntimeSession::refreshField(const QString& fieldId,
             next.conflicted = false;
             next.phase = SettingsWritePhase::Pending;
         } else if (matchesValue(*descriptor, external, operation.target)) {
-            next.acceptedValue = external;
-            next.draftValue = external;
-            next.dirty = false;
-            next.busy = false;
-            next.conflicted = false;
-            next.phase = SettingsWritePhase::Clean;
-            next.error.clear();
+            acceptFieldValue(next, external);
             m_pendingResets.remove(fieldId);
         } else {
             next.acceptedValue = external;
@@ -973,7 +960,7 @@ SettingsRuntimeSession::descriptorForShortcut(GlobalShortcutAction action) const
 }
 
 const SettingsFieldDescriptor*
-SettingsRuntimeSession::descriptorForLocal(SettingsLocalShortcutScope scope,
+SettingsRuntimeSession::descriptorForLocal(shortcuts::LocalShortcutCategory scope,
                                            const QString& shortcutId) const {
     return m_registry.fieldForLocalShortcut(scope, shortcutId);
 }
@@ -1027,7 +1014,7 @@ QVariant SettingsRuntimeSession::readValue(const SettingsFieldDescriptor& descri
                     m_backend.shortcutState(payload.shortcutAction).shortcuts);
             } else if constexpr (std::is_same_v<Payload, SettingsLocalShortcutDefinition>) {
                 return shortcutListVariant(
-                    m_backend.localShortcuts(payload.scope, payload.shortcutId));
+                    m_backend.localShortcuts(payload.category, payload.shortcutId));
             } else if constexpr (std::is_same_v<Payload, SettingsMouseOperationDefinition>) {
                 return mouse::encode(m_backend.mouseBindings().get(payload.action));
             } else if constexpr (std::is_same_v<Payload, SettingsGlobalMouseActionDefinition>) {
@@ -1129,7 +1116,7 @@ bool SettingsRuntimeSession::writeValue(const SettingsFieldDescriptor& descripto
             } else if constexpr (std::is_same_v<Payload, SettingsShortcutActionDefinition>) {
                 return m_backend.applyShortcuts(payload.shortcutAction, shortcutListValue(value));
             } else if constexpr (std::is_same_v<Payload, SettingsLocalShortcutDefinition>) {
-                return m_backend.applyLocalShortcuts(payload.scope, payload.shortcutId,
+                return m_backend.applyLocalShortcuts(payload.category, payload.shortcutId,
                                                      shortcutListValue(value));
             } else if constexpr (std::is_same_v<Payload, SettingsMouseOperationDefinition>) {
                 const auto binding = mouse::decode(QJsonValue::fromVariant(value));
@@ -1430,6 +1417,11 @@ void SettingsRuntimeSession::updateState(const QString& fieldId, const SettingsF
     if (found != m_states.cend() && found.value() == next) {
         return;
     }
+    if (m_draftShortcuts) {
+        const auto* descriptor = descriptorFor(fieldId);
+        if (descriptor && descriptor->kind == SettingsFieldKind::LocalShortcut)
+            m_draftShortcuts.reset();
+    }
     m_states.insert(fieldId, next);
     emit fieldChanged(fieldId, next);
 }
@@ -1671,6 +1663,52 @@ SettingsRuntimeSession::validateShortcut(GlobalShortcutAction action,
     return m_backend.validateShortcut(action, shortcut);
 }
 
+bool SettingsRuntimeSession::commitShortcutEdit(const QString& fieldId, const ShortcutEdit& edit) {
+    const auto* target = descriptorFor(fieldId);
+    if (!target || !target->definition)
+        return false;
+    const auto& payload = target->definition->payload;
+    const auto* global = std::get_if<SettingsShortcutActionDefinition>(&payload);
+    const auto* local = std::get_if<SettingsLocalShortcutDefinition>(&payload);
+    if (!global && !local)
+        return false;
+    if (edit.reassignments.isEmpty()) {
+        return global ? applyShortcuts(global->shortcutAction, edit.bindings)
+                      : applyLocalShortcuts(local->category, local->shortcutId, edit.bindings);
+    }
+
+    QStringList affected{fieldId};
+    for (const auto& transfer : edit.reassignments) {
+        const auto* source = shortcutConflictField(transfer.owner);
+        if (!source || source->kind != target->kind || source == target)
+            return false;
+        if (!affected.contains(source->id))
+            affected.append(source->id);
+    }
+    for (const auto& id : affected) {
+        const auto current = state(id);
+        if (!current.enabled || current.busy || current.conflicted)
+            return false;
+    }
+    const auto revision = state(fieldId).revision;
+    if (!m_backend.applyShortcutTransfer(target->configurationKey, edit))
+        return false;
+    // The target was explicitly committed. An ordinary refresh deliberately
+    // preserves rejected drafts, which is only appropriate for the sources.
+    auto next = state(fieldId);
+    if (next.revision == revision) {
+        acceptFieldValue(next, readValue(*target));
+        forgetRetiredTarget(*target, next.acceptedValue);
+        ++next.revision;
+        updateState(fieldId, next);
+    }
+    for (const auto& id : affected)
+        if (id != fieldId)
+            refreshField(id);
+    refreshCommandStates();
+    return true;
+}
+
 bool SettingsRuntimeSession::applyShortcuts(GlobalShortcutAction action,
                                             const shortcuts::ShortcutBindingList& shortcuts) {
     const auto* descriptor = descriptorForShortcut(action);
@@ -1678,7 +1716,7 @@ bool SettingsRuntimeSession::applyShortcuts(GlobalShortcutAction action,
 }
 
 shortcuts::ShortcutBindingList
-SettingsRuntimeSession::localShortcuts(SettingsLocalShortcutScope scope,
+SettingsRuntimeSession::localShortcuts(shortcuts::LocalShortcutCategory scope,
                                        const QString& shortcutId) const {
     const auto* descriptor = descriptorForLocal(scope, shortcutId);
     return descriptor != nullptr ? shortcutListValue(state(descriptor->id).draftValue)
@@ -1686,17 +1724,58 @@ SettingsRuntimeSession::localShortcuts(SettingsLocalShortcutScope scope,
 }
 
 GlobalShortcutValidationResult
-SettingsRuntimeSession::validateLocalShortcut(SettingsLocalShortcutScope scope,
+SettingsRuntimeSession::validateLocalShortcut(shortcuts::LocalShortcutCategory scope,
                                               const QString& shortcutId,
                                               const shortcuts::ShortcutBinding& shortcut) const {
     return m_backend.validateLocalShortcut(scope, shortcutId, shortcut);
 }
 
-bool SettingsRuntimeSession::applyLocalShortcuts(SettingsLocalShortcutScope scope,
+const shortcuts::LocalShortcutIndex& SettingsRuntimeSession::draftShortcutIndex() const {
+    if (!m_draftShortcuts) {
+        shortcuts::LocalShortcutIndex::Assignments assignments;
+        for (const auto& field : m_registry.fields()) {
+            if (field.kind == SettingsFieldKind::LocalShortcut) {
+                if (const auto* action = shortcuts::localShortcut(field.configurationKey))
+                    assignments.insert(action, shortcutListValue(state(field.id).draftValue));
+            }
+        }
+        m_draftShortcuts.emplace(std::move(assignments));
+    }
+    return *m_draftShortcuts;
+}
+
+std::optional<ShortcutRemovalConflict> SettingsRuntimeSession::localShortcutRemovalConflict(
+    const QString& key, const shortcuts::ShortcutBindingList& next) const {
+    const auto* action = shortcuts::localShortcut(key);
+    if (!action)
+        return {};
+    const auto& index = draftShortcutIndex();
+    const auto retained = shortcuts::resolveShortcuts(next);
+    for (const auto& binding : index.bindings(*action)) {
+        const auto chord = shortcuts::resolveShortcut(binding);
+        if (!chord.valid() || retained.contains(chord))
+            continue;
+        auto actions = index.actionsForChord(chord);
+        actions.removeAll(action);
+        if (actions.size() < 2)
+            continue;
+        const auto result = shortcuts::resolveLocalShortcutOwners(chord, std::move(actions));
+        if (!result.conflict)
+            continue;
+        const auto* first = m_registry.fieldForConfigurationKey(result.conflict->first->key());
+        const auto* second = m_registry.fieldForConfigurationKey(result.conflict->second->key());
+        if (first && first->definition && second && second->definition)
+            return ShortcutRemovalConflict{first->definition->title, second->definition->title,
+                                           binding};
+    }
+    return {};
+}
+
+bool SettingsRuntimeSession::applyLocalShortcuts(shortcuts::LocalShortcutCategory scope,
                                                  const QString& shortcutId,
                                                  const shortcuts::ShortcutBindingList& shortcuts) {
     const auto* descriptor = descriptorForLocal(scope, shortcutId);
-    if (descriptor != nullptr && scope == SettingsLocalShortcutScope::WindowsContextMenu) {
+    if (descriptor != nullptr && scope == shortcuts::LocalShortcutCategory::WindowsContextMenu) {
         if (shortcuts.size() > 1)
             return false;
         shortcuts::ShortcutBindingList canonical;

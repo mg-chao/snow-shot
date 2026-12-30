@@ -19,6 +19,7 @@
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
 #include "snow_shot/presentation/screenshotshortcuthints.h"
 #include "snow_shot/presentation/screenshottoolbarpresenter.h"
+#include "snow_shot/presentation/screenshottoolbarwindow.h"
 #include "snow_shot/presentation/screenshottoolbarpresentationstatefactory.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -374,7 +375,7 @@ void ScreenshotPresentationServices::reloadConfiguredShortcuts() {
         m_configuredShortcuts.reset();
         return;
     }
-    m_configuredShortcuts = snow_shot::storage::ScreenshotShortcutSettings().activeShortcuts();
+    m_shortcutContext.reset();
     if (m_state->initialized)
         updateOverlayState();
 }
@@ -506,10 +507,16 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
     ScreenshotShortcutHintContext hints{m_context.interaction.activeTool(),
                                         m_context.interaction.mode(),
                                         m_context.quickSelectionDisabledTools};
-    hints.configuredShortcuts = m_configuredShortcuts;
     hints.smartSelectionEnabled = m_context.intelligentSelection.smartSelectionEnabled();
     hints.multiRegionEditing = m_context.interaction.canEditSelectionProperties() &&
                                m_context.selection.multiRegionEditing();
+    const auto context = toolbar.shortcutContext;
+    if (m_shortcutContext != context &&
+        snow_shot::storage::ApplicationStorage::instance().isInitialized()) {
+        m_configuredShortcuts = snow_shot::storage::visibleLocalShortcuts(context);
+        m_shortcutContext = context;
+    }
+    hints.configuredShortcuts = m_configuredShortcuts;
     hints.regionOperationActive = m_context.selection.regionOperationActive();
     hints.regionConstructionActive = m_context.selection.constructionActive();
     const bool firstSelection =
@@ -1128,6 +1135,10 @@ ScreenshotToolbarPresentationState ScreenshotPresentationServices::toolbarPresen
     const ScreenshotSelectionViewport& viewport) const {
     auto state = makeScreenshotToolbarPresentationState(m_context.interaction, m_context.selection,
                                                         viewport);
+    const auto* toolbar = m_context.overlayCoordinator.toolbar();
+    const auto* palette = toolbar ? toolbar->palette() : nullptr;
+    state.shortcutContext = m_context.interaction.shortcutContext(
+        m_context.selection.multiRegionEditing(), palette && palette->toolOptionsShortcutContext());
     state.selectionDisplayUnit = m_uiPreferences.selectionDisplayUnit;
     return state;
 }

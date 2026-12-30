@@ -24,7 +24,7 @@ void require(bool condition, const char* message) {
 void snapShortcutPersistsValidatesAndResets(const QString& configurationPath) {
     snow_shot::presentation::GlobalShortcutManager manager;
     settings::BuiltInSettingsBackend backend(manager);
-    constexpr auto scope = settings::SettingsLocalShortcutScope::Screenshot;
+    constexpr auto scope = snow_shot::shortcuts::LocalShortcutCategory::Screenshot;
     const QString id = QStringLiteral("selection_aspect_ratio_snap");
     const QString key = QStringLiteral("screenshot_shortcuts/") + id;
     const auto defaults = backend.localShortcuts(scope, id);

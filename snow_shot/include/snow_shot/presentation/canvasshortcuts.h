@@ -48,18 +48,20 @@ class CanvasShortcuts final : public QObject {
         for (auto it = bindings.history.cbegin(); it != bindings.history.cend(); ++it) {
             Manager::Binding binding;
             binding.id = QStringLiteral("canvas.history.") + it.key();
-            binding.priority = Manager::StandardPriority::ScreenshotShortcut;
+            const auto* action =
+                shortcuts::localShortcut(shortcuts::LocalShortcutCategory::Annotation, it.key());
             binding.shortcuts = shortcuts::resolveShortcuts(it.value());
             binding.canActivate = enabled;
             binding.activate = [activate = actions.history, id = it.key()](const Context&) {
                 return activate(id);
             };
-            m_history.insert(it.key(), manager.addBinding(this, std::move(binding)));
+            m_history.insert(it.key(), manager.addLocalBinding(this, action, std::move(binding)));
         }
         for (auto it = bindings.drawing.cbegin(); it != bindings.drawing.cend(); ++it) {
             Manager::Binding binding;
             binding.id = QStringLiteral("canvas.drawing.") + it.key();
-            binding.priority = Manager::StandardPriority::DrawingShortcut;
+            const auto* action =
+                shortcuts::localShortcut(shortcuts::LocalShortcutCategory::Annotation, it.key());
             binding.shortcuts = shortcuts::resolveShortcuts(it.value());
             binding.canActivate = [enabled, available = actions.toolEnabled,
                                    id = it.key()](const Context& context) {
@@ -71,7 +73,7 @@ class CanvasShortcuts final : public QObject {
             binding.activate = [activate = actions.tool, id = it.key()](const Context&) {
                 return activate(id);
             };
-            m_drawing.insert(it.key(), manager.addBinding(this, std::move(binding)));
+            m_drawing.insert(it.key(), manager.addLocalBinding(this, action, std::move(binding)));
         }
     }
 

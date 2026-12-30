@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTE_H
 
 #include "snow_shot/presentation/recordingkeyboardoptions.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/imageeditingmode.h"
 #include "snow_shot/imagecropeffect.h"
@@ -392,9 +393,12 @@ class ScreenshotToolPalette final : public QWidget,
     bool recordingExportSettingsVisible() const;
     void setActiveTool(Tool tool);
     void refreshShortcutTooltips();
+    void setScreenshotShortcutContext(snow_shot::shortcuts::LocalShortcutContext context);
     void setGlobalCanvasClickThrough(bool enabled);
     void setGlobalCanvasLaserPointer(bool enabled);
     [[nodiscard]] static std::optional<Tool> drawingShortcutTool(const QString& toolId);
+    [[nodiscard]] bool toolOptionsShortcutContext() const;
+    [[nodiscard]] snow_shot::shortcuts::LocalShortcutContext recordingShortcutContext() const;
     [[nodiscard]] bool canActivateDrawingShortcut(const QString& toolId) const;
     [[nodiscard]] bool canActivateScreenshotShortcut(const QString& actionId);
     [[nodiscard]] bool activateDrawingShortcut(const QString& toolId);
@@ -1054,6 +1058,7 @@ class ScreenshotToolPalette final : public QWidget,
     QWidget* m_brushEraserStyleControlsWidget = nullptr;
     QWidget* m_watermarkStyleControlsWidget = nullptr;
     QWidget* m_activeStyleControlsWidget = nullptr;
+    QPointer<adqt::widgets::AdRadioButtonGroup> m_activeAnnotationOptions;
     snow_shot::presentation::ImageCropControls* m_cropControls = nullptr;
     std::optional<Tool> m_activeStyleTool;
     QVector<StyleEditorBinding> m_styleEditorBindings;

@@ -1142,11 +1142,12 @@ void canvasHistoryShortcuts(QApplication& app) {
         press(canvas, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
         require(canvas->canvasWatermarkConfig().text == edited.text,
                 "Ctrl+Shift+Z must redo the edit immediately after reassignment");
-        require(drawing.setArrow({QStringLiteral("Ctrl+F11")}),
-                "an ordinary tool can share a custom history shortcut");
+        const auto previousTool = canvas->canvasTool();
+        require(!drawing.setArrow({QStringLiteral("Ctrl+F11")}) && drawing.arrow() == originalArrow,
+                "an Arrow binding that can never beat Redo must be rejected");
         press(canvas, Qt::Key_F11, Qt::ControlModifier);
-        require(canvas->canvasTool() == SnowCanvasTool::Arrow && drawing.setArrow(originalArrow),
-                "unavailable Redo still falls through to an ordinary drawing tool");
+        require(canvas->canvasTool() == previousTool,
+                "unavailable Redo must leave the current tool selected");
         require(settings.setShortcuts(QStringLiteral("undo"), {QStringLiteral("Ctrl+Shift+C")}) &&
                     settings.setShortcuts(QStringLiteral("redo"), {QStringLiteral("Ctrl+Alt+Z")}),
                 "assign modified copy and undo keys while the canvas is open");

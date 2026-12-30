@@ -10,6 +10,7 @@
 #include "snow_shot/texttranslationconfiguration.h"
 #endif
 #include "snow_shot/shortcuts/shortcutbinding.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/selectiontransitionanimation.h"
 #include "snow_shot/storage/recordingareahistory.h"
 
@@ -286,28 +287,17 @@ class DrawingSettings final {
     bool setAlwaysShowFirstToolbarGroupButton(bool enabled) const;
 };
 
+[[nodiscard]] const QStringList& localShortcutIds(shortcuts::LocalShortcutCategory category);
+[[nodiscard]] shortcuts::ShortcutBindingList localShortcutBindings(const QString& key);
+// Host action IDs are unique within a context. Keep only the aliases this host can display.
+[[nodiscard]] shortcuts::ShortcutBindingMap
+visibleLocalShortcuts(shortcuts::LocalShortcutContext context);
+
 // Applies partial updates across local shortcut scopes in one commit. Each affected
 // scope is validated against its complete resulting assignment before any values change.
 [[nodiscard]] bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values);
 [[nodiscard]] bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values,
                                                 ConfigurationWriteOrigin origin);
-struct LocalShortcutValidation {
-    enum class Failure { None, Invalid, AlreadyInUse };
-    Failure failure = Failure::None;
-    QString conflictKey;
-
-    [[nodiscard]] bool valid() const {
-        return failure == Failure::None;
-    }
-};
-
-enum class LocalShortcutValidationScope { ChangedValues, EditedGroups };
-
-[[nodiscard]] bool isReservedLocalShortcut(QStringView key,
-                                           const shortcuts::ShortcutBinding& binding);
-[[nodiscard]] LocalShortcutValidation validateLocalShortcutChanges(
-    const QMap<QString, QJsonValue>& current, const QMap<QString, QJsonValue>& changes,
-    LocalShortcutValidationScope scope = LocalShortcutValidationScope::ChangedValues);
 
 // Keeps the shared color and per-tool appearance preferences consistent in one commit.
 // Also accepts drawing section reset values; disabling materializes the current color.
@@ -345,9 +335,9 @@ class ScreenshotShortcutSettings final {
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,
                       const shortcuts::ShortcutBindingList& bindings) const;
-    // Only the screenshot window adds the built-in Enter binding to Copy.
-    [[nodiscard]] shortcuts::ShortcutBindingList activeShortcutsFor(const QString& id) const;
+    // Only the screenshot window adds an unassigned Enter to Copy.
     [[nodiscard]] shortcuts::ShortcutBindingMap activeShortcuts() const;
+    [[nodiscard]] static bool affectsActiveShortcuts(QStringView key);
     [[nodiscard]] shortcuts::ShortcutBindingMap allShortcuts() const;
     bool setAllShortcutsAtomic(const shortcuts::ShortcutBindingMap& shortcutsByAction) const;
 };
@@ -369,12 +359,7 @@ class DrawingShortcutSettings final {
     bool setAllShortcutsAtomic(const shortcuts::ShortcutBindingMap& shortcutsByTool) const;
 };
 
-// Resolve conflicts after restoring settings from disk, an archive or the cloud.
-// Only conflicting alternatives are removed. Explicit edits use validation instead.
-[[nodiscard]] QMap<QString, QJsonValue>
-displacedPinShortcuts(const QMap<QString, QJsonValue>& values);
-
-// Effective canvas bindings. Saved assignments remain available to the settings editor.
+// Register every configured alias. Ownership can change without re-registering a window.
 struct CanvasShortcutBindings {
     shortcuts::ShortcutBindingMap history;
     shortcuts::ShortcutBindingMap drawing;
@@ -388,18 +373,10 @@ struct PinnedEditorShortcutBindings {
 
 [[nodiscard]] PinnedEditorShortcutBindings pinnedEditorShortcuts();
 
-enum class PinnedShortcutMode { View, Edit, Playback };
-
-// Window and editor bindings are resolved together so exclusive chords have a
-// single owner. In view mode the editor maps are empty.
-struct PinnedShortcutBindings {
-    shortcuts::ShortcutBindingMap window;
-    PinnedEditorShortcutBindings editor;
-};
-
 class PinToScreenShortcutSettings final {
   public:
-    [[nodiscard]] PinnedShortcutBindings activeShortcuts(PinnedShortcutMode mode) const;
+    [[nodiscard]] shortcuts::ShortcutBindingMap
+    windowShortcuts(shortcuts::LocalShortcutContext context) const;
     [[nodiscard]] shortcuts::ShortcutBindingList shortcuts(const QString& actionId) const;
     bool setShortcuts(const QString& actionId,
                       const shortcuts::ShortcutBindingList& bindings) const;

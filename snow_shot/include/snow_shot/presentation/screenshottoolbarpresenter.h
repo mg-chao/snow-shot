@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLBARPRESENTER_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLBARPRESENTER_H
 
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/screenshotselectionaspectratio.h"
 #include "snow_shot/image/screenshotregiongeometry.h"
@@ -21,6 +22,8 @@ class ScreenshotGeometryMapper;
 class ScreenshotOverlayCoordinator;
 
 struct ScreenshotToolbarPresentationState {
+    snow_shot::shortcuts::LocalShortcutContext shortcutContext =
+        snow_shot::shortcuts::LocalShortcutContext::ScreenshotMoving;
     ScreenshotSelectionDisplayUnit selectionDisplayUnit = kDefaultScreenshotSelectionDisplayUnit;
     QRect selectionPixels;
     QRectF selectionCanvas;

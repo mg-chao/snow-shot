@@ -24,11 +24,13 @@
 #include "snow_shot/storage/capturehistorytypes.h"
 #include "snow_shot/storage/persistedselectioncodec.h"
 #include "snow_shot/storage/recordingareahistory.h"
+#include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "windowmemorykeys_p.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/shortcuts/localshortcutcontext.h"
+#include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/shortcuts/menuaccesskey.h"
 #include "snow_shot/shortcuts/screenshotregiontypeshortcut.h"
 #include "snow_draw_engine.h"
@@ -1837,20 +1839,18 @@ bool shortcutConfigurationKey(const QString& key) {
     if (key == QStringLiteral("global_shortcuts/fullscreen_disable_scope"))
         return false;
     return key.startsWith(QStringLiteral("global_shortcuts/")) ||
-           key.startsWith(QStringLiteral("drawing_shortcuts/")) ||
-           key.startsWith(QStringLiteral("screenshot_shortcuts/")) ||
-           key.startsWith(QStringLiteral("screen_recording_shortcuts/")) ||
-           key.startsWith(QStringLiteral("pin_to_screen_shortcuts/"));
+           shortcuts::isApplicationShortcut(key);
 }
 
-QJsonArray shortcutDefaults(const QString& key, const QJsonValue& value) {
-    return snow_shot::shortcuts::shortcutBindingsToJson(
-        snow_shot::shortcuts::shortcutBindingsFromJson(
-            value, true, -1, nullptr, nullptr,
-            key == QStringLiteral("screenshot_shortcuts/toggle_guides"),
-            key.startsWith(QStringLiteral("global_shortcuts/"))
-                ? snow_shot::shortcuts::ShortcutPolicy::Native
-                : snow_shot::shortcuts::ShortcutPolicy::Application));
+shortcuts::ShortcutBindingList parseShortcutBindings(const ConfigurationSchemaEntry& entry,
+                                                     const QJsonValue& value, bool* valid = nullptr,
+                                                     bool* changed = nullptr) {
+    const auto policy = entry.key.startsWith(u"global_shortcuts/")
+                            ? shortcuts::ShortcutPolicy::Native
+                            : shortcuts::ShortcutPolicy::Application;
+    return shortcuts::shortcutBindingsFromJson(value, shortcuts::allowsModifierOnlyShift(entry.key),
+                                               entry.maximumListItems, valid, changed,
+                                               shortcuts::allowsModifierOnlyAlt(entry.key), policy);
 }
 
 #ifdef Q_OS_MACOS
@@ -1889,7 +1889,8 @@ QVector<ConfigurationSchemaEntry> buildEntries() {
             continue;
         }
         entry.valueKind = ConfigurationValueKind::ShortcutList;
-        entry.defaultValue = shortcutDefaults(entry.key, entry.defaultValue);
+        entry.defaultValue =
+            shortcuts::shortcutBindingsToJson(parseShortcutBindings(entry, entry.defaultValue));
     }
 #ifdef Q_OS_MACOS
     const auto replaceDefault = [&result](const QString& key, const QJsonArray& value) {
@@ -2014,8 +2015,9 @@ ConfigurationNormalization normalizeShortcuts(const QString& key, const QJsonVal
         unmapped == ConfigurationSchema::UnmappedShortcuts::Reject &&
         std::ranges::any_of(bindings, shortcuts::isUnmappedPortableShortcut))
         return {};
-    if (std::ranges::any_of(
-            bindings, [&](const auto& binding) { return isReservedLocalShortcut(key, binding); }))
+    if (std::ranges::any_of(bindings, [&](const auto& binding) {
+            return shortcuts::isReservedPaste(key, binding);
+        }))
         return {};
     return {shortcuts::shortcutBindingsToJson(bindings), valid, changed};
 }
@@ -2752,17 +2754,7 @@ shortcuts::ShortcutBindingList ConfigurationSchema::shortcutBindings(const QStri
             *changed = false;
         return {};
     }
-    const auto policy = key.startsWith(u"global_shortcuts/")
-                            ? shortcuts::ShortcutPolicy::Native
-                            : shortcuts::ShortcutPolicy::Application;
-    return shortcuts::shortcutBindingsFromJson(
-        value, allowsModifierOnlyShift(key), setting->maximumListItems, valid, changed,
-        key == u"screenshot_shortcuts/toggle_guides", policy);
-}
-
-bool ConfigurationSchema::allowsModifierOnlyShift(const QString& key) {
-    return key.startsWith(QStringLiteral("screenshot_shortcuts/")) ||
-           key.startsWith(QStringLiteral("screen_recording_shortcuts/"));
+    return parseShortcutBindings(*setting, value, valid, changed);
 }
 
 bool ConfigurationSchema::parseIntegerVersion(const QJsonValue& value, int* version) {
@@ -2798,7 +2790,7 @@ void migratePinnedOcrShortcut(QMap<QString, QJsonValue>& values) {
     QMap<QString, QJsonValue> otherShortcuts;
     for (const auto& entry : ConfigurationSchema::entries()) {
         if (entry.valueKind != ConfigurationValueKind::ShortcutList || entry.key == key ||
-            shortcuts::localShortcutOverlap(key, entry.key) == shortcuts::ShortcutOverlap::None)
+            !shortcuts::localShortcut(entry.key))
             continue;
         const auto stored =
             ConfigurationSchema::normalize(entry.key, values.value(entry.key), restore);
@@ -2869,7 +2861,7 @@ ConfigurationSchema::migrateLegacyValues(QMap<QString, QJsonValue> values, int v
             values.insert(newKey, values.value(oldKey));
         values.remove(oldKey);
     }
-    shortcutMigration::migrate(values, explicitlyMigrated);
+    shortcutMigration::migrate(values, version, explicitlyMigrated);
     repairOcrCopyShortcut(values);
     migratePinnedOcrShortcut(values);
     mouse::migrate(values);

@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/shortcutupdates.h"
+#include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/presentation/canvasshortcuts.h"
 #include "snow_shot/presentation/screenrecordingshortcutcontroller.h"
 #include "snow_shot/presentation/windowcloseshortcut.h"
@@ -7,7 +8,6 @@
 #include "widgets/select.h"
 
 #include <QKeyEvent>
-#include <QKeySequence>
 
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
@@ -20,6 +20,9 @@
 ScreenRecordingShortcutController::ScreenRecordingShortcutController(
     ScreenRecordingAreaWindow& area, ScreenRecordingToolbarWindow& toolbar, QObject* parent)
     : QObject(parent), m_area(&area), m_toolbar(&toolbar), m_shortcutManager(this) {
+    m_shortcutManager.setLocalShortcutContext(toolbar.palette(), [palette = toolbar.palette()] {
+        return palette->recordingShortcutContext();
+    });
     m_shortcutManager.addScopeWindow(&area);
     m_shortcutManager.addScopeWindow(&toolbar);
 #ifdef Q_OS_MACOS
@@ -34,7 +37,7 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
 
     ShortcutManager::Binding selectScreen;
     selectScreen.id = QStringLiteral("recording.select_current_screen");
-    selectScreen.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::SelectAll);
+    selectScreen.shortcuts = snow_shot::shortcuts::selectCurrentScreenShortcuts();
     selectScreen.priority = ShortcutManager::StandardPriority::WindowCommand;
     selectScreen.canActivate = [this](const auto& context) {
         return m_selectCurrentScreen && canChangeArea(context);
@@ -70,7 +73,8 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
         if (action.key() == QStringLiteral("end_recording")) {
             binding.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Release;
         }
-        binding.priority = ShortcutManager::StandardPriority::WindowCommand;
+        const auto* command = snow_shot::shortcuts::localShortcut(
+            snow_shot::shortcuts::LocalShortcutCategory::ScreenRecording, action.key());
         binding.canActivate = [this, actionId = action.key(), areaHistory](const auto& context) {
             if (areaHistory)
                 return canChangeArea(context);
@@ -88,8 +92,8 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
             return m_toolbar->palette()->activateRecordingShortcut(actionId);
         };
         binding.shortcuts = snow_shot::shortcuts::resolveShortcuts(action.value());
-        m_recordingBindings.insert(action.key(),
-                                   m_shortcutManager.addBinding(this, std::move(binding)));
+        m_recordingBindings.insert(
+            action.key(), m_shortcutManager.addLocalBinding(this, command, std::move(binding)));
     }
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     snow_shot::presentation::observeShortcutChanges(

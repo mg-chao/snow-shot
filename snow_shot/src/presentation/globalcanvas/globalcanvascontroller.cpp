@@ -690,6 +690,10 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
         return false;
     }
     void registerShortcuts() {
+        shortcuts.setLocalShortcutContext(this, [this] {
+            using Context = snow_shot::shortcuts::LocalShortcutContext;
+            return Context{Context::GlobalCanvas, palette->toolOptionsShortcutContext()};
+        });
 #ifdef Q_OS_MACOS
         auto closeBinding = standardCloseBinding(QStringLiteral("global-canvas.close"));
         closeBinding.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Release;
