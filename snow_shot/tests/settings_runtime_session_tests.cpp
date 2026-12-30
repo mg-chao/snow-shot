@@ -436,8 +436,12 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
         if (m_resetHistoryPending) {
             m_status.historyPolicyUpdating = true;
         }
-        if (reset == settings::SettingsSectionReset::GlobalMouse) {
-            m_globalMouseCombinations.clear();
+        const auto& registry = settings::builtInSettingsRegistry();
+        for (const int index : registry.fieldsForReset(reset)) {
+            const auto& field = registry.fields().at(index);
+            if (const auto* mouse = std::get_if<settings::SettingsGlobalMouseActionDefinition>(
+                    &field.definition->payload))
+                m_globalMouseCombinations.remove(static_cast<int>(mouse->action));
         }
         settings::SettingsResetResult result(true);
         result.fields = m_resetFieldResults;
@@ -1638,6 +1642,12 @@ void globalMouseCombinationsUseTypedStateAndRejectDuplicates() {
                 rejectedState.draftValue.value<Combination>() == rejected &&
                 rejectedState.error == QStringLiteral("rejected"),
             "global mouse persistence failures must use normal field error state");
+    require(session.reset(settings::SettingsSectionReset::GlobalMouseOther) &&
+                session.globalMouseCombination(Action::RadialMenu).isUnset() &&
+                session.state(globalMouseFieldId(actions[0])).phase ==
+                    settings::SettingsWritePhase::Rejected &&
+                session.globalMouseCombination(actions[0]) == rejected,
+            "resetting Other must preserve a failed Screenshot draft");
     const auto* owner = session.globalMouseCombinationOwner(actions[1], multi);
     require(owner && owner->id == globalMouseFieldId(actions[0]) &&
                 !session.clearBinding(owner->id) &&
@@ -1645,13 +1655,20 @@ void globalMouseCombinationsUseTypedStateAndRejectDuplicates() {
                 session.globalMouseCombinationOwner(actions[1], multi) == owner,
             "a rejected unregister keeps the assigned owner visible and the conflict active");
 
-    require(session.reset(settings::SettingsSectionReset::GlobalMouse),
-            "the Global mouse reset must be accepted");
+    const auto copyId = globalMouseFieldId(Action::ScreenshotCopy);
+    backend.setMode(copyId, WriteMode::Pending);
+    require(session.applyGlobalMouseCombination(Action::ScreenshotCopy, {}) &&
+                session.state(copyId).busy,
+            "start clearing a gesture before resetting the section");
+    require(session.reset(settings::SettingsSectionReset::GlobalMouseScreenshot),
+            "the Screenshot mouse reset must be accepted");
+    backend.complete(copyId);
+    flushEvents();
     for (const Action action : actions) {
         const settings::SettingsFieldState state = session.state(globalMouseFieldId(action));
         require(session.globalMouseCombination(action).isUnset() && !state.dirty && !state.busy &&
                     state.phase == settings::SettingsWritePhase::Clean,
-                "reset must clear every global mouse field and retire failed drafts");
+                "resetting both sections must clear their bindings and retire failed drafts");
     }
 }
 

@@ -369,6 +369,11 @@ elseif(APPLE)
     target_link_libraries(snow_shot_crosshair_cursor PRIVATE
         "-framework AppKit" "-framework CoreGraphics")
 endif()
+snow_shot_register_source_capability(crosshair_cursor
+    FULL_TARGET snow_shot_crosshair_cursor MINI_TARGET snow_shot_crosshair_cursor)
+snow_shot_source_requires(crosshair_cursor SOURCES
+    src/presentation/overlay/screenshotoverlaywindow.cpp
+    src/presentation/ocr/screenshotrecognitionwindow.cpp)
 
 # OpenCV's contrib wechat_qrcode module backs in-process QR recognition and
 # objdetect's cv::barcode detector covers EAN/UPC 1-D symbologies; text
@@ -767,6 +772,7 @@ set(SNOW_SHOT_STORAGE_SOURCES
     include/snow_shot/storage/configurationstore.h
     include/snow_shot/platform/applicationpath.h
     include/snow_shot/storage/configurationschema.h
+    include/snow_shot/storage/drawingcursor.h
     include/snow_shot/storage/exportfilename.h
     include/snow_shot/storage/timevariables.h
     include/snow_shot/storage/persistedselectioncodec.h
@@ -900,6 +906,21 @@ target_link_libraries(snow_shot_storage PUBLIC
     Qt6::Core
     Qt6::Gui
 )
+
+add_library(snow_shot_canvas_preferences STATIC
+    include/snow_shot/presentation/canvaspreferences.h
+    src/presentation/core/canvaspreferences.cpp)
+target_include_directories(snow_shot_canvas_preferences PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(snow_shot_canvas_preferences PRIVATE
+    snow_shot_storage snow_shot_crosshair_cursor snow_draw_qt)
+snow_shot_register_source_capability(canvas_preferences
+    FULL_TARGET snow_shot_canvas_preferences MINI_TARGET snow_shot_canvas_preferences_mini)
+snow_shot_source_requires(canvas_preferences SOURCES
+    src/presentation/overlay/screenshotoverlaywindow.cpp
+    src/presentation/globalcanvas/globalcanvascontroller.cpp
+    src/presentation/imageediting/imageeditingcanvas.cpp
+    src/presentation/pinned/screenshotpinnedwindow.cpp
+    src/presentation/recording/screenrecordingareawindow.cpp)
 
 add_library(snow_shot_translation STATIC
     include/snow_shot/app/accountsessionservice.h
@@ -10828,11 +10849,20 @@ if(SNOW_SHOT_BUILD_TESTS)
     snow_shot_import_offscreen_platform(snow-shot-cloud-settings-sync-tests)
     add_test(NAME snow-shot-cloud-settings-sync-tests
         COMMAND snow-shot-cloud-settings-sync-tests -platform offscreen)
+    add_test(NAME snow-shot-drawing-cursor-sync-tests
+        COMMAND snow-shot-cloud-settings-sync-tests --drawing-cursor-only -platform offscreen)
     add_test(NAME snow-shot-color-picker-display-mode-sync-tests
         COMMAND snow-shot-cloud-settings-sync-tests --color-picker-display-mode-only -platform offscreen)
+    add_test(NAME snow-shot-global-mouse-sync-tests
+        COMMAND snow-shot-cloud-settings-sync-tests --global-mouse-only -platform offscreen)
+    add_test(NAME snow-shot-global-shortcut-reset-sync-tests
+        COMMAND snow-shot-cloud-settings-sync-tests --global-shortcut-reset-only -platform offscreen)
     set_tests_properties(snow-shot-cloud-settings-sync-tests snow-shot-color-picker-display-mode-sync-tests
+        snow-shot-drawing-cursor-sync-tests snow-shot-global-mouse-sync-tests
+        snow-shot-global-shortcut-reset-sync-tests
         PROPERTIES LABELS unit TIMEOUT 45
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
+    set_tests_properties(snow-shot-cloud-settings-sync-tests PROPERTIES TIMEOUT 120)
     if(WIN32)
         add_test(NAME snow-shot-cloud-settings-sync-explorer-upgrade-tests
             COMMAND snow-shot-cloud-settings-sync-tests -platform offscreen --explorer-upgrade)
@@ -15025,9 +15055,6 @@ foreach(_snow_target IN LISTS _snow_readout_consumers)
     get_target_property(_snow_sources ${_snow_target} SOURCES)
     if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|savepreviewcanvas|overlaywindow|originalimagepreviewwindow|recognitionwindow)|recordingeffectpreview|imageeditingcanvas)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_canvas_status_readout)
-    endif()
-    if("${_snow_sources}" MATCHES "(screenshot(pinnedwindow|overlaywindow|recognitionwindow)|globalcanvascontroller|screenrecordingareawindow|imageeditingcanvas)\\.cpp")
-        target_link_libraries(${_snow_target} PRIVATE snow_shot_crosshair_cursor)
     endif()
     if("${_snow_sources}" MATCHES "(globalcanvascontroller|recordingeffectpreview)\\.cpp")
         target_link_libraries(${_snow_target} PRIVATE snow_shot_recording_effects_source)

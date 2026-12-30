@@ -279,8 +279,6 @@ class DrawingSettings final {
     bool setQuickSelectionDisabledTools(const QStringList& tools) const;
     [[nodiscard]] bool deleteTextAfterCursor() const;
     bool setDeleteTextAfterCursor(bool enabled) const;
-    [[nodiscard]] bool cursorStrokePreview() const;
-    bool setCursorStrokePreview(bool enabled) const;
     [[nodiscard]] bool rememberLastUsedTool() const;
     bool setRememberLastUsedTool(bool enabled) const;
     [[nodiscard]] bool alwaysShowFirstToolbarGroupButton() const;
@@ -292,6 +290,16 @@ class DrawingSettings final {
 // Host action IDs are unique within a context. Keep only the aliases this host can display.
 [[nodiscard]] shortcuts::ShortcutBindingMap
 visibleLocalShortcuts(shortcuts::LocalShortcutContext context);
+
+struct GlobalMouseConflict {
+    QString key;
+    QString ownerKey;
+};
+
+// Compare normalized gestures after the whole batch, including releases and swaps.
+[[nodiscard]] std::optional<GlobalMouseConflict>
+globalMouseConflict(const QMap<QString, QJsonValue>& current,
+                    const QMap<QString, QJsonValue>& changes);
 
 // Applies partial updates across local shortcut scopes in one commit. Each affected
 // scope is validated against its complete resulting assignment before any values change.

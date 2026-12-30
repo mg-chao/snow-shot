@@ -2320,6 +2320,10 @@
             <translation>画笔马赛克</translation>
         </message>
         <message>
+            <source>Brush tip style preview</source>
+            <translation>笔尖样式预览</translation>
+        </message>
+        <message>
             <source>Button size</source>
             <translation>按钮大小</translation>
         </message>
@@ -2450,6 +2454,10 @@
         <message>
             <source>Choose how the area behind recognized text is filled</source>
             <translation>选择识别文字后方区域的填充方式</translation>
+        </message>
+        <message>
+            <source>Choose how the cursor previews the active tool's stroke</source>
+            <translation>选择光标如何预览当前工具的描边</translation>
         </message>
         <message>
             <source>Choose how the dragged selection border follows the mouse while resizing</source>
@@ -2900,16 +2908,16 @@
             <translation>崩溃报告</translation>
         </message>
         <message>
+            <source>Crosshair cursor type</source>
+            <translation>十字光标类型</translation>
+        </message>
+        <message>
             <source>Current monitor</source>
             <translation>当前显示器</translation>
         </message>
         <message>
             <source>Cursor guide line color</source>
             <translation>光标辅助线颜色</translation>
-        </message>
-        <message>
-            <source>Cursor stroke preview</source>
-            <translation>光标描边预览</translation>
         </message>
         <message>
             <source>Custom AI models</source>
@@ -4436,6 +4444,10 @@
             <translation>固定到屏幕窗口快捷键</translation>
         </message>
         <message>
+            <source>Plain</source>
+            <translation>普通</translation>
+        </message>
+        <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>循环播放保存的 GIF、APNG 和 WebP 录制文件</translation>
         </message>
@@ -5416,10 +5428,6 @@
             <translation>在新建的固定到屏幕窗口中显示边框</translation>
         </message>
         <message>
-            <source>Show the current stroke width and color beside the crosshair</source>
-            <translation>在十字光标旁显示当前描边的宽度和颜色</translation>
-        </message>
-        <message>
             <source>Show the floating toolbar on the desktop</source>
             <translation>在桌面上显示悬浮工具栏</translation>
         </message>
@@ -5654,6 +5662,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>描边颜色预设</translation>
+        </message>
+        <message>
+            <source>Stroke style preview</source>
+            <translation>描边样式预览</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>

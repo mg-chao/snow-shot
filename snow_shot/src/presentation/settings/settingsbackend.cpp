@@ -27,6 +27,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/drawingcursor.h"
 #include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/windowmemorysettings.h"
@@ -665,6 +666,11 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::ScreenshotUiSettings().toolbarTooltipDelay();
     case SettingsSelectBinding::SelectionTransitionAnimation:
         return static_cast<int>(storage::ScreenshotUiSettings().selectionTransitionAnimation());
+    case SettingsSelectBinding::DrawingCursorMode:
+        return storage::ApplicationStorage::instance()
+            .configuration()
+            .value(storage::drawing_cursor::configurationKey())
+            .toString();
     case SettingsSelectBinding::OcrFillStyle:
         return storage::ApplicationStorage::instance()
             .configuration()
@@ -947,6 +953,9 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::ScreenshotUiSettings().setToolbarSize(value.toString());
     case SettingsSelectBinding::ToolbarTooltipDelay:
         return storage::ScreenshotUiSettings().setToolbarTooltipDelay(value.toString());
+    case SettingsSelectBinding::DrawingCursorMode:
+        return storage::ApplicationStorage::instance().configuration().setValue(
+            storage::drawing_cursor::configurationKey(), QJsonValue::fromVariant(value));
     case SettingsSelectBinding::SelectionTransitionAnimation: {
         const auto normalized = storage::ConfigurationSchema::normalize(
             QStringLiteral("screenshot_ui/selection_transition_animation"),
@@ -1196,8 +1205,6 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
         return storage::DrawingSettings().automaticallySelectNewlyCreatedElements();
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
         return storage::DrawingSettings().deleteTextAfterCursor();
-    case SettingsSwitchBinding::DrawingCursorStrokePreview:
-        return storage::DrawingSettings().cursorStrokePreview();
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
         return storage::DrawingSettings().rememberLastUsedTool();
     case SettingsSwitchBinding::DrawingSyncToolColors:
@@ -1452,9 +1459,6 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     if (binding == SettingsSwitchBinding::DrawingDeleteTextAfterCursor) {
         return storage::DrawingSettings().setDeleteTextAfterCursor(value);
     }
-    if (binding == SettingsSwitchBinding::DrawingCursorStrokePreview) {
-        return storage::DrawingSettings().setCursorStrokePreview(value);
-    }
     if (binding == SettingsSwitchBinding::DrawingRememberLastUsedTool) {
         return storage::DrawingSettings().setRememberLastUsedTool(value);
     }
@@ -1670,7 +1674,6 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::LaunchAsAdministrator:
     case SettingsSwitchBinding::DrawingAutomaticallySelectNewlyCreatedElements:
     case SettingsSwitchBinding::DrawingDeleteTextAfterCursor:
-    case SettingsSwitchBinding::DrawingCursorStrokePreview:
     case SettingsSwitchBinding::DrawingRememberLastUsedTool:
     case SettingsSwitchBinding::DrawingSyncToolColors:
     case SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton:
@@ -2877,7 +2880,10 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
 #endif
     auto& resetConfiguration = storage::ApplicationStorage::instance().configuration();
     const auto resetValues = [&resetConfiguration](const QMap<QString, QJsonValue>& values) {
-        return resetConfiguration.setValues(values, storage::ConfigurationWriteOrigin::Reset);
+        SettingsResetResult result(false);
+        result.defaultAccepted = resetConfiguration.setValues(
+            values, storage::ConfigurationWriteOrigin::Reset, &result.displacedConfigurationKeys);
+        return result;
     };
     const auto resetKeys = [&resetConfiguration,
                             &resetValues](std::initializer_list<const char*> keys,
@@ -2906,6 +2912,13 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
+    case SettingsSectionReset::ScreenshotShortcuts:
+        return resetKeys({"screenshot/delay_seconds"}, sectionDefaults(reset));
+    case SettingsSectionReset::OtherShortcuts:
+    case SettingsSectionReset::GlobalPinToScreenShortcuts:
+    case SettingsSectionReset::GlobalMouseScreenshot:
+    case SettingsSectionReset::GlobalMouseScreenRecording:
+    case SettingsSectionReset::GlobalMouseOther:
     case SettingsSectionReset::ScreenshotOutput:
     case SettingsSectionReset::Translation:
     case SettingsSectionReset::Tray:
@@ -2962,43 +2975,6 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         }
         return resetValues(defaults);
     }
-    case SettingsSectionReset::ScreenshotShortcuts:
-        return resetKeys(
-            {"global_shortcuts/screenshot", "global_shortcuts/screenshot_delay",
-             "global_shortcuts/screenshot_fixed", "global_shortcuts/screenshot_ocr",
-             "global_shortcuts/screenshot_ocr_copy", "global_shortcuts/screenshot_translation",
-             "global_shortcuts/screenshot_scrolling", "global_shortcuts/screenshot_copy",
-             "global_shortcuts/screenshot_save", "global_shortcuts/screenshot_quick_save",
-             "global_shortcuts/screenshot_pin_window_to_screen",
-             "global_shortcuts/screenshot_full_screen",
-             "global_shortcuts/screenshot_focused_window",
-             "global_shortcuts/screenshot_repeat_last_capture",
-             "global_shortcuts/open_capture_history", "screenshot/delay_seconds"});
-    case SettingsSectionReset::GlobalMouse: {
-        QMap<QString, QJsonValue> values;
-        for (const auto& setting : globalMouseActionSettings) {
-            const QString key(setting.key);
-            if (storage::ConfigurationSchema::contains(key))
-                values.insert(key, storage::ConfigurationSchema::defaultValue(key));
-        }
-        return resetValues(values);
-    }
-    case SettingsSectionReset::OtherShortcuts:
-        return resetKeys(
-            {"global_shortcuts/radial_menu", "global_shortcuts/global_canvas",
-             "global_shortcuts/stitch_selected_images", "global_shortcuts/split_selected_images",
-             "global_shortcuts/edit_selected_images", "global_shortcuts/compress_selected_images",
-             "global_shortcuts/translate_selected_text",
-             "global_shortcuts/toggle_window_under_cursor_always_on_top",
-             "global_shortcuts/toggle_global_hotkeys", "global_shortcuts/toggle_global_mouse",
-             "global_shortcuts/toggle_disable_on_focused_fullscreen_window"});
-    case SettingsSectionReset::GlobalPinToScreenShortcuts:
-        return resetKeys({"global_shortcuts/pin_clipboard_content",
-                          "global_shortcuts/restore_last_closed_windows",
-                          "global_shortcuts/hide_show_all_windows",
-                          "global_shortcuts/pin_selected_files",
-                          "global_shortcuts/switch_window_group",
-                          "global_shortcuts/open_pin_to_screen_management"});
     case SettingsSectionReset::GeneralSettings:
         return resetKeys({"interface/theme_mode", "interface/theme_primary_color",
                           "interface/app_font", "interface/app_font_size"});
@@ -3131,43 +3107,14 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screenshot_toolbar/layout"))},
         });
-    case SettingsSectionReset::DrawingQuickSelection:
-        return storage::setDrawingStyleValues(
-            {
-                {QStringLiteral("drawing/sync_tool_colors"), false},
-                {QStringLiteral("drawing/shared_tool_color"), QString()},
-                {QStringLiteral("screenshot/stroke_color_presets"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("screenshot/stroke_color_presets"))},
-                {QStringLiteral("screenshot/fill_color_presets"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("screenshot/fill_color_presets"))},
-                {QStringLiteral("screenshot/highlight_color_presets"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("screenshot/highlight_color_presets"))},
-                {QStringLiteral("drawing/automatically_select_newly_created_elements"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/automatically_select_newly_created_elements"))},
-                {QStringLiteral("drawing/automatic_selection_excluded_tools"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/automatic_selection_excluded_tools"))},
-                {QStringLiteral("drawing/quick_selection_disabled_tools"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/quick_selection_disabled_tools"))},
-                {QStringLiteral("drawing/delete_text_after_cursor"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/delete_text_after_cursor"))},
-                {QStringLiteral("drawing/cursor_stroke_preview"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/cursor_stroke_preview"))},
-                {QStringLiteral("drawing/remember_last_used_tool"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/remember_last_used_tool"))},
-                {QStringLiteral("drawing/always_show_first_toolbar_group_button"),
-                 storage::ConfigurationSchema::defaultValue(
-                     QStringLiteral("drawing/always_show_first_toolbar_group_button"))},
-            },
-            storage::ConfigurationWriteOrigin::Reset);
+    case SettingsSectionReset::AnnotationTools: {
+        auto defaults = sectionDefaults(reset);
+        // The remembered shared color is internal and has no catalog field.
+        const auto sharedColor = QStringLiteral("drawing/shared_tool_color");
+        defaults.insert(sharedColor, resetConfiguration.defaultValue(sharedColor));
+        return storage::setDrawingStyleValues(std::move(defaults),
+                                              storage::ConfigurationWriteOrigin::Reset);
+    }
     case SettingsSectionReset::PinTextStyle:
     case SettingsSectionReset::PinImageRendering:
         return resetValues(sectionDefaults(reset));
@@ -3524,7 +3471,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         if (priorityApplied && changePowerQoS)
             runtimeAccepted = platform::windows::applyProcessPowerQoS(defaultPowerQoS.toString());
 #endif
-        const bool accepted = runtimeAccepted && resetValues(defaults);
+        const bool accepted = runtimeAccepted && resetValues(defaults).success();
         if (accepted) {
             emit synchronized();
         } else {
@@ -3539,7 +3486,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
 #endif
     }
     case SettingsSectionReset::TextRecognition: {
-        const bool accepted = resetValues({
+        const auto result = resetValues({
             {QStringLiteral("text_recognition/resident_process"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("text_recognition/resident_process"))},
@@ -3552,10 +3499,10 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("text_recognition/text_detection_processing"))},
         });
-        if (accepted) {
+        if (result.success()) {
             emit synchronized();
         }
-        return accepted;
+        return result;
     }
     case SettingsSectionReset::None:
         return true;

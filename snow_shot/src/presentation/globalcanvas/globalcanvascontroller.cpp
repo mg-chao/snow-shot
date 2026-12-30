@@ -1,9 +1,9 @@
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/presentation/canvasshortcuts.h"
 #include "snow_shot/presentation/canvaspreferences.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "snow_shot/presentation/globalcanvascontroller.h"
-#include "snow_shot/presentation/crosshaircursor.h"
 #include "globalcanvasplatform.h"
 #include "../recording/recordingeffectssource.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
@@ -89,7 +89,6 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
           tools(std::make_unique<ScreenshotFloatingToolPaletteWindow>(canvasOptions())),
           shortcuts(this) {
         bindCanvasPreferences(*drawing);
-        configureCanvasCrosshairCursor(*drawing);
 #ifdef Q_OS_MACOS
         setWindowFlag(Qt::NoDropShadowWindowHint);
 #endif

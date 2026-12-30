@@ -83,8 +83,11 @@ class ConfigurationStore final : public QObject {
 
     bool setValue(const QString& key, const QJsonValue& value,
                   ConfigurationWriteOrigin origin = ConfigurationWriteOrigin::Explicit);
+    // A reset can also release bindings outside the input map. Report only keys
+    // displaced by this transaction, even when other writes are pending delivery.
     bool setValues(const QMap<QString, QJsonValue>& values,
-                   ConfigurationWriteOrigin origin = ConfigurationWriteOrigin::Explicit);
+                   ConfigurationWriteOrigin origin = ConfigurationWriteOrigin::Explicit,
+                   QStringList* displacedKeys = nullptr);
     [[nodiscard]] QJsonObject cloudSyncState() const;
     // Keep sync metadata and downloaded preferences in the same atomic file write.
     bool setCloudSyncState(const QJsonObject& state,
@@ -122,7 +125,7 @@ class ConfigurationStore final : public QObject {
     enum class JournalSnapshot { Current, OnNextFlush, Scheduled };
     void materializeCloudSyncJournal();
     bool setValuesImpl(const QMap<QString, QJsonValue>& values, ConfigurationWriteOrigin origin,
-                       const QJsonObject* cloudSyncState);
+                       const QJsonObject* cloudSyncState, QStringList* displacedKeys);
     [[nodiscard]] shortcuts::ShortcutBindingList shortcutBindingsLocked(const QString& key) const;
     void load();
     void scheduleFlush();

@@ -40,7 +40,7 @@ void automaticSelectionDefaultsPersistsAndResets(const QString& configurationPat
     storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
     require(reloaded.value(key).toBool(),
             "the enabled automatic selection preference must survive reload");
-    require(backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
+    require(backend.resetSection(settings::SettingsSectionReset::AnnotationTools) &&
                 !backend.switchValue(binding) &&
                 !storage::DrawingSettings().automaticallySelectNewlyCreatedElements(),
             "resetting annotation settings must disable automatic selection");
@@ -70,7 +70,7 @@ void automaticSelectionExclusionsPersistAndReset(const QString& configurationPat
     require(backend.applyMultiSelectValue(binding, {}) &&
                 backend.multiSelectValue(binding).isEmpty(),
             "the dropdown must allow clearing every exclusion");
-    require(backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
+    require(backend.resetSection(settings::SettingsSectionReset::AnnotationTools) &&
                 backend.multiSelectValue(binding) == defaults,
             "Drawing reset must restore the default exclusions");
 }
@@ -92,7 +92,7 @@ void deleteTextAfterCursorDefaultsPersistsAndResets(const QString& configuration
     storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
     require(!reloaded.value(key).toBool(),
             "the disabled forward Delete preference must survive reload");
-    require(backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
+    require(backend.resetSection(settings::SettingsSectionReset::AnnotationTools) &&
                 backend.switchValue(binding) && storage::DrawingSettings().deleteTextAfterCursor(),
             "resetting annotation settings must restore forward Delete");
 }
@@ -140,7 +140,7 @@ void rememberLastUsedToolDefaultsPersistsAndResets(const QString& configurationP
     require(storage::ScreenshotToolbarSettings().setLastDrawingTool(QStringLiteral("shape")) &&
                 storage::ScreenshotToolbarSettings().lastDrawingTool() == QStringLiteral("shape"),
             "the remembered drawing tool must round-trip through the toolbar settings");
-    require(backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
+    require(backend.resetSection(settings::SettingsSectionReset::AnnotationTools) &&
                 !backend.switchValue(binding) && !storage::DrawingSettings().rememberLastUsedTool(),
             "resetting the Drawing function settings must restore the default disabled switch");
 }
@@ -163,7 +163,7 @@ void firstToolbarGroupButtonDefaultsPersistsAndResets(const QString& configurati
     storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
     require(reloaded.value(key).toBool(),
             "the first toolbar group button preference must survive a configuration reload");
-    require(backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
+    require(backend.resetSection(settings::SettingsSectionReset::AnnotationTools) &&
                 !backend.switchValue(binding) &&
                 !storage::DrawingSettings().alwaysShowFirstToolbarGroupButton(),
             "resetting annotation settings must disable the first toolbar group button preference");

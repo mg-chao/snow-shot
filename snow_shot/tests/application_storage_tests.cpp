@@ -1746,6 +1746,22 @@ void globalMouseCombinationSchemaIsStrictAndPersistent() {
     storage::ConfigurationStore reloaded(roundTripPath, true, true, 60000);
     require(reloaded.value(key) == savedCombination,
             "a valid global mouse combination must round-trip through storage");
+    const auto recording = QStringLiteral("global_mouse/screen_recording");
+    const auto menu = QStringLiteral("global_mouse/radial_menu");
+    const auto before = reloaded.snapshot();
+    const auto revision = reloaded.revision();
+    const QMap<QString, QJsonValue> duplicate{{recording, normalizedMulti.value},
+                                              {menu, normalizedMulti.value}};
+    require(!storage::cloudSettingShortcutChangesValid({}, duplicate) &&
+                !reloaded.setValues({{recording, multi}, {menu, normalizedMulti.value}}) &&
+                reloaded.snapshot() == before && reloaded.revision() == revision,
+            "two new actions cannot claim the same normalized gesture in a batch");
+    const QMap<QString, QJsonValue> transfer{{key, QJsonObject{}}, {recording, savedCombination}};
+    require(storage::cloudSettingShortcutChangesValid(before, transfer) &&
+                reloaded.setValues(transfer) && reloaded.value(recording) == savedCombination &&
+                reloaded.value(key) == QJsonObject{} &&
+                reloaded.setValues({{key, savedCombination}, {recording, QJsonObject{}}}),
+            "a gesture may move between actions in either order within one transaction");
     require(reloaded.setValue(key, QJsonObject{}) && reloaded.flushNow().success,
             "a default binding must be explicitly clearable");
     storage::ConfigurationStore cleared(roundTripPath, true, true, 60000);

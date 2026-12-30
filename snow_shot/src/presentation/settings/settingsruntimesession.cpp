@@ -403,7 +403,8 @@ bool SettingsRuntimeSession::discard(const QString& fieldId) {
     return true;
 }
 
-bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup) {
+bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup,
+                                   QStringList* displacedFieldIds) {
     const QVector<int>& indexes = m_registry.fieldsForReset(resetGroup);
     QHash<QString, SettingsFieldState> beforeStates;
     beforeStates.reserve(indexes.size());
@@ -416,6 +417,18 @@ bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup) {
     }
     const storage::StorageStatus beforeStatus = storageStatus();
     const SettingsResetResult result = m_backend.resetSectionWithResults(resetGroup);
+    // A second edit can arrive before the queued refresh. Treat displaced bindings
+    // as external changes so unrelated drafts and pending writes survive the reset.
+    if (displacedFieldIds)
+        displacedFieldIds->clear();
+    for (const auto& key : result.displacedConfigurationKeys) {
+        const auto* field = m_registry.fieldForConfigurationKey(key);
+        if (!field || field->reset == resetGroup)
+            continue;
+        refreshField(field->id);
+        if (displacedFieldIds)
+            displacedFieldIds->append(field->id);
+    }
     for (int index : indexes) {
         if (index < 0 || index >= m_registry.fields().size()) {
             continue;
@@ -1830,16 +1843,10 @@ const SettingsFieldDescriptor* SettingsRuntimeSession::globalMouseCombinationOwn
     if (combination.isUnset() || !globalMouseBinding(action, combination)) {
         return nullptr;
     }
-    for (const SettingsFieldDescriptor& descriptor : m_registry.fields()) {
-        const auto* definition =
-            descriptor.definition != nullptr
-                ? std::get_if<SettingsGlobalMouseActionDefinition>(&descriptor.definition->payload)
-                : nullptr;
-        if (definition == nullptr || definition->action == action) {
-            continue;
-        }
-        if (m_backend.globalMouseCombination(definition->action) == combination) {
-            return &descriptor;
+    for (const auto& setting : globalMouseActionSettings) {
+        const auto* field = descriptorForGlobalMouseAction(setting.action);
+        if (field && m_backend.globalMouseCombination(setting.action) == combination) {
+            return setting.action == action ? nullptr : field;
         }
     }
     return nullptr;

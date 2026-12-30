@@ -1422,18 +1422,25 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("drawing.quick-selection-disabled-tools") &&
             drawingSettingsSection.items.at(3).id == deleteTextAfterCursor->id,
         "the default-on Delete text switch must immediately follow quick selection");
-    const auto* cursorPreview =
+    const auto* cursorType =
         catalog.item({QStringLiteral("screenshots"), QStringLiteral("drawing-settings"),
-                      QStringLiteral("drawing.cursor-stroke-preview")});
-    require(cursorPreview != nullptr &&
-                cursorPreview->title.translated() == QStringLiteral("Cursor stroke preview") &&
-                cursorPreview->configurationKey ==
-                    QStringLiteral("drawing/cursor_stroke_preview") &&
-                std::get<settings::SettingsSwitchDefinition>(cursorPreview->payload).binding ==
-                    settings::SettingsSwitchBinding::DrawingCursorStrokePreview &&
+                      QStringLiteral("drawing.crosshair-cursor-type")});
+    require(cursorType != nullptr &&
+                cursorType->title.translated() == QStringLiteral("Crosshair cursor type") &&
+                cursorType->configurationKey == QStringLiteral("drawing/crosshair_cursor_type") &&
                 drawingSettingsSection.items.size() == 11 &&
-                drawingSettingsSection.items.at(4).id == cursorPreview->id,
-            "cursor stroke preview must immediately follow Delete text after the cursor");
+                drawingSettingsSection.items.at(4).id == cursorType->id,
+            "crosshair cursor type must immediately follow Delete text after the cursor");
+    const auto& cursorSelect = std::get<settings::SettingsSelectDefinition>(cursorType->payload);
+    const auto& types = cursorSelect.options;
+    require(cursorSelect.binding == settings::SettingsSelectBinding::DrawingCursorMode &&
+                types.size() == 3 && types[0].value == QStringLiteral("plain") &&
+                types[0].label.translated() == QStringLiteral("Plain") &&
+                types[1].value == QStringLiteral("stroke_preview") &&
+                types[1].label.translated() == QStringLiteral("Stroke style preview") &&
+                types[2].value == QStringLiteral("brush_tip_preview") &&
+                types[2].label.translated() == QStringLiteral("Brush tip style preview"),
+            "crosshair options must list plain, stroke and brush tip in order");
     require(
         firstToolbarGroupButton != nullptr &&
             firstToolbarGroupButton->configurationKey ==
@@ -1482,7 +1489,7 @@ void builtInCatalogIsCompleteAndValid() {
         settings::SettingsMultiSelectBinding::DrawingAutomaticSelectionExcludedTools);
     require(
         exclusionField != nullptr && exclusionField->definition->id == exclusions.id &&
-            exclusionField->reset == settings::SettingsSectionReset::DrawingQuickSelection,
+            exclusionField->reset == settings::SettingsSectionReset::AnnotationTools,
         "automatic selection exclusions must have a registered resettable multi-select binding");
     const auto& paletteRegistry = settings::builtInSettingsRegistry();
     for (const auto binding : {settings::SettingsColorPaletteBinding::StrokeColors,
@@ -1492,7 +1499,7 @@ void builtInCatalogIsCompleteAndValid() {
         require(field != nullptr && field->pageId == QStringLiteral("screenshots") &&
                     field->sectionId == QStringLiteral("drawing-settings") &&
                     field->kind == settings::SettingsFieldKind::ColorPalette &&
-                    field->reset == settings::SettingsSectionReset::DrawingQuickSelection &&
+                    field->reset == settings::SettingsSectionReset::AnnotationTools &&
                     field->defaultValue.toArray().size() == 5 &&
                     std::get<settings::SettingsColorPaletteDefinition>(field->definition->payload)
                             .colorCount == 5,
@@ -2517,6 +2524,7 @@ void builtInCatalogIsCompleteAndValid() {
 
 void globalMouseSettingsHaveStableContracts() {
     using Action = settings::SettingsGlobalMouseAction;
+    using Reset = settings::SettingsSectionReset;
     struct Expectation {
         const char* id;
         const char* title;
@@ -2552,16 +2560,17 @@ void globalMouseSettingsHaveStableContracts() {
     require(page != nullptr && page->route == QStringLiteral("/global-mouse") &&
                 page->sections.size() == 3 && section == &page->sections.constFirst() &&
                 page->sections.constLast().id == QStringLiteral("other") &&
+                page->sections.constLast().reset == Reset::GlobalMouseOther &&
                 page->sections.constLast().items.size() == 1,
             "Global mouse must be a stable top-level page with Other last");
     const auto* recording =
         catalog.section(QStringLiteral("global-mouse"), QStringLiteral("screen-recording"));
     require(recording != nullptr && recording->items.size() == 1 &&
                 recording->title.translated() == QStringLiteral("Screen recording") &&
-                recording->reset == settings::SettingsSectionReset::GlobalMouse &&
+                recording->reset == Reset::GlobalMouseScreenRecording &&
                 recording->itemLayout == settings::SettingsSectionItemLayout::VerticalList,
             "Screen recording must have its own category and one configurable function");
-    require(section->reset == settings::SettingsSectionReset::GlobalMouse &&
+    require(section->reset == Reset::GlobalMouseScreenshot &&
                 section->itemLayout == settings::SettingsSectionItemLayout::VerticalList &&
                 section->items.size() == 8 &&
                 section->items.constFirst().id == QStringLiteral("global-mouse.screenshot"),
@@ -2612,8 +2621,15 @@ void globalMouseSettingsHaveStableContracts() {
                 registry.fieldForGlobalMouseAction(expected.action) == descriptor,
             "Global mouse action metadata and typed registry bindings must remain stable");
     }
-    require(registry.fieldsForReset(settings::SettingsSectionReset::GlobalMouse).size() == 10,
-            "Global mouse reset metadata must cover every action");
+    for (const auto& group : page->sections) {
+        const auto& indexes = registry.fieldsForReset(group.reset);
+        require(indexes.size() == group.items.size(),
+                "each global mouse reset must cover exactly one section");
+        for (const int index : indexes)
+            require(registry.fields().at(index).sectionId == group.id &&
+                        registry.fields().at(index).pageId == page->id,
+                    "global mouse reset must exclude actions in other sections");
+    }
 }
 
 void globalShortcutActionsHaveStableContracts() {
@@ -4063,7 +4079,9 @@ void registryCompilesOwnedIndexesAndProviderPlans() {
     }
     for (const settings::SettingsSectionReset reset : {
              settings::SettingsSectionReset::ScreenshotShortcuts,
-             settings::SettingsSectionReset::GlobalMouse,
+             settings::SettingsSectionReset::GlobalMouseScreenshot,
+             settings::SettingsSectionReset::GlobalMouseScreenRecording,
+             settings::SettingsSectionReset::GlobalMouseOther,
              settings::SettingsSectionReset::GeneralSettings,
              settings::SettingsSectionReset::HistoryPolicy,
              settings::SettingsSectionReset::Tray,

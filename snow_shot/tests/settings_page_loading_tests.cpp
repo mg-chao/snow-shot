@@ -3566,34 +3566,38 @@ void customizeWheelMenu(const settings::SettingsRegistry& registry,
             "restore the delayed screenshot sector");
 }
 
-void cursorStrokePreviewSetting(const settings::SettingsRegistry& registry,
-                                settings::SettingsRuntimeSession& session) {
+void drawingCursorModeSetting(const settings::SettingsRegistry& registry,
+                              settings::SettingsRuntimeSession& session) {
     namespace storage = snow_shot::storage;
-    const QString id = QStringLiteral("drawing.cursor-stroke-preview");
+    const auto id = QStringLiteral("drawing.crosshair-cursor-type");
+    const auto preview = QStringLiteral("stroke_preview");
+    const auto tip = QStringLiteral("brush_tip_preview");
     SettingsPageWidget page(registry, QStringLiteral("screenshots"), session);
     page.reveal({page.pageId(), QStringLiteral("drawing-settings"), id});
-    auto* toggle = page.findChild<adqt::widgets::AdSwitch*>(
+    auto* select = page.findChild<adqt::widgets::AdSelect*>(
         settings::generatedObjectName(QStringLiteral("settings-control"), id));
     const storage::DrawingSettings drawing;
-    require(toggle && toggle->isChecked() && drawing.cursorStrokePreview() &&
-                toggle->accessibleName() == QStringLiteral("Cursor stroke preview"),
-            "the labeled preview switch must start enabled");
-    toggle->click();
-    drainEvents();
-    require(!toggle->isChecked() && !drawing.cursorStrokePreview() &&
-                drawing.deleteTextAfterCursor(),
-            "disabling the preview must leave forward Delete enabled");
     auto& appStorage = storage::ApplicationStorage::instance();
-    require(appStorage.flushNow().success, "flush the disabled stroke preview");
+    const auto key = QStringLiteral("drawing/crosshair_cursor_type");
+    const auto current = [&] { return appStorage.configuration().value(key).toString(); };
+    require(select && select->currentValue() == preview && current() == preview &&
+                select->accessibleName() == QStringLiteral("Crosshair cursor type"),
+            "the labeled crosshair dropdown must start with stroke preview");
+    select->setCurrentValue(QStringLiteral("plain"));
+    drainEvents();
+    require(current() == QStringLiteral("plain") && drawing.deleteTextAfterCursor(),
+            "choosing plain must leave forward Delete enabled");
+    select->setCurrentValue(tip);
+    drainEvents();
+    require(current() == tip && appStorage.flushNow().success, "save the brush tip preview");
     const storage::ConfigurationStore reloaded(
         QDir(appStorage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
         false);
-    require(reloaded.value(QStringLiteral("drawing/cursor_stroke_preview")) == false,
-            "the plain crosshair preference must survive reload");
-    require(session.reset(settings::SettingsSectionReset::DrawingQuickSelection),
+    require(reloaded.value(key) == tip, "the brush tip preference must survive reload");
+    require(session.reset(settings::SettingsSectionReset::AnnotationTools),
             "reset annotation tools");
     drainEvents();
-    require(toggle->isChecked() && drawing.cursorStrokePreview(),
+    require(select->currentValue() == preview && current() == preview,
             "resetting annotation tools must restore the stroke preview");
 }
 
@@ -3750,7 +3754,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--catalog-resets-only"))) {
-        cursorStrokePreviewSetting(registry, session);
+        drawingCursorModeSetting(registry, session);
         toolbarTooltipDelaySetting(registry, session);
         floatingToolbarDropSetting(registry, session);
         catalogResetsPreserveOtherSections(session);

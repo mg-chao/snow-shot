@@ -1099,15 +1099,8 @@ class SettingsPageWidget::Impl {
             }
             if (runtime.mouseOperationControl)
                 runtime.mouseOperationControl->refresh();
-            if (runtime.globalMouseControl != nullptr) {
-                const auto* definition = std::get_if<settings::SettingsGlobalMouseActionDefinition>(
-                    &runtime.definition->payload);
-                if (definition != nullptr) {
-                    runtime.globalMouseControl->setCombination(
-                        runtimeSession.globalMouseCombination(definition->action));
-                    runtime.globalMouseControl->setEnabled(fieldEnabled);
-                }
-            }
+            if (runtime.globalMouseControl != nullptr)
+                runtime.globalMouseControl->setEnabled(fieldEnabled);
             if (runtime.actionControl != nullptr) {
                 const auto* definition =
                     std::get_if<settings::SettingsActionDefinition>(&runtime.definition->payload);

@@ -31,6 +31,10 @@
 #include <QCloseEvent>
 #include <QDir>
 #include <QImage>
+#include <QInputMethodEvent>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -861,6 +865,63 @@ void wheelAndEscapeRespectDrawingOwnership() {
             "pass-through mode should not claim wheel input for drawing adjustments");
 }
 
+void recordingTextWrapsAtTheCaptureEdge() {
+    ScreenRecordingAreaWindow area;
+    area.setRecordingRegion(testRecordingRegion().adjusted(1, 1, 0, 0));
+    area.show();
+    area.setInputMode(ScreenRecordingAreaWindow::InputMode::Drawing);
+    QCoreApplication::processEvents();
+    auto* canvas = area.canvas();
+    const auto verifyBounds = [&] {
+        const auto bounds = canvas->textEditingBounds();
+        require(bounds.has_value(), "a recording region must supply text wrapping bounds");
+        const auto viewBounds = canvas->canvasToViewTransform().mapRect(*bounds);
+        require(viewBounds.translated(canvas->pos()) == area.selectionRect(),
+                "recording text bounds must match the exact capture area inside the canvas");
+    };
+    verifyBounds();
+
+    SnowCanvasTextStyle style;
+    style.fontSize = 16.0;
+    require(canvas->setCanvasTool(SnowCanvasTool::Text) && canvas->setCanvasTextStyle(style),
+            "activate the recording text tool at a fixed font size");
+    const QRectF capture = area.selectionRect().translated(-canvas->pos());
+    const QPointF position(capture.right() - 80.0, capture.top() + 24.0);
+    sendMouseEvent(*canvas, QEvent::MouseButtonPress, position, Qt::LeftButton, Qt::LeftButton);
+    sendMouseEvent(*canvas, QEvent::MouseButtonRelease, position, Qt::LeftButton, Qt::NoButton);
+    require(canvas->hasActiveTextEditing(), "start a text draft near the capture edge");
+    const QString input = QStringLiteral("Recording text wraps across several lines");
+    QInputMethodEvent insert;
+    insert.setCommitString(input);
+    QCoreApplication::sendEvent(canvas, &insert);
+    require(canvas->resetEditingStatePreservingTool(), "commit the wrapped recording text");
+
+    const auto entries = QJsonDocument::fromJson(area.canvasRuntime().serializeDocumentSession())
+                             .object()
+                             .value(QStringLiteral("document"))
+                             .toObject()
+                             .value(QStringLiteral("slots"))
+                             .toArray();
+    require(entries.size() == 1, "recording text commits as one annotation");
+    const auto text = entries.first()
+                          .toObject()
+                          .value(QStringLiteral("data"))
+                          .toObject()
+                          .value(QStringLiteral("Text"))
+                          .toObject();
+    require(text.value(QStringLiteral("text")).toString() == input &&
+                text.value(QStringLiteral("auto_resize")).toBool() &&
+                qAbs(text.value(QStringLiteral("width")).toDouble() - 80.0) < 0.0001 &&
+                text.value(QStringLiteral("height")).toDouble() > style.fontSize * 2.0,
+            "automatic text wraps to the remaining capture width without inserting line breaks");
+
+    area.resize(area.size() + QSize(37, 13));
+    QCoreApplication::processEvents();
+    verifyBounds();
+    area.setRecordingRegion(testRecordingRegion());
+    verifyBounds();
+}
+
 void annotationsPersistAcrossStatesAndClearOnlyForANewRegion() {
     ScreenRecordingAreaWindow area;
     const QRect firstRegion = testRecordingRegion();
@@ -1099,6 +1160,7 @@ void followViewportPreservesSelectionAndCanvas() {
     drawRectangle(*area.canvas(), QPointF(20, 20), QPointF(70, 55));
     QCoreApplication::processEvents();
     const QRect canvasGeometry = area.canvas()->geometry();
+    const auto textBounds = area.canvas()->textEditingBounds();
     const QImage annotations = renderWidget(*area.canvas());
     int selectionChanges = 0;
     QObject::connect(&area, &ScreenRecordingAreaWindow::recordingRegionChanged,
@@ -1111,7 +1173,8 @@ void followViewportPreservesSelectionAndCanvas() {
         QCoreApplication::processEvents();
         require(area.captureViewport() == viewport && area.recordingRegion() == selected &&
                     area.canvas()->geometry() == canvasGeometry && selectionChanges == 0 &&
-                    area.canvas()->isHidden() && area.canvas()->canvasHistoryState().canUndo,
+                    area.canvas()->textEditingBounds() == textBounds && area.canvas()->isHidden() &&
+                    area.canvas()->canvasHistoryState().canUndo,
                 "live capture geometry does not normalize the crop or alter selection and canvas");
         require(area.isVisible() && area.windowOpacity() == 1.0 &&
                     area.testAttribute(Qt::WA_TransparentForMouseEvents) && !area.activateInput(),
@@ -1153,6 +1216,7 @@ void followViewportPreservesSelectionAndCanvas() {
 #endif
     require(area.captureViewport() == QRectF(selected) && selectionChanges == 0 &&
                 area.canvas()->geometry() == canvasGeometry && !area.canvas()->isHidden() &&
+                area.canvas()->textEditingBounds() == textBounds &&
                 renderWidget(*area.canvas()) == annotations,
             "leaving follow restores the exact original annotation canvas");
 }
@@ -2886,6 +2950,7 @@ int main(int argc, char** argv) {
     inputModesOwnOnlyDrawingInputAndRestoreRequestedState();
     drawingSurfaceFollowsEffectiveInputMode();
     wheelAndEscapeRespectDrawingOwnership();
+    recordingTextWrapsAtTheCaptureEdge();
     annotationsPersistAcrossStatesAndClearOnlyForANewRegion();
     followViewportPreservesSelectionAndCanvas();
     followModeKeepsTheSameWindowAndPaintedBorder();

@@ -605,6 +605,38 @@ void runMcpApplicationTests() {
                     "invalid palette shapes and colors are rejected before runtime mutation");
         }
     }
+    const auto checkBindingReset = [&](const QString& targetKey, const QString& ownerKey,
+                                       const QJsonValue& empty) {
+        const auto* target = registry.fieldForConfigurationKey(targetKey);
+        const auto* owner = registry.fieldForConfigurationKey(ownerKey);
+        const auto binding = configuration.defaultValue(targetKey);
+        require(target && owner && binding != empty &&
+                    configuration.setValues({{targetKey, empty}, {ownerKey, binding}}),
+                "move a screenshot default to a different section");
+        session.refreshField(target->id);
+        session.refreshField(owner->id);
+        const QJsonObject params{{QStringLiteral("page_id"), target->pageId},
+                                 {QStringLiteral("section_id"), target->sectionId}};
+        const auto reset = call(QStringLiteral("settings_reset"), params, configuration.revision());
+        const auto applied = reset.result.value(QStringLiteral("applied_fields")).toArray();
+        require(reset.ok && !reset.result.contains(QStringLiteral("job_id")) &&
+                    applied.size() == registry.fieldsForReset(target->reset).size() + 1 &&
+                    applied.contains(target->id) && applied.contains(owner->id) &&
+                    configuration.value(targetKey) == binding &&
+                    configuration.value(ownerKey) == empty,
+                "MCP reports the displaced field along with the reset section");
+        const auto again = call(QStringLiteral("settings_reset"), params, configuration.revision());
+        require(
+            again.ok &&
+                !again.result.value(QStringLiteral("applied_fields")).toArray().contains(owner->id),
+            "a later reset must not report an already cleared owner");
+    };
+    checkBindingReset(QStringLiteral("global_shortcuts/screenshot"),
+                      QStringLiteral("global_shortcuts/screen_record"), QJsonArray{});
+#ifndef Q_OS_MACOS
+    checkBindingReset(QStringLiteral("global_mouse/screenshot_copy"),
+                      QStringLiteral("global_mouse/screen_recording"), QJsonObject{});
+#endif
     const auto* field = registry.field(QStringLiteral("quick.screenshot-delay"));
     require(field != nullptr, "delay shortcut field registered");
     const auto auxiliary = auxiliaryIntegerSetting(*field);

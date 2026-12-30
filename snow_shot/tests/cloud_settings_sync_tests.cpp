@@ -316,6 +316,7 @@ class Device {
 
     void signIn(const QString& id) {
         account.signIn(id, u"password"_s);
+        // During an account switch the previous access token remains valid until login completes.
         waitUntil(
             [&] { return account.signedIn() && account.settingsSyncAccount().accountId == id; },
             "requested account signed in");
@@ -670,21 +671,165 @@ void colorPickerDisplayModeSync(const QString& firstPath, const QString& secondP
     require(first.store.value(key) == hide, "Always hide must sync back unchanged");
 }
 
-void cursorStrokePreviewSync(const QString& firstPath, const QString& secondPath) {
-    const auto key = u"drawing/cursor_stroke_preview"_s;
+void restoreImportedGlobalMouseBindings(const QString& path) {
+    const auto copy = u"global_mouse/screenshot_copy"_s;
+    const auto recording = u"global_mouse/screen_recording"_s;
+    const QJsonObject shared{{u"activation_key"_s, u"shift"_s},
+                             {u"mouse_button"_s, u"left_drag"_s}};
+    Service service;
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    device.sync.setEnabled(false);
+    const QSet<QString> imported{copy, recording};
+    require(device.store.applySnapshot({{copy, shared}, {recording, shared}}, 0, &imported),
+            "a paused account can import a profile with duplicate gestures");
+    device.account.signOut();
+    device.signInAndSync(u"B"_s);
+    require(device.store.value(recording) == QJsonObject{},
+            "the imported gestures stay with their account");
+    device.account.signOut();
+    device.signIn(u"A"_s);
+    require(!device.sync.enabled() && device.store.value(copy) == shared &&
+                device.store.value(recording) == shared,
+            "pre-existing duplicate gestures must not block account restoration");
+}
+
+void globalShortcutResetSync(const QString& firstPath, const QString& secondPath) {
+    const auto screenshot = u"global_shortcuts/screenshot"_s;
+    const auto recording = u"global_shortcuts/screen_record"_s;
     Service service;
     Device first(firstPath, service);
     first.signInAndSync(u"A"_s);
-    require(first.store.value(key) == true && first.store.setValue(key, false),
-            "disable the default cursor stroke preview");
+    const auto original = first.store.defaultValue(screenshot);
+    const QJsonArray retained{QJsonObject{{u"portable"_s, u"F8"_s}}};
+    auto reassigned = original.toArray();
+    reassigned.append(retained.first());
+    require(first.store.setValues({{screenshot, QJsonArray{}}, {recording, reassigned}}),
+            "give recording the default Screenshot shortcut and a second shortcut");
     first.check();
     Device second(secondPath, service);
     second.signInAndSync(u"A"_s);
-    require(second.store.value(key) == false && second.store.setValue(key, true),
-            "the second device receives the plain crosshair and can restore the preview");
+    require(second.store.value(recording) == reassigned &&
+                second.store.value(screenshot) == QJsonArray{},
+            "the second device receives both recording shortcuts");
+
+    require(first.store.setValue(screenshot, original, ConfigurationWriteOrigin::Reset),
+            "reset Screenshot without manually releasing the recording shortcut");
+    first.check();
+    second.check();
+    require(service.operation(u"A"_s, screenshot).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, recording).value(u"op"_s) == u"set"_s,
+            "only the selected category should use a cloud reset");
+    for (const auto* device : {&first, &second}) {
+        require(device->store.value(screenshot) == original &&
+                    device->store.value(recording) == retained,
+                "sync must preserve the other recording shortcut on both devices");
+    }
+}
+
+#ifndef Q_OS_MACOS
+void globalMouseResetSync(const QString& firstPath, const QString& secondPath) {
+    const auto copy = u"global_mouse/screenshot_copy"_s;
+    const auto save = u"global_mouse/screenshot_save"_s;
+    const auto recording = u"global_mouse/screen_recording"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    const auto gesture = first.store.defaultValue(copy);
+    const QJsonObject custom{{u"activation_key"_s, u"shift"_s},
+                             {u"mouse_button"_s, u"left_drag"_s}};
+    require(first.store.setValues({{copy, QJsonObject{}}, {recording, gesture}, {save, custom}}),
+            "move the default Copy gesture to recording and customize Save");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(recording) == gesture && second.store.value(copy) == QJsonObject{} &&
+                second.store.value(save) == custom,
+            "the second device receives the reassignment");
+
+    const QMap<QString, QJsonValue> defaults{{copy, gesture},
+                                             {save, first.store.defaultValue(save)}};
+    const auto before = first.store.snapshot();
+    require(!first.store.setValues(defaults) && first.store.snapshot() == before,
+            "manual edits must still reject duplicate gestures");
+
+    require(first.store.setValues(defaults, ConfigurationWriteOrigin::Reset),
+            "reset the section and release the recording gesture together");
+    first.check();
+    second.check();
+    require(service.operation(u"A"_s, copy).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, save).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, recording).value(u"op"_s) == u"clear"_s,
+            "the server must accept the section reset and the explicit recording clear");
+    for (const auto* device : {&first, &second}) {
+        require(device->store.value(copy) == gesture &&
+                    device->store.value(recording) == QJsonObject{} &&
+                    device->store.value(save) == QJsonObject{},
+                "the successful reset must survive sync on both devices");
+    }
+}
+#endif
+
+void drawingCursorModeSync(const QString& firstPath, const QString& secondPath) {
+    const auto key = u"drawing/crosshair_cursor_type"_s;
+    Service service;
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(key) == u"stroke_preview"_s && first.store.setValue(key, u"plain"_s),
+            "change the default stroke preview to a plain crosshair");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(key) == u"plain"_s &&
+                second.store.setValue(key, u"brush_tip_preview"_s),
+            "the second device receives the plain crosshair and can choose the brush tip");
     second.check();
     first.check();
-    require(first.store.value(key) == true, "restoring the preview syncs to the first device");
+    require(first.store.value(key) == u"brush_tip_preview"_s,
+            "the brush tip choice syncs back to the first device");
+}
+
+void drawingCursorModeOnUpgrade(const QString& path) {
+    const auto key = u"drawing/crosshair_cursor_type"_s;
+    const auto tip = u"brush_tip_preview"_s;
+    Service service;
+    {
+        // Sign-out leaves A's cursor on the device. The older baseline and B's cache lack it.
+        const QJsonObject profiles{
+            {service.profileKey(u"A"_s), QJsonObject{{u"values"_s, QJsonObject{{key, tip}}}}},
+            {service.profileKey(u"B"_s), QJsonObject{{u"joined"_s, true}}}};
+        const QJsonObject journal{{u"version"_s, snow_shot::storage::cloudSyncJournalVersion},
+                                  {u"signed_out"_s, QJsonObject{}},
+                                  {u"profiles"_s, profiles}};
+        ConfigurationStore store(path, true, true);
+        require(store.setCloudSyncState(journal, {{key, tip}}) && store.flushNow().success,
+                "persist a sync journal with no signed-out cursor preference");
+    }
+
+    Device device(path, service);
+    const auto fallback = device.store.defaultValue(key);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(key) == tip, "A retains its brush tip");
+    device.account.signOut();
+    service.holdRead = true;
+    device.signIn(u"B"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold B's first cursor sync");
+    require(device.store.value(key) == fallback,
+            "a cached account restores the default cursor before the cloud responds");
+    service.holdRead = false;
+    service.release();
+    device.check();
+    require(device.store.value(key) == fallback && service.operation(u"B"_s, key).isEmpty(),
+            "a missing cloud cursor cannot inherit or upload A's brush tip");
+
+    service.set(u"B"_s, key, u"plain"_s);
+    device.check();
+    require(device.store.value(key) == u"plain"_s, "B's own cloud cursor replaces the default");
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(key) == tip, "switching back restores A's cached brush tip");
+    device.signInAndSync(u"C"_s);
+    require(device.store.value(key) == fallback && service.operation(u"C"_s, key).isEmpty(),
+            "a new account also starts from the independent signed-out cursor");
 }
 
 void rectangularSelectionSync(const QString& firstPath, const QString& secondPath) {
@@ -2553,8 +2698,24 @@ int main(int argc, char* argv[]) {
     QGuiApplication application(argc, argv);
     QTemporaryDir temp;
     require(temp.isValid(), "temporary settings directory");
+    if (application.arguments().contains(u"--drawing-cursor-only"_s)) {
+        drawingCursorModeSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
+        drawingCursorModeOnUpgrade(temp.filePath(u"cursor-upgrade.json"_s));
+        return 0;
+    }
     if (application.arguments().contains(u"--color-picker-display-mode-only"_s)) {
         colorPickerDisplayModeSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
+        return 0;
+    }
+    if (application.arguments().contains(u"--global-mouse-only"_s)) {
+        restoreImportedGlobalMouseBindings(temp.filePath(u"global-mouse-import.json"_s));
+#ifndef Q_OS_MACOS
+        globalMouseResetSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
+#endif
+        return 0;
+    }
+    if (application.arguments().contains(u"--global-shortcut-reset-only"_s)) {
+        globalShortcutResetSync(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
         return 0;
     }
 #ifdef Q_OS_WIN
@@ -2578,7 +2739,8 @@ int main(int argc, char* argv[]) {
     restorePausedAccount(temp.filePath(u"paused-account.json"_s));
     colorPickerDisplayModeSync(temp.filePath(u"picker-a.json"_s),
                                temp.filePath(u"picker-b.json"_s));
-    cursorStrokePreviewSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
+    drawingCursorModeSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
+    drawingCursorModeOnUpgrade(temp.filePath(u"cursor-upgrade.json"_s));
     rectangularSelectionSync(temp.filePath(u"rectangle-a.json"_s),
                              temp.filePath(u"rectangle-b.json"_s));
     copyAfterRecognitionPromptSync(temp.filePath(u"ocr-prompt-a.json"_s),

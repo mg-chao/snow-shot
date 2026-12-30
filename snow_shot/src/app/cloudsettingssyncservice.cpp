@@ -9,6 +9,7 @@
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/storage/drawingcursor.h"
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -42,7 +43,9 @@ const QJsonValue missingOperation(QJsonValue::Null);
 const QJsonValue undefined(QJsonValue::Undefined);
 const QString ocrModelKey = u"text_recognition/model_type"_s;
 const QString deferredOcrModelKey = u"deferred_ocr_model"_s;
-const std::array radialMenuKeys{storage::radialMenuLayoutKey(), storage::radialMenuButtonSizeKey()};
+const QString drawingCursorKey = storage::drawing_cursor::configurationKey();
+const std::array profileUpgradeKeys{storage::radialMenuLayoutKey(),
+                                    storage::radialMenuButtonSizeKey(), drawingCursorKey};
 
 bool isMenuKey(const QString& key) {
     return key.startsWith(u"system/context_menu_") || key.startsWith(u"context_menu_shortcuts/");
@@ -504,10 +507,14 @@ class CloudSettingsSyncService::Impl {
         if (haveBaseline) {
             deferredOcrModel = state.value(deferredOcrModelKey).toString();
             signedOut = state.value(u"signed_out"_s).toObject();
-            // Before radial menu sync these values belonged to the device, across accounts.
-            for (const auto& key : radialMenuKeys) {
-                if (!signedOut.contains(key))
-                    signedOut.insert(key, storage::cloudSettingValue(key, store.value(key)));
+            for (const auto& key : profileUpgradeKeys) {
+                if (signedOut.contains(key))
+                    continue;
+                // Wheel settings used to be device-wide. The live cursor can still belong to
+                // the last signed-in account, so only its default is safe for a missing baseline.
+                const auto value =
+                    key == drawingCursorKey ? store.defaultValue(key) : store.value(key);
+                signedOut.insert(key, storage::cloudSettingValue(key, value));
             }
             signedOutLocalOnly = readKeySet(state.value(u"signed_out_local_only"_s));
             profiles = state.value(u"profiles"_s).toObject();
@@ -542,7 +549,7 @@ class CloudSettingsSyncService::Impl {
                 }
             }
         }
-        for (const auto& key : radialMenuKeys) {
+        for (const auto& key : profileUpgradeKeys) {
             if (restored.values.contains(key) || !signedOut.contains(key))
                 continue;
             restored.values.insert(key, signedOut.value(key));

@@ -4,6 +4,7 @@
 #include "snow_shot/mouseoperations.h"
 #include "snow_shot/platform/applicationpath.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/drawingcursor.h"
 #include "snow_shot/storage/shortcutmigration.h"
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/ocrtextoptions.h"
@@ -363,15 +364,18 @@ constexpr SchemaString kRecordingFormatChoices[] = {u"mp4",  u"m4a",  u"gif",
                                                     u"apng", u"webp", u"choose_at_export"};
 constexpr SchemaAllowedValues kRecordingFormatAllowed = {kRecordingFormatChoices,
                                                          std::size(kRecordingFormatChoices)};
-constexpr SchemaString noiseReductionString(QStringView id) {
+consteval SchemaString schemaLiteral(QStringView id) {
     return {id.utf16(), static_cast<quint16>(id.size())};
 }
-constexpr auto kMicrophoneNoiseLevels = [] {
-    std::array<SchemaString, microphoneNoiseReductionIds.size()> levels{};
-    for (std::size_t i = 0; i < levels.size(); ++i)
-        levels[i] = noiseReductionString(microphoneNoiseReductionIds[i]);
-    return levels;
-}();
+
+template <std::size_t N> consteval auto schemaLiterals(const std::array<QStringView, N>& ids) {
+    std::array<SchemaString, N> values{};
+    for (std::size_t i = 0; i < N; ++i)
+        values[i] = schemaLiteral(ids[i]);
+    return values;
+}
+
+constexpr auto kMicrophoneNoiseLevels = schemaLiterals(microphoneNoiseReductionIds);
 constexpr SchemaAllowedValues kMicrophoneNoiseAllowed = {kMicrophoneNoiseLevels.data(),
                                                          kMicrophoneNoiseLevels.size()};
 constexpr SchemaString kRecordingAudioQualities[] = {u"medium", u"high", u"highest"};
@@ -418,6 +422,9 @@ constexpr SchemaString kSchemaStrings36[] = {
     u"pen-filter",    u"text",         u"serial-number", u"eraser",
     u"watermark",     u"speech-bubble"};
 constexpr SchemaAllowedValues kSchemaAllowed30 = {kSchemaStrings36, std::size(kSchemaStrings36)};
+constexpr auto kDrawingCursorModes = schemaLiterals(drawing_cursor::options);
+constexpr SchemaAllowedValues kDrawingCursorAllowed{kDrawingCursorModes.data(),
+                                                    kDrawingCursorModes.size()};
 constexpr SchemaProperty kSchemaProperties3[] = {{u"text", {}}, {u"template_value", {}}};
 constexpr SchemaString kSchemaStrings37[] = {u"V"};
 constexpr SchemaString kSchemaStrings38[] = {u"1"};
@@ -1109,8 +1116,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      &kSchemaAllowed26},
     {u"screen_recording/microphone_device_id", stringDefault(u""), ConfigurationValueKind::String},
     {u"screen_recording/microphone_noise_reduction",
-     stringDefault(
-         noiseReductionString(microphoneNoiseReductionId(defaultMicrophoneNoiseReduction))),
+     stringDefault(schemaLiteral(microphoneNoiseReductionId(defaultMicrophoneNoiseReduction))),
      ConfigurationValueKind::String, nullptr, &kMicrophoneNoiseAllowed},
     {u"screen_recording/audio_quality", stringDefault(u"high"), ConfigurationValueKind::String,
      nullptr, &kRecordingAudioQualityAllowed},
@@ -1155,7 +1161,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"drawing/quick_selection_disabled_tools", stringsDefault(kSchemaStrings35),
      ConfigurationValueKind::StringList, nullptr, &kSchemaAllowed30},
     {u"drawing/delete_text_after_cursor", booleanDefault(true), ConfigurationValueKind::Boolean},
-    {u"drawing/cursor_stroke_preview", booleanDefault(true), ConfigurationValueKind::Boolean},
+    {drawing_cursor::key, stringDefault(schemaLiteral(drawing_cursor::defaultId)),
+     ConfigurationValueKind::String, nullptr, &kDrawingCursorAllowed},
     {u"drawing/remember_last_used_tool", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"drawing/sync_tool_colors", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"drawing/shared_tool_color", stringDefault(u""), ConfigurationValueKind::String},

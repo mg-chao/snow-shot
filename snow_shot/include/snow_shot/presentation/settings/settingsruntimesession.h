@@ -94,7 +94,7 @@ class SettingsRuntimeSession final : public QObject {
     [[nodiscard]] bool applyContextMenuShortcutBatch(const QMap<QString, QJsonValue>& changes);
     bool retry(const QString& fieldId);
     bool discard(const QString& fieldId);
-    bool reset(SettingsSectionReset reset);
+    bool reset(SettingsSectionReset reset, QStringList* displacedFieldIds = nullptr);
     void refreshField(const QString& fieldId);
     void refreshAll();
 

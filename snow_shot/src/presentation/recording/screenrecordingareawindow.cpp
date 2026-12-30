@@ -28,7 +28,6 @@
 
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
-#include "snow_shot/presentation/crosshaircursor.h"
 
 #include <QEvent>
 #include <QEnterEvent>
@@ -141,7 +140,6 @@ ScreenRecordingAreaWindow::ScreenRecordingAreaWindow(QWidget* parent)
           SnowCanvasRuntimeConfig{snow_shot::presentation::screenshotCanvasToolStyleDefaults()})),
       m_canvas(new SnowCanvasWidget(*m_canvasRuntime, this)) {
     snow_shot::presentation::bindCanvasPreferences(*m_canvas);
-    snow_shot::presentation::configureCanvasCrosshairCursor(*m_canvas);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
     snow_shot::platform::prepareWindowForCaptureExclusion(this, [this]() -> std::optional<QRegion> {
@@ -452,6 +450,7 @@ void ScreenRecordingAreaWindow::placeRecordingRegion(const QRect& region, bool r
                                  clientSize.height() - m_selectionRect.bottom() * scale);
     if (m_canvas != nullptr) {
         m_canvas->setGeometry(m_selectionRect.toAlignedRect());
+        updateCanvasTextBounds();
         m_canvas->raise();
     }
     layoutCountdownOverlay();
@@ -691,6 +690,9 @@ QRect ScreenRecordingAreaWindow::canvasGeometry() const {
 bool ScreenRecordingAreaWindow::eventFilter(QObject* watched, QEvent* event) {
     if (!event || !watched || !watched->isWidgetType())
         return QWidget::eventFilter(watched, event);
+    // A hidden canvas receives its pending resize just before it is shown.
+    if (watched == m_canvas && event->type() == QEvent::Show)
+        updateCanvasTextBounds();
     if (watched == m_canvas && regionEditingEnabled()) {
         if (event->type() == QEvent::Enter) {
             updateRegionCursor(mapFromGlobal(static_cast<QEnterEvent*>(event)->globalPosition()));
@@ -1006,10 +1008,21 @@ void ScreenRecordingAreaWindow::layoutSelection() {
     m_frameRect = frame;
     m_paddingWidth = padding;
     m_canvas->setGeometry(m_selectionRect.toAlignedRect());
+    updateCanvasTextBounds();
     layoutCountdownOverlay();
     layoutRegionDragHandle();
     emit selectionLayoutChanged();
     update();
+}
+
+void ScreenRecordingAreaWindow::updateCanvasTextBounds() {
+    // At fractional scale the aligned widget can extend past the captured pixels.
+    const QRectF capture = m_selectionRect.translated(-m_canvas->pos());
+    bool invertible = false;
+    const auto viewToCanvas = m_canvas->canvasToViewTransform().inverted(&invertible);
+    m_canvas->setTextEditingBounds(invertible && capture.isValid()
+                                       ? std::optional<QRectF>(viewToCanvas.mapRect(capture))
+                                       : std::nullopt);
 }
 
 void ScreenRecordingAreaWindow::scheduleGeometrySynchronization() {

@@ -179,15 +179,20 @@ void shortcutAndMouseResets(settings::BuiltInSettingsBackend& backend) {
                 settings::SettingsGlobalMouseAction::ScreenshotCopy,
                 {{QStringLiteral("shift")}, QStringLiteral("left_drag")}),
             "customize retained global mouse action before resetting");
-    require(backend.applyGlobalMouseCombination(
-                settings::SettingsGlobalMouseAction::RadialMenu,
-                {{QStringLiteral("shift")}, QStringLiteral("right_drag")}),
-            "customize radial gesture");
-    require(backend.resetSection(settings::SettingsSectionReset::GlobalMouse),
-            "Mini global mouse reset must omit unavailable translation atomically");
+    const settings::SettingsGlobalMouseCombination menu{{QStringLiteral("shift")},
+                                                        QStringLiteral("right_drag")};
+    require(
+        backend.applyGlobalMouseCombination(settings::SettingsGlobalMouseAction::RadialMenu, menu),
+        "customize radial gesture");
+    require(backend.resetSection(settings::SettingsSectionReset::GlobalMouseScreenshot) &&
+                backend.globalMouseCombination(settings::SettingsGlobalMouseAction::RadialMenu) ==
+                    menu,
+            "Mini Screenshot reset must omit translation and preserve the wheel menu");
     requireDefault(QStringLiteral("global_mouse/screenshot_copy"));
-    requireDefault(QStringLiteral("global_mouse/radial_menu"));
     requireDefault(QStringLiteral("global_mouse/screenshot_ocr"));
+    require(backend.resetSection(settings::SettingsSectionReset::GlobalMouseOther),
+            "Mini must reset the wheel menu independently");
+    requireDefault(QStringLiteral("global_mouse/radial_menu"));
 
     require(backend.applyLocalShortcuts(
                 snow_shot::shortcuts::LocalShortcutCategory::ImageRecognition,
@@ -267,10 +272,12 @@ void screenshotSoundPersistsAndResets(settings::BuiltInSettingsBackend& backend,
 
 void screenshotBehaviorReset(settings::BuiltInSettingsBackend& backend) {
     auto& configuration = storage::ApplicationStorage::instance().configuration();
-    constexpr auto preview = settings::SettingsSwitchBinding::DrawingCursorStrokePreview;
-    require(backend.switchEnabled(preview) && backend.switchValue(preview) &&
-                backend.applySwitchValue(preview, false),
-            "Mini can disable the default stroke preview");
+    constexpr auto cursorType = settings::SettingsSelectBinding::DrawingCursorMode;
+    const auto preview = QStringLiteral("stroke_preview");
+    const auto tip = QStringLiteral("brush_tip_preview");
+    require(backend.selectEnabled(cursorType) && backend.selectValue(cursorType) == preview &&
+                backend.applySelectValue(cursorType, tip),
+            "Mini can change the default stroke preview to a brush tip");
     require(configuration.setValue(QStringLiteral("screenshot_selection/smart_selection"),
                                    QStringLiteral("disabled")),
             "customize smart selection mode");
@@ -292,9 +299,9 @@ void screenshotBehaviorReset(settings::BuiltInSettingsBackend& backend) {
     require(!storage::ConfigurationSchema::contains(
                 QStringLiteral("screenshot/auto_recognize_qr_code")),
             "Mini screenshot reset must not restore automatic QR recognition");
-    require(!backend.switchValue(preview) &&
-                backend.resetSection(settings::SettingsSectionReset::DrawingQuickSelection) &&
-                backend.switchValue(preview),
+    require(backend.selectValue(cursorType) == tip &&
+                backend.resetSection(settings::SettingsSectionReset::AnnotationTools) &&
+                backend.selectValue(cursorType) == preview,
             "only the annotation tools reset should restore the Mini cursor preview");
 }
 

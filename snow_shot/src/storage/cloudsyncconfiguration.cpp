@@ -11,6 +11,7 @@
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/localshortcutconfiguration.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/shortcutmigration.h"
 
 #include <QFile>
@@ -132,8 +133,8 @@ const QStringList& cloudSettingKeys() {
     static const QStringList keys = [] {
         QStringList result;
         result.reserve(static_cast<qsizetype>(std::size(detail::kCloudSettingKeys)));
-        for (const auto* key : detail::kCloudSettingKeys)
-            result.append(QString::fromLatin1(key));
+        for (const auto key : detail::kCloudSettingKeys)
+            result.append(key.toString());
         for (const auto& row : exportTaskRows) {
             auto key = exportTaskScopedKey(row.trigger);
             if (!key.isEmpty())
@@ -244,18 +245,15 @@ QJsonValue cloudSettingLocalValue(const QString& key, const QJsonValue& cloud,
 
 bool cloudSettingShortcutChangesValid(const QMap<QString, QJsonValue>& current,
                                       const QMap<QString, QJsonValue>& changes) {
-    if (!mouse::changesValid(current, changes))
+    if (!mouse::changesValid(current, changes) || globalMouseConflict(current, changes))
         return false;
     QMap<QString, QJsonValue> appChanges;
     QMap<QString, QJsonValue> globalChanges;
-    QMap<QString, QJsonValue> mouseChanges;
     for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
         const auto* entry = ConfigurationSchema::entry(it.key());
         if (!entry)
             continue;
-        if (it.key().startsWith(kGlobalMousePrefix)) {
-            mouseChanges.insert(it.key(), it.value());
-        } else if (entry->valueKind == ConfigurationValueKind::ShortcutList) {
+        if (entry->valueKind == ConfigurationValueKind::ShortcutList) {
             auto& group = it.key().startsWith(kGlobalShortcutPrefix) ? globalChanges : appChanges;
             group.insert(it.key(), it.value());
         }
@@ -263,16 +261,6 @@ bool cloudSettingShortcutChangesValid(const QMap<QString, QJsonValue>& current,
 
     if (!appChanges.isEmpty() && !validateLocalShortcutChanges(current, appChanges).valid())
         return false;
-
-    for (auto it = mouseChanges.cbegin(); it != mouseChanges.cend(); ++it) {
-        if (it.value().toObject().isEmpty() || current.value(it.key()) == it.value())
-            continue;
-        for (auto old = current.lowerBound(kGlobalMousePrefix);
-             old != current.cend() && old.key().startsWith(kGlobalMousePrefix); ++old) {
-            if (old.key() != it.key() && mouseChanges.value(old.key(), old.value()) == it.value())
-                return false;
-        }
-    }
 
     for (auto it = globalChanges.cbegin(); it != globalChanges.cend(); ++it) {
         if (current.value(it.key()) == it.value())

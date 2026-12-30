@@ -75,6 +75,8 @@ struct SettingsResetResult {
 
     bool defaultAccepted = false;
     QHash<QString, SettingsFieldResetResult> fields{};
+    // Bindings changed as a side effect, outside the requested section.
+    QStringList displacedConfigurationKeys{};
 
     [[nodiscard]] SettingsFieldResetResult fieldResult(const QString& fieldId) const {
         return fields.value(fieldId, {defaultAccepted, {}});
