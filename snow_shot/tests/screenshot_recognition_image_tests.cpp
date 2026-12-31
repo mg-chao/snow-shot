@@ -3,6 +3,7 @@
 #include "snow_shot/presentation/screenshotocrvisuals.h"
 #include "snow_shot/presentation/screenshotocrtranslationspace.h"
 #include "snow_draw_qt/snow_canvas_image.h"
+#include "../src/presentation/ocr/screenshotocrluminance.h"
 #include "../../test-support/virtualmemory.h"
 #include <QGuiApplication>
 #include <QFontDatabase>
@@ -308,6 +309,37 @@ void nativeBlurLuminanceMatchesConvertedPixels() {
                     "native luminance must match QColor and ignore translucent pixels");
         }
     }
+}
+
+void mutedSourceInkSurvivesItsOwnBlur() {
+    auto snapshot = fixture();
+    const QColor gray(141, 142, 143);
+    snapshot.image.fill(Qt::white);
+    {
+        QPainter painter(&snapshot.image);
+        for (int x = 24; x < 276; x += 11)
+            painter.fillRect(x, 26, 3, 28, gray);
+    }
+    ScreenshotOcrPresentation overlay;
+    overlay.lines = snapshot.lines;
+    prepareScreenshotOcrTextColors(overlay, snapshot.image, snapshot.canvasRect);
+    const auto background =
+        renderScreenshotOcrBackground(snapshot.image, snapshot.canvasRect, overlay, Qt::white);
+    require(background.applyContrast(overlay), "measure the blurred gray strokes");
+    const auto& line = overlay.lines.at(0);
+    require(line.sourceTextColor == gray &&
+                !line.blurredBackground.readable(snow_shot::presentation::relativeLuminance(gray)),
+            "the blurred strokes must push the sampled gray below the strict contrast threshold");
+    snapshot.filteredImage = background.image;
+    snapshot.filteredCanvasRect = background.canvasRect;
+    snapshot.lines = overlay.lines;
+    const auto rendered = renderScreenshotRecognitionImage(snapshot);
+    snapshot.lines[0].blurredBackground = {};
+    require(!rendered.isNull() && rendered == renderScreenshotRecognitionImage(snapshot),
+            "the measured blur must preserve the sampled gray in the exported overlay");
+    snapshot.lines[0].sourceTextColor = Qt::black;
+    require(rendered != renderScreenshotRecognitionImage(snapshot),
+            "the export must actually paint the gray label");
 }
 
 void blurContrastUsesTheRenderedTintWithoutChangingSourceInk() {
@@ -747,6 +779,7 @@ int main(int argc, char** argv) {
         cappedSnapshotsMatchDirectPaintingAtEveryResolution();
         smartMergeExportSamplesTheSourceBeforeTheLiveFillArrives();
         nativeBlurLuminanceMatchesConvertedPixels();
+        mutedSourceInkSurvivesItsOwnBlur();
         blurContrastUsesTheRenderedTintWithoutChangingSourceInk();
         rendersNativeCoordinatesAndPreservesSource();
         displayedBackgroundUsesCanvasCoordinates();

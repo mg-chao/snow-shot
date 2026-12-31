@@ -228,19 +228,63 @@ bool ScreenshotOcrLuminanceRange::readable(double ink) const {
            minimum + 0.05 >= minimumContrast * (ink + 0.05);
 }
 
-QColor ScreenshotOcrLuminanceRange::contrastingTextColor(const QColor& source) const {
-    if (minimum > maximum ||
-        (source.isValid() && readable(snow_shot::presentation::relativeLuminance(source))))
-        return source;
+QColor ScreenshotOcrLuminanceRange::contrastingTextColor(const QColor& source,
+                                                         const QColor& fallback) const {
+    const auto& color = source.isValid() ? source : fallback;
+    if (minimum > maximum)
+        return color;
+
     // Compare with the least favorable part of the background for each ink.
-    return QColor((minimum + 0.05) / 0.05 >= 1.05 / (maximum + 0.05) ? Qt::black : Qt::white);
+    const double dark = minimum + 0.05;
+    const double light = maximum + 0.05;
+    const QColor extreme(dark / 0.05 >= 1.05 / light ? Qt::black : Qt::white);
+    if (!color.isValid())
+        return extreme;
+    const double ink = snow_shot::presentation::relativeLuminance(color);
+    if (readable(ink))
+        return color;
+
+    // Blurring the original strokes leaves a faint shadow. Allow lower contrast only
+    // for measured ink on a consistent background, never for a theme fallback.
+    constexpr double maxBackgroundContrast = 1.5;
+    constexpr double minSourceContrast = 2.0;
+    constexpr double indistinctContrast = 1.5;
+    if (!source.isValid() || light >= maxBackgroundContrast * dark)
+        return extreme;
+    const bool brighten = ink > maximum;
+    const auto contrast = [=](double luminance) {
+        return brighten ? (luminance + 0.05) / light : dark / (luminance + 0.05);
+    };
+    const double ratio = contrast(ink);
+    if (ratio >= minSourceContrast)
+        return source;
+    if (ratio <= indistinctContrast || contrast(brighten ? 1.0 : 0.0) < minSourceContrast)
+        return extreme;
+
+    // Move away from the background without reversing polarity. Find the smallest
+    // 8-bit blend toward white or black that meets the target (at most eight probes).
+    const auto blend = [&](int amount) {
+        const auto channel = [&](int value) {
+            return (value * (255 - amount) + (brighten ? 255 : 0) * amount + 127) / 255;
+        };
+        return qRgb(channel(source.red()), channel(source.green()), channel(source.blue()));
+    };
+    int low = 0, high = 255;
+    while (high - low > 1) {
+        const int mid = (low + high) / 2;
+        if (contrast(snow_shot::presentation::opaqueLuminance(blend(mid))) >= minSourceContrast)
+            high = mid;
+        else
+            low = mid;
+    }
+    return QColor::fromRgb(blend(high));
 }
 
 QColor ScreenshotOcrLine::readableInk(const QColor& ink, const QColor& fallback) const {
     if (backgroundFillColor.isValid())
         return screenshotOcrContrastingTextColor(backgroundFillColor, ink);
-    const auto color = ink.isValid() ? ink : fallback;
-    return blurredBackground.contrastingTextColor(color.isValid() ? color : QColor(Qt::black));
+    const auto theme = fallback.isValid() ? fallback : QColor(Qt::black);
+    return blurredBackground.contrastingTextColor(ink, theme);
 }
 
 QColor screenshotOcrContrastingTextColor(const QColor& background, const QColor& source) {
