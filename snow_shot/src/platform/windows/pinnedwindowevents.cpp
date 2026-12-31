@@ -128,7 +128,7 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
         window.m_windowDragActive &&
         (type == WM_EXITSIZEMOVE || type == WM_CAPTURECHANGED || type == WM_CANCELMODE ||
          type == WM_LBUTTONUP || type == WM_NCLBUTTONUP);
-    if (type == WM_NCHITTEST || endingMove) {
+    if ((type == WM_NCHITTEST && !window.m_windowDragActive) || endingMove) {
         // USER32 can consume key changes during a system move. Resolve release
         // and hit testing against the same live modifier state.
         if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
@@ -502,13 +502,14 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
         if (nativeMessage->message == WM_NCHITTEST) {
             // A synthetic caption starts USER32 movement before Qt can distinguish a
             // click from a drag. The window owns that decision for every button.
-            const QPoint nativePosition(GET_X_LPARAM(nativeMessage->lParam),
-                                        GET_Y_LPARAM(nativeMessage->lParam));
-            const ScreenshotPinnedGeometryMapping mapping(
-                window.currentNativeGeometry(), window.size(), window.devicePixelRatioF());
             if (!window.m_windowDragActive &&
-                (!window.m_systemSizingActive || window.recognitionBlocksResizing()))
+                (!window.m_systemSizingActive || window.recognitionBlocksResizing())) {
+                const QPoint nativePosition(GET_X_LPARAM(nativeMessage->lParam),
+                                            GET_Y_LPARAM(nativeMessage->lParam));
+                const ScreenshotPinnedGeometryMapping mapping(
+                    window.currentNativeGeometry(), window.size(), window.devicePixelRatioF());
                 window.updateWindowDragCursor(mapping.localPosition(nativePosition), modifiers);
+            }
             if (result)
                 *result = HTCLIENT;
             return true;

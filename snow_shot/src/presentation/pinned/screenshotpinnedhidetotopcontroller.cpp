@@ -459,7 +459,7 @@ void ScreenshotPinnedHideToTopController::showHandle() {
     auto* backend = snow_shot::presentation::configurePinnedAuxiliary(handle);
     handle->winId();
     if (m_screen.screen) {
-        if (!backend->attach() || !backend->applyGeometry(hit, m_screen.screen)) {
+        if (!backend->attach() || !backend->applyGeometry(hit, m_screen.screen).isValid()) {
             exit();
             return;
         }
@@ -468,7 +468,7 @@ void ScreenshotPinnedHideToTopController::showHandle() {
         handle->move(hit.topLeft());
     }
     handle->show();
-    if (m_screen.screen && !backend->applyGeometry(hit, m_screen.screen)) {
+    if (m_screen.screen && !backend->applyGeometry(hit, m_screen.screen).isValid()) {
         exit();
         return;
     }

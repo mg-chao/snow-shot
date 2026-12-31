@@ -309,28 +309,33 @@ void nativePolicies(bool focus) {
         screen->name(), screen->serialNumber(),
         QPointF(120 + 1 / screen->devicePixelRatio(), 120 + 1 / screen->devicePixelRatio()),
         QSize(321, 181)};
-    require(platform->applyPlacement(placement, screen), "fractional Cocoa placement failed");
+    const auto roundedPosition = [origin = QPointF(screen->geometry().topLeft())](QPointF local) {
+        return QPointF((origin + local).toPoint()) - origin;
+    };
+    const auto applied = platform->applyPlacement(placement, screen);
+    require(applied.has_value(), "fractional Cocoa placement failed");
     events();
     const auto actual = platform->placement();
-    require(actual && actual->windowSize == placement.windowSize &&
-                actual->position == QPointF(placement.position.toPoint()),
+    require(actual == applied && actual->windowSize == placement.windowSize &&
+                actual->position == roundedPosition(placement.position),
             "Cocoa placement must quantize the logical origin once and preserve size");
     require(window.frame.size.width == 321 && window.frame.size.height == 181,
             "native Cocoa frame must use logical points even on Retina");
     const auto originalPlacement = placement;
     placement.position += QPointF(.13, .21);
-    require(platform->applyPlacement(placement, screen),
+    require(platform->applyPlacement(placement, screen).has_value(),
             "subpixel pointer positions must accept logical-frame rounding");
     const auto aligned = platform->placement();
     require(aligned && aligned->windowSize == placement.windowSize &&
                 widget.size() == placement.windowSize &&
-                aligned->position == QPointF(placement.position.toPoint()),
+                aligned->position == roundedPosition(placement.position),
             "subpixel movement must preserve size and read back the committed logical position");
-    require(platform->applyPlacement(originalPlacement, screen), "restore fractional placement");
+    require(platform->applyPlacement(originalPlacement, screen).has_value(),
+            "restore fractional placement");
     auto edgePlacement = originalPlacement;
     const int usableTop = screen->availableGeometry().top() - screen->geometry().top();
     edgePlacement.position = QPointF(70, usableTop - 10);
-    require(platform->applyPlacement(edgePlacement, screen),
+    require(platform->applyPlacement(edgePlacement, screen).has_value(),
             "pin movement must remain valid at the menu-bar boundary");
     const auto constrained = platform->placement();
     require(
@@ -341,14 +346,15 @@ void nativePolicies(bool focus) {
         "topmost pins must overlap the menu bar with matching Qt geometry and placement readback");
     auto dockPlacement = originalPlacement;
     dockPlacement.position = QPointF(70, screen->geometry().height() - 20);
-    require(platform->applyPlacement(dockPlacement, screen),
+    require(platform->applyPlacement(dockPlacement, screen).has_value(),
             "topmost pin placement must allow overlapping the Dock");
     const auto dockActual = platform->placement();
     require(dockActual && dockActual->position == dockPlacement.position &&
                 widget.geometry().topLeft() ==
                     screen->geometry().topLeft() + dockPlacement.position.toPoint(),
             "Dock overlap must preserve native and Qt geometry");
-    require(platform->applyPlacement(originalPlacement, screen), "restore edge placement");
+    require(platform->applyPlacement(originalPlacement, screen).has_value(),
+            "restore edge placement");
     QWidget floatingTool(nullptr, Qt::Tool | Qt::FramelessWindowHint);
     NSWindow* tool = reinterpret_cast<NSView*>(floatingTool.winId()).window;
     require(window.level > tool.level,
@@ -357,14 +363,15 @@ void nativePolicies(bool focus) {
             "disabling always-on-top must restore the normal window band");
     require(platform->attach() && window.level == NSNormalWindowLevel,
             "reattaching must preserve the always-on-top opt-out");
-    require(platform->applyPlacement(edgePlacement, screen),
+    require(platform->applyPlacement(edgePlacement, screen).has_value(),
             "normal pins must still accept placement near the menu bar");
     const auto normalPlacement = platform->placement();
     require(normalPlacement && normalPlacement->position == QPointF(70, usableTop),
             "disabling always-on-top must retain AppKit's normal menu-bar constraint");
     require(platform->setStaysOnTop(true) && window.level > tool.level,
             "re-enabling always-on-top must move the pin above floating tools");
-    require(platform->applyPlacement(originalPlacement, screen), "restore topmost placement");
+    require(platform->applyPlacement(originalPlacement, screen).has_value(),
+            "restore topmost placement");
     require((window.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) &&
                 (window.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary),
             "pin must join desktop and full-screen Spaces");

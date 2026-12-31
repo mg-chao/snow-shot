@@ -6310,6 +6310,13 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-pinned-window-tests --click-through-only -platform offscreen)
     set_tests_properties(snow-shot-pinned-click-through-tests PROPERTIES LABELS "unit"
         RUN_SERIAL TRUE TIMEOUT 60)
+    foreach(_scale IN ITEMS 1.25 1.5)
+        add_test(NAME snow-shot-pinned-click-through-move-dpi-${_scale}-tests
+            COMMAND snow-shot-pinned-window-tests --click-through-move-only -platform offscreen)
+        set_tests_properties(snow-shot-pinned-click-through-move-dpi-${_scale}-tests PROPERTIES
+            LABELS unit RUN_SERIAL TRUE TIMEOUT 60
+            ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT};QT_SCALE_FACTOR=${_scale}")
+    endforeach()
     add_test(NAME snow-shot-pinned-always-on-top-tests
         COMMAND snow-shot-pinned-window-tests --always-on-top-only -platform offscreen)
     set_tests_properties(snow-shot-pinned-always-on-top-tests PROPERTIES LABELS "unit"

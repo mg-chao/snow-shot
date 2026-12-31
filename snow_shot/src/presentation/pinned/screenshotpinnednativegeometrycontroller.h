@@ -98,6 +98,7 @@ class ScreenshotPinnedNativeGeometryController final {
     QRect m_targetGeometry;
     QRect m_moveReferenceGeometry;
     QPoint m_moveStartCursor;
+    std::optional<QPoint> m_lastTrackingProposal;
     screenshot_pinned_resize_geometry::DragHandle m_resizeHandle =
         screenshot_pinned_resize_geometry::DragHandle::BottomRight;
     Phase m_phase = Phase::Uninitialized;

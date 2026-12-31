@@ -13,8 +13,7 @@ struct PinnedDisplayGeometry {
     QRectF usableBounds;
     qreal backingScale = 1;
 };
-inline bool pinnedDisplayContains(const PinnedDisplayGeometry& display, const QPointF& point) {
-    const QRectF& bounds = display.desktopBounds;
+inline bool pinnedDisplayContains(const QRectF& bounds, const QPointF& point) {
     return point.x() >= bounds.left() && point.x() < bounds.left() + bounds.width() &&
            point.y() >= bounds.top() && point.y() < bounds.top() + bounds.height();
 }
@@ -23,6 +22,16 @@ inline QRectF pinnedDesktopRect(const storage::PinnedWindowPlacement& placement,
     return {display.desktopBounds.topLeft() + placement.position,
             QSizeF(placement.windowSize) /
                 storage::pinnedGeometryScale(display.backingScale, placement.units)};
+}
+inline QRect pinnedWindowRect(const storage::PinnedWindowPlacement& placement,
+                              const QPoint& displayOrigin, qreal backingScale) {
+    // Qt rounds logical frames in desktop coordinates. At half points on a negative
+    // display, rounding the local offset first can select the adjacent pixel.
+    if (placement.units == storage::PinnedGeometryUnits::LogicalPixels)
+        return {(QPointF(displayOrigin) + placement.position).toPoint(), placement.windowSize};
+    // Physical frames use the monitor's native origin and a scaled local offset.
+    const auto offset = (placement.position * std::max(qreal(1), backingScale)).toPoint();
+    return {displayOrigin + offset, placement.windowSize};
 }
 inline storage::PinnedWindowPlacement
 pinnedPlacementAtPointer(storage::PinnedWindowPlacement placement,
@@ -48,10 +57,9 @@ pinnedPlacementAtContentOrigin(storage::PinnedWindowPlacement placement,
     return pinnedPlacementAtPointer(std::move(placement), display, contentOrigin,
                                     QPointF(frameMargin, frameMargin));
 }
-template <typename Display, typename Describe, typename Apply, typename Read, typename Resolve>
+template <typename Display, typename Describe, typename Apply, typename Resolve>
 bool applyExactPinnedPlacement(storage::PinnedWindowPlacement requested, Display display,
-                               int frameMargin, Describe describe, Apply apply, Read read,
-                               Resolve resolve) {
+                               int frameMargin, Describe describe, Apply apply, Resolve resolve) {
     if (!display || !requested.isValid() || frameMargin < 0 ||
         requested.windowSize.width() <= qint64(frameMargin) * 2 ||
         requested.windowSize.height() <= qint64(frameMargin) * 2)
@@ -61,9 +69,9 @@ bool applyExactPinnedPlacement(storage::PinnedWindowPlacement requested, Display
     const QSize windowSize = requested.windowSize;
     const int attempts = requested.units == storage::PinnedGeometryUnits::LogicalPixels ? 1 : 3;
     for (int attempt = 0; attempt < attempts; ++attempt) {
-        if (!display || !apply(requested, display) || !display)
+        if (!display)
             return false;
-        const auto actual = read();
+        const auto actual = apply(requested, display);
         if (!actual || !display)
             return false;
         display = resolve(*actual, display);

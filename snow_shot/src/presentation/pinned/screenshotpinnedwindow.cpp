@@ -2291,7 +2291,12 @@ bool ScreenshotPinnedWindow::event(QEvent* event) {
         }
 
         static_cast<void>(reconcilePassiveNativeGeometry());
-        if (m_clickThroughActive && isVisible() && !updateClickThroughExitButtonGeometry()) {
+        // Qt can deliver Move inside the native call, later, or not at all for a
+        // fractional-DPI step. The drag handler places the tools after each apply.
+        const bool dragOwnsPlacement = (m_clickThroughDragOrigin || m_interactionPlacement) &&
+                                       (event->type() == QEvent::Move || m_surface.isApplying());
+        if (m_clickThroughActive && !dragOwnsPlacement && isVisible() &&
+            !updateClickThroughExitButtonGeometry()) {
             static_cast<void>(setClickThroughMode(false));
         }
     }
@@ -3047,16 +3052,18 @@ bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
             (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove ||
              event->type() == QEvent::MouseButtonRelease)) {
             auto* mouse = static_cast<QMouseEvent*>(event);
-            if (m_surface.platform()->usesControlledInteraction() &&
-                event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton)
-                return beginControlledInteraction(mouse->globalPosition(), {});
-            const QPoint physicalPosition =
-                (mouse->spontaneous() ? physicalCursorPosition() : std::nullopt)
-                    .value_or(nativePositionForWindowPosition(
-                                  mapFromGlobal(mouse->globalPosition().toPoint()))
-                                  .toPoint());
+            const auto physicalPosition = [this, mouse] {
+                if (mouse->spontaneous()) {
+                    if (const auto cursor = physicalCursorPosition())
+                        return *cursor;
+                }
+                const QPoint local = mapFromGlobal(mouse->globalPosition().toPoint());
+                return nativePositionForWindowPosition(local).toPoint();
+            };
             if (event->type() == QEvent::MouseButtonPress && mouse->button() == Qt::LeftButton) {
-                m_clickThroughDragOrigin = physicalPosition;
+                if (m_surface.platform()->usesControlledInteraction())
+                    return beginControlledInteraction(mouse->globalPosition(), {});
+                m_clickThroughDragOrigin = physicalPosition();
                 m_clickThroughDragGeometry = authoritativeNativeGeometry();
                 return true;
             }
@@ -3065,11 +3072,12 @@ bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
                 if (mouse->buttons().testFlag(Qt::LeftButton) ||
                     event->type() == QEvent::MouseButtonRelease) {
                     const QRect target = m_clickThroughDragGeometry.translated(
-                        physicalPosition - *m_clickThroughDragOrigin);
-                    if (applyWindowGeometry(target, GeometryMutation::Move)) {
-                        static_cast<void>(updateClickThroughExitButtonGeometry());
-                        schedulePersistence();
-                    }
+                        physicalPosition() - *m_clickThroughDragOrigin);
+                    const bool changed = target != authoritativeNativeGeometry() ||
+                                         observedNativeGeometry() != target;
+                    if (changed && applyWindowGeometry(target, GeometryMutation::Move) &&
+                        !updateClickThroughExitButtonGeometry())
+                        static_cast<void>(setClickThroughMode(false));
                 }
                 if (event->type() == QEvent::MouseButtonRelease ||
                     !mouse->buttons().testFlag(Qt::LeftButton)) {
@@ -3244,9 +3252,6 @@ void ScreenshotPinnedWindow::resizeEvent(QResizeEvent* event) {
     updateCanvasViewport();
     updateRecognitionContentGeometry();
     updateControlsGeometry();
-    if (m_clickThroughActive && !updateClickThroughExitButtonGeometry()) {
-        static_cast<void>(setClickThroughMode(false));
-    }
     if (m_editController != nullptr) {
         m_editController->updatePlacement();
     }
@@ -3280,10 +3285,8 @@ void ScreenshotPinnedWindow::moveEvent(QMoveEvent* event) {
         !passiveMismatch) {
         m_recognitionContent->refreshOriginalImagePreview();
     }
-    synchronizeQuickTextAnnotationToolbar();
-    if (m_clickThroughActive && !updateClickThroughExitButtonGeometry()) {
-        static_cast<void>(setClickThroughMode(false));
-    }
+    if (m_quickTextAnnotationToolbar || !m_quickTextAnnotationSelection.empty())
+        synchronizeQuickTextAnnotationToolbar();
 }
 
 void ScreenshotPinnedWindow::showEvent(QShowEvent* event) {
@@ -5694,13 +5697,17 @@ void ScreenshotPinnedWindow::beginAuxiliaryWindowInteraction() {
     }
 }
 
-void ScreenshotPinnedWindow::endAuxiliaryWindowInteraction() {
+void ScreenshotPinnedWindow::endAuxiliaryWindowInteraction(bool adoptScale) {
     if (!m_auxiliaryWindowInteractionActive) {
         return;
     }
     m_auxiliaryWindowInteractionActive = false;
     if (!isClosing()) {
-        updateCanvasViewport();
+        // Scale adoption also refreshes the viewport. Pure moves preserve the scale.
+        if (adoptScale)
+            adoptSettledNativeScale();
+        else
+            updateCanvasViewport();
     }
     if (m_editController != nullptr) {
         m_editController->endNativeWindowInteraction();
@@ -9673,7 +9680,9 @@ bool ScreenshotPinnedWindow::updateClickThroughExitButtonGeometry() {
     }
 
     setClickThroughScreen(screen);
-    const auto placeControl = [this, screen](QWidget* control, const QRect& physicalGeometry) {
+    const QRect bounds = pinned_platform::pinnedDisplayGeometry(*screen).usableBounds.toRect();
+    const auto placeControl = [this, screen, bounds](QWidget* control,
+                                                     const QRect& physicalGeometry) {
         const QRect logicalGeometry =
             snow_shot::presentation::pinnedLogicalRect(physicalGeometry, screen);
         if (!logicalGeometry.isValid() || logicalGeometry.isEmpty()) {
@@ -9683,7 +9692,6 @@ bool ScreenshotPinnedWindow::updateClickThroughExitButtonGeometry() {
         if (controlHandle == nullptr) {
             return false;
         }
-        const QRect bounds = pinned_platform::pinnedDisplayGeometry(*screen).usableBounds.toRect();
         if (bounds.width() < control->width() || bounds.height() < control->height()) {
             return false;
         }
@@ -9694,8 +9702,14 @@ bool ScreenshotPinnedWindow::updateClickThroughExitButtonGeometry() {
         // unchanged tool can invalidate the image beneath it when screen-edge
         // clamping makes them overlap, feeding more repaints into this path.
         if (control->isVisible() && controlHandle->screen() == screen &&
-            controlHandle->transientParent() == windowHandle() && control->pos() == position) {
-            return true;
+            controlHandle->transientParent() == windowHandle()) {
+            if (control->pos() == position)
+                return true;
+            // Moving an attached tool during a drag leaves its owner and stacking intact.
+            if (m_clickThroughDragOrigin || m_interactionPlacement) {
+                control->move(position);
+                return control->isVisible();
+            }
         }
         control->setScreen(screen);
         // Qt's layered backing store republishes the native position from its
@@ -10145,11 +10159,15 @@ void ScreenshotPinnedWindow::commitNativeGeometry(bool adoptScale) {
 }
 
 void ScreenshotPinnedWindow::handleNativeGeometryObservation() {
-    if (!m_presented || isClosing() || !m_surface.geometry() || m_surface.isApplying() ||
-        m_nativeRestoreInFlight || m_surface.platform()->isMinimized())
-        return;
     using Phase = ScreenshotPinnedNativeGeometryController::Phase;
-    if (m_surface.geometry()->phase() == Phase::DpiChanging) {
+    if (!m_presented || isClosing() || !m_surface.geometry() || m_surface.isApplying() ||
+        m_nativeRestoreInFlight)
+        return;
+    const auto phase = m_surface.geometry()->phase();
+    if ((phase != Phase::DpiChanging && phase != Phase::Stable) ||
+        m_surface.platform()->isMinimized())
+        return;
+    if (phase == Phase::DpiChanging) {
         const QRect target = m_surface.geometry()->targetGeometry();
         if (observedNativeGeometry() != target && !applyAndVerifyNativeGeometry(target)) {
             static_cast<void>(restoreCommittedNativeGeometry());
@@ -10159,8 +10177,7 @@ void ScreenshotPinnedWindow::handleNativeGeometryObservation() {
             commitNativeGeometry(true);
         else
             static_cast<void>(restoreCommittedNativeGeometry());
-    } else if (m_surface.geometry()->phase() == Phase::Stable &&
-               observedNativeGeometry() != m_surface.geometry()->authoritativeGeometry()) {
+    } else if (observedNativeGeometry() != m_surface.geometry()->authoritativeGeometry()) {
         static_cast<void>(restoreCommittedNativeGeometry());
     }
 }
@@ -10207,13 +10224,12 @@ bool ScreenshotPinnedWindow::shouldReconcileNativeGeometry() const {
 }
 
 bool ScreenshotPinnedWindow::reconcilePassiveNativeGeometry() {
-    // Minimized rectangles describe the system's icon, not the pinned content.
-    // Keep the committed content geometry until the native surface is restored.
-    if (m_surface.platform()->isMinimized())
+    if (!m_presented || isClosing() || m_surface.isApplying())
         return false;
+    // Never use a minimized window's icon rectangle as the pinned content geometry.
     if (m_surface.platform()->usesControlledInteraction()) {
-        if (!m_presented || isClosing() || m_surface.isApplying() || m_interactionPlacement ||
-            !m_platformPlacement || !screen() || m_platformReconciliationPending)
+        if (m_interactionPlacement || !m_platformPlacement || !screen() ||
+            m_platformReconciliationPending || m_surface.platform()->isMinimized())
             return false;
         const auto actual = m_surface.platform()->placement();
         if (actual && actual->windowSize == m_platformPlacement->windowSize &&
@@ -10229,8 +10245,8 @@ bool ScreenshotPinnedWindow::reconcilePassiveNativeGeometry() {
         }
         return restored;
     }
-    if (!m_presented || isClosing() || internalWinId() == 0 || m_surface.isApplying() ||
-        m_nativeRestoreInFlight || !shouldReconcileNativeGeometry())
+    if (internalWinId() == 0 || m_nativeRestoreInFlight || !shouldReconcileNativeGeometry() ||
+        m_surface.platform()->isMinimized())
         return false;
     const QRect target = m_surface.geometry()->targetGeometry();
     if (!target.isValid() || target.isEmpty() || m_surface.platform()->windowGeometry() == target) {

@@ -202,11 +202,12 @@ struct screenshot_pinned_window_native::SystemMoveKeyboard::Impl final : QObject
             auto* message = reinterpret_cast<MSG*>(lParam);
             GUITHREADINFO info{};
             info.cbSize = sizeof(info);
-            if (message != nullptr && GetGUIThreadInfo(GetCurrentThreadId(), &info) != FALSE &&
-                (info.flags & GUI_INMOVESIZE) != 0 &&
-                info.hwndMoveSize == toNativeHwnd(self->window->winId()) &&
+            if (message != nullptr &&
                 (message->message == WM_KEYDOWN || message->message == WM_KEYUP ||
-                 message->message == WM_SYSKEYDOWN || message->message == WM_SYSKEYUP)) {
+                 message->message == WM_SYSKEYDOWN || message->message == WM_SYSKEYUP) &&
+                GetGUIThreadInfo(GetCurrentThreadId(), &info) != FALSE &&
+                (info.flags & GUI_INMOVESIZE) != 0 &&
+                info.hwndMoveSize == toNativeHwnd(self->window->winId())) {
                 QScopedValueRollback<bool> guard(self->translating, true);
                 self->handled = false;
                 // USER32's modal move loop bypasses Qt's event dispatcher.

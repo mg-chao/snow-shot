@@ -170,11 +170,12 @@ class CurrentDisplayPlatform final : public platform::PinnedWindowPlatform {
     void detach() override {
         m_delegate->detach();
     }
-    bool applyPlacement(const platform::PinnedPlacement& placement, QScreen* screen,
-                        GeometryUpdate update) override {
+    std::optional<platform::PinnedPlacement>
+    applyPlacement(const platform::PinnedPlacement& placement, QScreen* screen,
+                   GeometryUpdate update) override {
         if (screen == nullptr || screen->geometry() != m_native.bounds) {
             ++rejectedPlacements;
-            return false;
+            return std::nullopt;
         }
         return m_delegate->applyPlacement(placement, screen, update);
     }

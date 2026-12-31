@@ -84,6 +84,29 @@ void displaySelectionPreservesIdentity() {
             "an empty display list must have no identity match");
 }
 
+void windowFramesRoundInTheirPlacementUnits() {
+    const QPoint origin(-1600, -300);
+    const QSize size(321, 181);
+    PinnedWindowPlacement placement{
+        {}, {}, QPointF(101, 201), size, PinnedGeometryUnits::LogicalPixels};
+    const QRect previous = pinnedWindowRect(placement, origin, 2);
+    require(previous == QRect(-1499, -99, 321, 181), "logical placement ignores backing scale");
+
+    // A half-point drag to the left and up must not be coalesced with the preceding frame.
+    placement.position = QPointF(100.5, 200.5);
+    const QRect moved = pinnedWindowRect(placement, origin, 2);
+    require(moved == previous.translated(-1, -1),
+            "negative desktop coordinates must round after adding the display origin");
+    placement.position = QPointF(100.49, 200.49);
+    require(pinnedWindowRect(placement, origin, 2) == moved,
+            "samples that land on the same logical frame must remain coalescible");
+
+    placement.units = PinnedGeometryUnits::PhysicalPixels;
+    placement.position = QPointF(100.25, 200.25);
+    require(pinnedWindowRect(placement, origin, 2) == QRect(origin + QPoint(201, 401), size),
+            "physical placement must round the scaled offset relative to its monitor");
+}
+
 void contentAnchorsSurviveMixedDisplayScales() {
     const PinnedDisplayGeometry source{QStringLiteral("source"), QStringLiteral("source-serial"),
                                        QRectF(-1600, -300, 1600, 1000),
@@ -172,13 +195,12 @@ void exactPlacementRetriesPreserveContentAfterDisplayReassignment() {
                 // outer origin. Its size readback already matches the requested extent.
                 const QPointF outer = pinnedDesktopRect(requested, *display).topLeft();
                 actual = pinnedPlacementAtPointer(requested, destination, outer, {});
-                return true;
+                return actual;
             };
             const auto describe = [](const PinnedDisplayGeometry* display) { return *display; };
             const auto resolve = [&](const auto&, const auto*) { return &destination; };
-            require(applyExactPinnedPlacement(
-                        original, &source, anchorMargin, describe, apply, [&] { return actual; },
-                        resolve),
+            require(applyExactPinnedPlacement(original, &source, anchorMargin, describe, apply,
+                                              resolve),
                     "exact placement must settle after a backend assigns another DPI display");
             const QPointF settled =
                 pinnedDesktopContentRect(*actual, destination, anchorMargin).topLeft();
@@ -194,17 +216,16 @@ void exactPlacementRetriesPreserveContentAfterDisplayReassignment() {
         }
 
         int attempts = 0;
-        std::optional<PinnedWindowPlacement> displaced;
         require(!applyExactPinnedPlacement(
                     original, &source, margin,
                     [](const PinnedDisplayGeometry* display) { return *display; },
                     [&](const auto& requested, const auto*) {
                         ++attempts;
-                        displaced = requested;
-                        displaced->position += QPointF(10, 10);
-                        return true;
+                        auto displaced = requested;
+                        displaced.position += QPointF(10, 10);
+                        return std::optional(displaced);
                     },
-                    [&] { return displaced; }, [&](const auto&, const auto*) { return &source; }) &&
+                    [&](const auto&, const auto*) { return &source; }) &&
                     attempts == (units == PinnedGeometryUnits::PhysicalPixels ? 3 : 1),
                 "an unsatisfied exact placement must fail after its bounded retries");
         const QPointF originalContent =
@@ -256,6 +277,7 @@ int main() {
                 "reserved frame must preserve one-unit content and reject empty content bounds");
     }
     displaySelectionPreservesIdentity();
+    windowFramesRoundInTheirPlacementUnits();
     contentAnchorsSurviveMixedDisplayScales();
     exactPlacementRetriesPreserveContentAfterDisplayReassignment();
     decorationGeometryRejectsOverflow();
@@ -283,10 +305,10 @@ int main() {
                                        QRectF(-1600, -262, 1600, 930), 2};
     const PinnedDisplayGeometry external{QStringLiteral("external"), QStringLiteral("b"),
                                          QRectF(0, 0, 1920, 1080), QRectF(0, 25, 1920, 1010), 1};
-    require(pinnedDisplayContains(retina, QPointF(-.25, 100)) &&
-                !pinnedDisplayContains(external, QPointF(-.25, 100)) &&
-                !pinnedDisplayContains(retina, QPointF(0, 100)) &&
-                pinnedDisplayContains(external, QPointF(0, 100)),
+    require(pinnedDisplayContains(retina.desktopBounds, QPointF(-.25, 100)) &&
+                !pinnedDisplayContains(external.desktopBounds, QPointF(-.25, 100)) &&
+                !pinnedDisplayContains(retina.desktopBounds, QPointF(0, 100)) &&
+                pinnedDisplayContains(external.desktopBounds, QPointF(0, 100)),
             "fractional boundary positions must select displays using half-open logical bounds");
     PinnedWindowPlacement placement{retina.name, retina.serial, QPointF(100.5, 200.5),
                                     QSize(321, 181),

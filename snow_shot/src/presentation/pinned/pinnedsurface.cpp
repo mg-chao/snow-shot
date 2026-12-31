@@ -78,8 +78,8 @@ bool PinnedSurface::applyStablePlacement(const storage::PinnedWindowPlacement& p
     return m_platform->applyStablePlacement(placement, screen);
 }
 
-bool PinnedSurface::applyPlacement(const storage::PinnedWindowPlacement& placement,
-                                   QScreen* screen) {
+std::optional<storage::PinnedWindowPlacement>
+PinnedSurface::applyPlacement(const storage::PinnedWindowPlacement& placement, QScreen* screen) {
     const auto guard = scopedApply();
     return m_platform->applyPlacement(placement, screen);
 }
@@ -88,9 +88,7 @@ QRect PinnedSurface::applyAndObserve(const QRect& target, QScreen* screen) {
     if (!target.isValid() || m_applying)
         return {};
     const auto guard = scopedApply();
-    if (!m_platform->applyGeometry(target, screen))
-        return {};
-    return m_platform->windowGeometry();
+    return m_platform->applyGeometry(target, screen);
 }
 
 bool PinnedSurface::applyAndVerify(const QRect& target, QScreen* screen) {
