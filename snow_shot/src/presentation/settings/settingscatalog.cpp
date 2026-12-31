@@ -3582,8 +3582,9 @@ SettingsItemDefinition clearHistoryItem() {
     payload.iconFactory = []() { return outlined_icons::Rest(); };
     payload.confirmation = {
         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Clear screenshot history?")),
-        settingsText(
-            QT_TRANSLATE_NOOP("SettingsCatalog", "All screenshot history will be removed")),
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog",
+                                       "This will permanently delete all screenshots, including "
+                                       "any favorites with important content.")),
         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Clear history")),
         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Cancel")),
     };
@@ -4217,8 +4218,8 @@ constexpr CatalogInlineItem catalogItemHistoryRetentionDays{
     .kind = CatalogItemKind::Integer,
     .id = u"history.retention-days",
     .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Retention period")),
-    .description = settingsText(
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Delete screenshots after they reach this age")),
+    .description = settingsText(QT_TRANSLATE_NOOP(
+        "SettingsCatalog", "Delete screenshots after they reach this age, except favorites")),
     .key = u"capture_history/retention_days",
     .binding = int(SettingsIntegerBinding ::HistoryRetentionDays),
     .suffix = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", " days")),
@@ -4232,8 +4233,9 @@ constexpr CatalogInlineItem catalogItemHistoryMaxEntries{
     .kind = CatalogItemKind::Integer,
     .id = u"history.max-entries",
     .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Maximum entries")),
-    .description = settingsText(QT_TRANSLATE_NOOP(
-        "SettingsCatalog", "Remove the oldest screenshots when this limit is exceeded")),
+    .description = settingsText(
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Remove the oldest screenshots when this limit is "
+                                             "exceeded. Favorites do not count toward the limit.")),
     .key = u"capture_history/max_entries",
     .binding = int(SettingsIntegerBinding ::HistoryMaxEntries),
     .suffix = {},
@@ -4248,7 +4250,8 @@ constexpr CatalogInlineItem catalogItemHistoryMaxDiskMib{
     .id = u"history.max-disk-mib",
     .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Maximum disk usage")),
     .description = settingsText(QT_TRANSLATE_NOOP(
-        "SettingsCatalog", "Limit how much disk space screenshot history can use")),
+        "SettingsCatalog",
+        "Limit disk usage for screenshots outside Favorites. Total usage can exceed this limit.")),
     .key = u"capture_history/max_disk_mib",
     .binding = int(SettingsIntegerBinding ::HistoryMaxDiskMiB),
     .suffix = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", " MiB")),

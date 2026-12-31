@@ -58,10 +58,6 @@
             <translation>%1 x %2 像素  ·  %3 个显示器</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>取消</translation>
-        </message>
-        <message>
             <source>Copy</source>
             <translation>复制</translation>
         </message>
@@ -162,10 +158,6 @@
             <translation>图像拼接</translation>
         </message>
         <message>
-            <source>This action cannot be undone</source>
-            <translation>此操作无法撤销</translation>
-        </message>
-        <message>
             <source>This screenshot cannot be pinned</source>
             <translation>此截图无法固定到屏幕</translation>
         </message>
@@ -200,6 +192,10 @@
     <context>
         <name>HistoryView</name>
         <message>
+            <source>Add to Favorites</source>
+            <translation>添加到收藏</translation>
+        </message>
+        <message>
             <source>Grid</source>
             <translation>网格</translation>
         </message>
@@ -210,6 +206,10 @@
         <message>
             <source>Preview</source>
             <translation>预览</translation>
+        </message>
+        <message>
+            <source>Remove from Favorites</source>
+            <translation>取消收藏</translation>
         </message>
         <message>
             <source>Select entry from %1</source>
@@ -1848,6 +1848,10 @@ Files:
         </translation>
         </message>
         <message>
+            <source>All</source>
+            <translation>全部</translation>
+        </message>
+        <message>
             <source>All sources</source>
             <translation>所有来源</translation>
         </message>
@@ -1868,12 +1872,28 @@ Files:
             <translation>更改来源或日期范围以查看更多历史记录</translation>
         </message>
         <message>
+            <source>Choose All to see more screenshots and add favorites</source>
+            <translation>选择“全部”以查看更多截图并添加收藏</translation>
+        </message>
+        <message>
             <source>Copied or pinned screenshots will appear here</source>
             <translation>已复制或固定到屏幕的截图会显示在这里</translation>
         </message>
         <message>
             <source>Copy to clipboard</source>
             <translation>复制到剪贴板</translation>
+        </message>
+        <message>
+            <source>Could not clear screenshot history</source>
+            <translation>无法清空截图历史记录</translation>
+        </message>
+        <message>
+            <source>Could not delete the selected screenshots</source>
+            <translation>无法删除所选截图</translation>
+        </message>
+        <message>
+            <source>Could not update Favorites</source>
+            <translation>无法更新收藏</translation>
         </message>
         <message>
             <source>Current monitor</source>
@@ -1916,6 +1936,14 @@ Files:
         <message>
             <source>End date</source>
             <translation>结束日期</translation>
+        </message>
+        <message>
+            <source>Favorites</source>
+            <translation>收藏</translation>
+        </message>
+        <message>
+            <source>Filter by favorite status</source>
+            <translation>按收藏状态筛选</translation>
         </message>
         <message>
             <source>Focused window</source>
@@ -1988,8 +2016,20 @@ Files:
             <translation>此操作无法撤销</translation>
         </message>
         <message>
+            <source>This favorite contains important content. Deleting it cannot be undone.</source>
+            <translation>这张已收藏的截图包含重要内容，删除后无法恢复。</translation>
+        </message>
+        <message>
             <source>This permanently removes every saved screenshot history entry</source>
             <translation>此操作将永久删除所有已保存的截图历史记录</translation>
+        </message>
+        <message>
+            <source>This selection includes favorites with important content. Deleting these entries cannot be undone.</source>
+            <translation>所选截图中有包含重要内容的收藏，删除后无法恢复。</translation>
+        </message>
+        <message>
+            <source>This will permanently delete all screenshots, including favorites with important content.</source>
+            <translation>将永久删除所有截图，包括含有重要内容的收藏。</translation>
         </message>
     </context>
     <context>

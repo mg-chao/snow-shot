@@ -190,7 +190,10 @@ struct CaptureHistoryRecord {
     bool cursorVisible = false;
     bool cursorAvailable = false;
 
-    friend bool operator==(const CaptureHistoryRecord& first, const CaptureHistoryRecord& second) {
+    bool favorite = false;
+
+    // Changing a favorite must not invalidate readers of the immutable capture.
+    friend bool sameCapture(const CaptureHistoryRecord& first, const CaptureHistoryRecord& second) {
         return first.contentKind == second.contentKind && first.id == second.id &&
                first.createdUtc == second.createdUtc && first.canvasBounds == second.canvasBounds &&
                first.selection == second.selection && first.displays == second.displays &&
@@ -201,6 +204,15 @@ struct CaptureHistoryRecord {
                first.cursorVisible == second.cursorVisible &&
                first.cursorAvailable == second.cursorAvailable;
     }
+
+    friend bool operator==(const CaptureHistoryRecord& first, const CaptureHistoryRecord& second) {
+        return first.favorite == second.favorite && sameCapture(first, second);
+    }
+};
+
+struct CaptureHistorySnapshot {
+    quint64 revision = 0;
+    QVector<CaptureHistoryRecord> records;
 };
 
 // Pending selections and persisted records share the same identity and desktop mapping.

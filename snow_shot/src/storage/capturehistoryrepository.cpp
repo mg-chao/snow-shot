@@ -40,7 +40,8 @@ constexpr qint64 kMaximumCanvasBytes = 16 * kMiB;
 constexpr qint64 kMaximumPixelsPerImage = 64'000'000;
 constexpr qint64 kMaximumPixelsPerRecord = 128'000'000;
 constexpr int kMaximumDisplays = 32;
-constexpr int kIndexVersion = 4;
+// Older writers must not silently discard favorites or prune their files.
+constexpr int kIndexVersion = 5;
 // Bounds arithmetic on persisted sizes without consulting payload files.
 constexpr qint64 kMaximumStoredBytes = 1LL << 40;
 constexpr auto kWorkerIdleTimeout = std::chrono::seconds(5);
@@ -164,6 +165,7 @@ QJsonObject recordJson(const StoredRecord& stored) {
     QJsonObject object{
         {QStringLiteral("id"), record.id},
         {QStringLiteral("created_utc"), record.createdUtc.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("favorite"), record.favorite},
         {QStringLiteral("source"), sourceText(record.source)},
         {QStringLiteral("canvas_bounds"),
          QJsonObject{{QStringLiteral("x"), record.canvasBounds.x()},
@@ -228,13 +230,14 @@ bool parseImage(const QJsonObject& object, const QString& file, QSize* size, qin
 
 bool parseRecord(const QJsonObject& object, StoredRecord* stored) {
     auto& record = stored->record;
-    for (const auto* key : {"cursor_visible", "cursor_available"}) {
+    for (const auto* key : {"cursor_visible", "cursor_available", "favorite"}) {
         const auto value = object.value(QLatin1String(key));
         if (!value.isUndefined() && !value.isBool())
             return false;
     }
     record.cursorVisible = object.value(QStringLiteral("cursor_visible")).toBool();
     record.cursorAvailable = object.value(QStringLiteral("cursor_available")).toBool();
+    record.favorite = object.value(QStringLiteral("favorite")).toBool();
     const QJsonValue contentKind = object.value(QStringLiteral("content_kind"));
     if (!contentKind.isUndefined()) {
         if (contentKind.toString() == QStringLiteral("result_only"))
@@ -924,6 +927,13 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
         enqueue(std::move(command));
     }
 
+    std::shared_future<StorageResult> toggleFavorite(const QString& id) override {
+        Command command;
+        command.kind = Kind::ToggleFavorite;
+        command.record.id = id;
+        return submit(std::move(command));
+    }
+
     std::shared_future<StorageResult> remove(const QString& id) override {
         return removeMany({id});
     }
@@ -948,9 +958,11 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
         return submit(std::move(command));
     }
 
-    std::shared_future<StorageResult> requestClear() override {
+    std::shared_future<StorageResult>
+    requestClear(std::optional<quint64> expectedRevision) override {
         Command command;
         command.kind = Kind::Clear;
+        command.expectedRevision = expectedRevision;
         return submit(std::move(command));
     }
 
@@ -992,7 +1004,16 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
     }
 
   private:
-    enum class Kind { Publish, Remove, Policy, Clear, ConditionalClear, Maintenance, ReadFailure };
+    enum class Kind {
+        Publish,
+        ToggleFavorite,
+        Remove,
+        Policy,
+        Clear,
+        ConditionalClear,
+        Maintenance,
+        ReadFailure
+    };
     struct Command {
         snow_shot::runtime::RuntimeActivityLease activity;
         Kind kind = Kind::Maintenance;
@@ -1018,7 +1039,8 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
     std::optional<StoredRecord> find(const CaptureHistoryRecord& record) const {
         std::lock_guard lock(m_stateMutex);
         const auto index = m_recordIndex.constFind(record.id);
-        if (index == m_recordIndex.cend() || !(m_snapshot.records[*index].record == record)) {
+        if (index == m_recordIndex.cend() ||
+            !sameCapture(m_snapshot.records[*index].record, record)) {
             return std::nullopt;
         }
         return m_snapshot.records[*index];
@@ -1134,12 +1156,9 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
         const QByteArray bytes = file.readAll();
         const QJsonDocument document = QJsonDocument::fromJson(bytes);
         const QJsonObject object = document.object();
-        if (file.error() != QFileDevice::NoError || !document.isObject() ||
-            (object.value(QStringLiteral("format_version")).toInteger() != kIndexVersion &&
-             object.value(QStringLiteral("format_version")).toInteger() != 1 &&
-             object.value(QStringLiteral("format_version")).toInteger() != 2 &&
-             object.value(QStringLiteral("format_version")).toInteger() != 3) ||
-            !object.value(QStringLiteral("records")).isArray() ||
+        const auto version = object.value(QStringLiteral("format_version")).toInteger();
+        if (file.error() != QFileDevice::NoError || !document.isObject() || version < 1 ||
+            version > kIndexVersion || !object.value(QStringLiteral("records")).isArray() ||
             !object.value(QStringLiteral("pending_deletions")).isArray()) {
             indexFailed();
             return;
@@ -1192,7 +1211,9 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
             return false;
         const auto cutoff = m_options.clock().toUTC().addDays(-current.retentionDays);
         return std::any_of(currentSnapshot.records.cbegin(), currentSnapshot.records.cend(),
-                           [&](const auto& record) { return record.record.createdUtc < cutoff; });
+                           [&](const auto& stored) {
+                               return !stored.record.favorite && stored.record.createdUtc < cutoff;
+                           });
     }
 
     void prune(Snapshot& next, bool capacity, const QString& protectedId = {}) const {
@@ -1201,21 +1222,29 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
             return;
         const auto cutoff = m_options.clock().toUTC().addDays(-current.retentionDays);
         qint64 bytes = 0;
-        for (const auto& record : next.records)
-            bytes += record.record.totalBytes;
-        qsizetype count = next.records.size();
+        qsizetype count = 0;
+        if (capacity) {
+            for (const auto& stored : std::as_const(next.records)) {
+                if (!stored.record.favorite) {
+                    bytes += stored.record.totalBytes;
+                    ++count;
+                }
+            }
+        }
         QSet<QString> victims;
         for (auto it = next.records.crbegin(); it != next.records.crend(); ++it) {
             const auto& record = it->record;
-            if (record.id == protectedId)
+            if (record.favorite || record.id == protectedId)
                 continue;
             if (record.createdUtc < cutoff ||
                 (capacity && (count > current.maxEntries ||
                               bytes > static_cast<qint64>(current.maxDiskMiB) * kMiB))) {
                 victims.insert(record.id);
                 next.pendingDeletions.insert(record.id, record.totalBytes);
-                bytes -= record.totalBytes;
-                --count;
+                if (capacity) {
+                    bytes -= record.totalBytes;
+                    --count;
+                }
             }
         }
         next.records.removeIf(
@@ -1301,6 +1330,24 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
         changed();
         cleanup();
         return {StorageResult::ok(), encoded.stored.record};
+    }
+
+    StorageResult toggleFavoriteNow(const QString& id) {
+        Snapshot next;
+        qsizetype index;
+        {
+            std::lock_guard lock(m_stateMutex);
+            index = m_recordIndex.value(id, -1);
+            if (index < 0)
+                return StorageResult::failure(QStringLiteral("stale_revision"));
+            next = m_snapshot;
+        }
+        auto& record = next.records[index].record;
+        record.favorite = !record.favorite;
+        if (!commit(std::move(next), true))
+            return StorageResult::failure(lastError());
+        changed();
+        return StorageResult::ok();
     }
 
     StorageResult removeManyNow(const QVector<QString>& ids) {
@@ -1438,7 +1485,9 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
         if (command.kind == Kind::Publish)
             ++m_publications;
         std::deque<Command> cancelled;
-        if (command.kind == Kind::Clear) {
+        // A revision-checked clear must follow queued changes (including a new
+        // favorite) and cannot cancel publications before its revision check.
+        if (command.kind == Kind::Clear && !command.expectedRevision) {
             for (auto it = m_queue.begin(); it != m_queue.end();) {
                 if (it->kind == Kind::Publish) {
                     cancelled.push_back(std::move(*it));
@@ -1483,6 +1532,9 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
                     case Kind::Publish:
                         command.publication->set_value(publishNow(command.draft));
                         break;
+                    case Kind::ToggleFavorite:
+                        result = toggleFavoriteNow(command.record.id);
+                        break;
                     case Kind::Remove:
                         result = removeManyNow(command.ids);
                         break;
@@ -1494,9 +1546,10 @@ class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
                         result = maintenance();
                         break;
                     case Kind::ReadFailure:
-                        if (find(command.record)) {
+                        if (const auto stored = find(command.record)) {
                             fail(command.reason);
-                            result = removeManyNow({command.record.id});
+                            if (!stored->record.favorite)
+                                result = removeManyNow({command.record.id});
                         }
                         break;
                     case Kind::Policy: {

@@ -1952,10 +1952,6 @@
             <translation>Все текущие настройки приложения будут заменены значениями из архива. Некоторые изменения вступят в силу после перезапуска приложения</translation>
         </message>
         <message>
-            <source>All screenshot history will be removed</source>
-            <translation>Вся история скриншотов будет удалена</translation>
-        </message>
-        <message>
             <source>All windows</source>
             <translation>Все окна</translation>
         </message>
@@ -3092,8 +3088,8 @@
             <translation>Удалить историю</translation>
         </message>
         <message>
-            <source>Delete screenshots after they reach this age</source>
-            <translation>Удалять скриншоты по достижении этого возраста</translation>
+            <source>Delete screenshots after they reach this age, except favorites</source>
+            <translation>Удалять снимки по истечении этого срока, кроме избранных</translation>
         </message>
         <message>
             <source>Delete temporary recording files</source>
@@ -3876,12 +3872,12 @@
             <translation>Светлая</translation>
         </message>
         <message>
-            <source>Limit how much disk space closed pinned windows can use</source>
-            <translation>Ограничить место на диске, которое могут занимать закрытые закреплённые окна</translation>
+            <source>Limit disk usage for screenshots outside Favorites. Total usage can exceed this limit.</source>
+            <translation>Ограничить место на диске для снимков вне избранного. Общий объём может превышать этот предел.</translation>
         </message>
         <message>
-            <source>Limit how much disk space screenshot history can use</source>
-            <translation>Ограничить место на диске для истории скриншотов</translation>
+            <source>Limit how much disk space closed pinned windows can use</source>
+            <translation>Ограничить место на диске, которое могут занимать закрытые закреплённые окна</translation>
         </message>
         <message>
             <source>Limit the width of pinned text, including padding</source>
@@ -4688,8 +4684,8 @@
             <translation>При превышении лимита удалять окна, закрытые раньше всех</translation>
         </message>
         <message>
-            <source>Remove the oldest screenshots when this limit is exceeded</source>
-            <translation>При превышении лимита удалять самые старые скриншоты</translation>
+            <source>Remove the oldest screenshots when this limit is exceeded. Favorites do not count toward the limit.</source>
+            <translation>При превышении лимита удаляются самые старые снимки. Избранные снимки не учитываются.</translation>
         </message>
         <message>
             <source>Repeat action</source>
@@ -5786,6 +5782,10 @@
         <message>
             <source>Theme, font, skins and toolbar size</source>
             <translation>Тема, шрифт, оформления и размер панели инструментов</translation>
+        </message>
+        <message>
+            <source>This will permanently delete all screenshots, including any favorites with important content.</source>
+            <translation>Все снимки экрана будут удалены безвозвратно, включая избранные снимки с важной информацией.</translation>
         </message>
         <message>
             <source>Thumbnail mode</source>

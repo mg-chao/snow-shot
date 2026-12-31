@@ -3,6 +3,7 @@
 #include "snow_shot/presentation/components/actionpopupmenu.h"
 #include "snow_shot/presentation/components/historyentrydragframe.h"
 #include "snow_shot/presentation/components/historyentryviewport.h"
+#include "snow_shot/presentation/components/historypagecommon.h"
 
 #include "widgets/checkbox.h"
 #include "widgets/image.h"
@@ -26,7 +27,8 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
   public:
     HistoryGridTile(QWidget* parent, const QString& prefix, const QString& id,
                     adqt::widgets::AdImageLoader* loader, const HistoryEntryGrid::MenuFactory& menu,
-                    const HistoryEntryGrid::SelectionChanged& selectionChanged)
+                    const HistoryEntryGrid::SelectionChanged& selectionChanged,
+                    bool supportsFavorites)
         : HistoryEntryDragFrame(parent) {
         setObjectName(prefix + QStringLiteral("GridTile"));
         setProperty("recordId", id);
@@ -51,6 +53,8 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
                 tokens.colors.indicatorBorderColor = m_scheme.map.colorTextTertiary;
             return tokens;
         });
+        if (supportsFavorites)
+            m_favorite = new history_page::FavoriteButton(this);
         m_popup = new ActionPopupMenu(*m_checkbox, [this, menu, id] {
             m_menu = menu(this, id);
             return m_menu.data();
@@ -65,11 +69,17 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
         return m_image;
     }
 
+    [[nodiscard]] history_page::FavoriteButton* favoriteButton() const {
+        return m_favorite;
+    }
+
     [[nodiscard]] adqt::widgets::AdContextMenu* menu() const {
         return m_menu && m_menu->isPopupVisible() ? m_menu.data() : nullptr;
     }
 
     void setCover(const HistoryEntryGrid::Cover& cover, quint64 generation) {
+        if (m_favorite)
+            m_favorite->setFavorite(cover.favorite.value());
         m_image->setAltText(cover.image.altText);
         setToolTip(cover.timestamp);
         m_checkbox->setAccessibleName(
@@ -96,6 +106,8 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
 
     void applyTheme(const styles::ThemeColorScheme& scheme) {
         m_scheme = scheme;
+        if (m_favorite)
+            m_favorite->applyTheme(scheme);
         adqt::widgets::AdImage::ComponentTokens tokens;
         tokens.borderRadius = scheme.metricAlias.borderRadius;
         tokens.borderWidth = std::max<qreal>(1.0, scheme.metricAlias.lineWidth);
@@ -126,9 +138,10 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
     }
 
     void mousePressEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && QRectF(rect()).contains(event->position()) &&
-            !QRectF(m_checkbox->geometry()).contains(event->position())) {
-            beginImageDrag(*event, [this] { m_checkbox->click(); });
+        if (QRectF(rect()).contains(event->position()) &&
+            !QRectF(m_checkbox->geometry()).contains(event->position()) &&
+            (!m_favorite || !QRectF(m_favorite->geometry()).contains(event->position())) &&
+            beginEntryPress(*event, m_checkbox, m_favorite)) {
             event->accept();
             return;
         }
@@ -138,11 +151,17 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
     void resizeEvent(QResizeEvent* event) override {
         QFrame::resizeEvent(event);
         m_image->setGeometry(rect());
-        const int inset = std::min({6, width() / 6, height() / 6});
+        const int inset = std::min({6, width() / (m_favorite ? 12 : 6), height() / 6});
         const QSize controlSpace(std::max(1, width() - 2 * inset),
                                  std::max(1, height() - 2 * inset));
         m_checkbox->resize(m_checkbox->sizeHint().boundedTo(controlSpace));
         m_checkbox->move(inset, inset);
+        if (m_favorite) {
+            const int side = std::min({m_favorite->sizeHint().height(), controlSpace.height(),
+                                       controlSpace.width() - m_checkbox->width() - 2});
+            m_favorite->resize(std::max(1, side), std::max(1, side));
+            m_favorite->move(width() - inset - m_favorite->width(), inset);
+        }
         updateImageFit();
     }
 
@@ -176,6 +195,7 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
     }
 
     adqt::widgets::AdCheckbox* m_checkbox = nullptr;
+    history_page::FavoriteButton* m_favorite = nullptr;
     adqt::widgets::AdImage* m_image = nullptr;
     ActionPopupMenu* m_popup = nullptr;
     QPointer<adqt::widgets::AdContextMenu> m_menu;
@@ -217,9 +237,14 @@ void HistoryEntryGrid::updateVisibleEntries(const QSet<QString>& selected, bool 
             const QString& id = m_ids[index];
             auto* tile = static_cast<HistoryGridTile*>(retained);
             if (!tile) {
-                tile = new HistoryGridTile(m_host, m_namePrefix, id, m_loader, m_createMenu,
-                                           m_selectionChanged);
+                tile =
+                    new HistoryGridTile(m_host, m_namePrefix, id, m_loader, m_createMenu,
+                                        m_selectionChanged, m_covers[index].favorite.has_value());
                 tile->applyTheme(m_scheme);
+                if (auto* favorite = tile->favoriteButton()) {
+                    connect(favorite, &QAbstractButton::clicked, this,
+                            [this, id] { emit favoriteToggleRequested(id); });
+                }
                 connect(tile, &HistoryEntryDragFrame::imageDragRequested, this,
                         [this, id](QObject* gesture) { emit imageDragRequested(gesture, id); });
                 connect(tile->image(), &adqt::widgets::AdImage::naturalImageSizeChanged, this,

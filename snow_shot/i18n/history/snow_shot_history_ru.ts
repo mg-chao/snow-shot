@@ -58,10 +58,6 @@
             <translation>%1 × %2 px  ·  дисплеев: %3</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>Отмена</translation>
-        </message>
-        <message>
             <source>Copy</source>
             <translation>Копировать</translation>
         </message>
@@ -162,10 +158,6 @@
             <translation>Склеить изображения</translation>
         </message>
         <message>
-            <source>This action cannot be undone</source>
-            <translation>Это действие нельзя отменить</translation>
-        </message>
-        <message>
             <source>This screenshot cannot be pinned</source>
             <translation>Этот скриншот нельзя закрепить на экране</translation>
         </message>
@@ -200,6 +192,10 @@
     <context>
         <name>HistoryView</name>
         <message>
+            <source>Add to Favorites</source>
+            <translation>Добавить в избранное</translation>
+        </message>
+        <message>
             <source>Grid</source>
             <translation>Сетка</translation>
         </message>
@@ -210,6 +206,10 @@
         <message>
             <source>Preview</source>
             <translation>Просмотр</translation>
+        </message>
+        <message>
+            <source>Remove from Favorites</source>
+            <translation>Удалить из избранного</translation>
         </message>
         <message>
             <source>Select entry from %1</source>
@@ -1856,6 +1856,10 @@ Files:
         </translation>
         </message>
         <message>
+            <source>All</source>
+            <translation>Все</translation>
+        </message>
+        <message>
             <source>All sources</source>
             <translation>Все источники</translation>
         </message>
@@ -1876,12 +1880,28 @@ Files:
             <translation>Измените источник или диапазон дат, чтобы увидеть больше записей истории</translation>
         </message>
         <message>
+            <source>Choose All to see more screenshots and add favorites</source>
+            <translation>Выберите «Все», чтобы просмотреть другие снимки и добавить их в избранное</translation>
+        </message>
+        <message>
             <source>Copied or pinned screenshots will appear here</source>
             <translation>Скопированные или закреплённые скриншоты появятся здесь</translation>
         </message>
         <message>
             <source>Copy to clipboard</source>
             <translation>Копировать в буфер обмена</translation>
+        </message>
+        <message>
+            <source>Could not clear screenshot history</source>
+            <translation>Не удалось очистить историю снимков экрана</translation>
+        </message>
+        <message>
+            <source>Could not delete the selected screenshots</source>
+            <translation>Не удалось удалить выбранные снимки экрана</translation>
+        </message>
+        <message>
+            <source>Could not update Favorites</source>
+            <translation>Не удалось обновить избранное</translation>
         </message>
         <message>
             <source>Current monitor</source>
@@ -1926,6 +1946,14 @@ Files:
         <message>
             <source>End date</source>
             <translation>Дата окончания</translation>
+        </message>
+        <message>
+            <source>Favorites</source>
+            <translation>Избранное</translation>
+        </message>
+        <message>
+            <source>Filter by favorite status</source>
+            <translation>Фильтр по избранному</translation>
         </message>
         <message>
             <source>Focused window</source>
@@ -2000,8 +2028,20 @@ Files:
             <translation>Это действие нельзя отменить</translation>
         </message>
         <message>
+            <source>This favorite contains important content. Deleting it cannot be undone.</source>
+            <translation>Этот снимок из избранного содержит важную информацию. Удаление нельзя отменить.</translation>
+        </message>
+        <message>
             <source>This permanently removes every saved screenshot history entry</source>
             <translation>Все сохранённые записи истории скриншотов будут удалены безвозвратно</translation>
+        </message>
+        <message>
+            <source>This selection includes favorites with important content. Deleting these entries cannot be undone.</source>
+            <translation>Среди выбранных снимков есть избранные с важной информацией. Удаление нельзя отменить.</translation>
+        </message>
+        <message>
+            <source>This will permanently delete all screenshots, including favorites with important content.</source>
+            <translation>Все снимки экрана будут удалены безвозвратно, включая избранные снимки с важной информацией.</translation>
         </message>
     </context>
     <context>

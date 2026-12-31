@@ -31,7 +31,9 @@
 #include "widgets/carousel.h"
 #include "widgets/checkbox.h"
 #include "widgets/date_picker.h"
+#include "widgets/detail/flow_layout.h"
 #include "widgets/image.h"
+#include "widgets/message.h"
 #include "widgets/modal.h"
 #include "widgets/pagination.h"
 #include "widgets/context_menu.h"
@@ -184,6 +186,12 @@ QString sourceKey(storage::CaptureHistorySource source) {
     return QStringLiteral("clipboard");
 }
 
+bool sameCaptures(const QVector<storage::CaptureHistoryRecord>& first,
+                  const QVector<storage::CaptureHistoryRecord>& second) {
+    return std::equal(first.cbegin(), first.cend(), second.cbegin(), second.cend(),
+                      [](const auto& a, const auto& b) { return sameCapture(a, b); });
+}
+
 QString formattedBytes(qint64 bytes) {
     if (bytes < 1024) {
         return ScreenshotHistoryPageWidget::tr("%1 B").arg(bytes);
@@ -229,10 +237,11 @@ class ApplicationStorageHistoryDataSource final : public ScreenshotHistoryPageDa
         m_cancellationToken = std::make_shared<std::atomic_bool>(false);
     }
 
-    QVector<storage::CaptureHistoryRecord> records() const override {
+    storage::CaptureHistorySnapshot snapshot() const override {
         auto& applicationStorage = storage::ApplicationStorage::instance();
-        return applicationStorage.isInitialized() ? applicationStorage.captureHistory().records()
-                                                  : QVector<storage::CaptureHistoryRecord>{};
+        return applicationStorage.isInitialized()
+                   ? applicationStorage.captureHistory().recordsSnapshot()
+                   : storage::CaptureHistorySnapshot{};
     }
 
     std::optional<storage::CaptureHistoryAssetSet>
@@ -352,32 +361,52 @@ class ApplicationStorageHistoryDataSource final : public ScreenshotHistoryPageDa
         });
     }
 
-    void remove(const QString& id) override {
-        auto& applicationStorage = storage::ApplicationStorage::instance();
-        if (applicationStorage.isInitialized()) {
-            static_cast<void>(applicationStorage.captureHistory().remove(id));
+    void toggleFavorite(const QString& id) override {
+        auto& app = storage::ApplicationStorage::instance();
+        const auto error = ScreenshotHistoryPageWidget::tr("Could not update Favorites");
+        if (!app.isInitialized()) {
+            emit writeFailed(error);
+            return;
         }
+        observeWrite(app.captureHistory().toggleFavorite(id), error);
     }
 
-    bool requestRemoveMany(const QVector<QString>& ids) override {
-        auto& applicationStorage = storage::ApplicationStorage::instance();
-        if (ids.isEmpty()) {
-            return true;
-        }
-        if (!applicationStorage.isInitialized() || !applicationStorage.status().writeAvailable) {
+    bool requestRemove(const QVector<QString>& ids, quint64 revision) override {
+        auto& app = storage::ApplicationStorage::instance();
+        if (!app.isInitialized() || !app.status().writeAvailable)
             return false;
-        }
-        const auto result = applicationStorage.captureHistory().removeMany(ids);
-        return result.valid() &&
-               (result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready ||
-                result.get().success);
+        return observeWrite(
+            app.captureHistory().removeIfRevision(ids, revision),
+            ScreenshotHistoryPageWidget::tr("Could not delete the selected screenshots"));
     }
 
-    bool requestClear() override {
-        return storage::ApplicationStorage::instance().requestCaptureHistoryClear();
+    bool requestClear(quint64 revision) override {
+        return observeWrite(
+            storage::ApplicationStorage::instance().requestCaptureHistoryClearAsync(revision),
+            ScreenshotHistoryPageWidget::tr("Could not clear screenshot history"));
     }
 
   private:
+    bool observeWrite(std::shared_future<storage::StorageResult> result, const QString& error) {
+        if (result.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+            if (result.get().success)
+                return true;
+            emit writeFailed(error);
+            return false;
+        }
+        const QPointer<ApplicationStorageHistoryDataSource> guarded(this);
+        historyTaskExecutor().submit([guarded, result = std::move(result), error] {
+            if (result.get().success)
+                return;
+            QMetaObject::invokeMethod(qApp, snow_shot::runtime::trackRuntimeWork([guarded, error] {
+                                          if (guarded)
+                                              emit guarded->writeFailed(error);
+                                      }),
+                                      Qt::QueuedConnection);
+        });
+        return true;
+    }
+
     std::shared_ptr<std::atomic_bool> m_cancellationToken;
 };
 
@@ -633,17 +662,13 @@ class HistoryEntryWidget final : public HistoryEntryCard {
   public:
     static history_page::EntryAction action(EntryActionId id, bool hasResult,
                                             bool copyEnabled = true);
-    static history_page::DeletePrompt deletePrompt() {
-        return {tr("Delete this screenshot history entry?"), tr("This action cannot be undone"),
-                tr("Delete"), tr("Cancel")};
-    }
-
     HistoryEntryWidget(const storage::CaptureHistoryRecord& record,
                        const std::optional<storage::CaptureHistoryAssetSet>& assets,
                        ScreenshotHistoryPageDataSource* dataSource,
                        adqt::widgets::AdImageViewer* viewer, bool selected, bool copyEnabled,
                        std::function<void(bool)> selectionChanged,
-                       std::function<void(EntryActionId, QWidget*)> actionRequested,
+                       std::function<void()> toggleFavorite,
+                       std::function<void(EntryActionId)> actionRequested,
                        QWidget* parent = nullptr)
         : HistoryEntryCard(parent), m_record(record), m_assets(assets),
           m_selectionChanged(std::move(selectionChanged)),
@@ -655,6 +680,10 @@ class HistoryEntryWidget final : public HistoryEntryCard {
             record.createdUtc.toLocalTime().toString(QStringLiteral("yyyy-MM-dd  HH:mm:ss")));
         m_selectionCheckbox->setObjectName(QStringLiteral("screenshotHistoryEntrySelection"));
         m_selectionCheckbox->setChecked(selected);
+        m_favorite = new history_page::FavoriteButton(details);
+        setTitleAction(m_favorite);
+        m_favorite->setFavorite(record.favorite);
+        connect(m_favorite, &QAbstractButton::clicked, this, std::move(toggleFavorite));
         m_sourceLabel = sourceLabel();
         m_sourceLabel->setObjectName(QStringLiteral("screenshotHistorySourceBadge"));
 
@@ -741,6 +770,7 @@ class HistoryEntryWidget final : public HistoryEntryCard {
             image->setSemanticStyles(imageStyles);
             image->setLoadingPolicy(adqt::widgets::AdImage::LoadingPolicy::WhenVisible);
             image->setDecodePolicy(adqt::widgets::AdImage::DecodePolicy::FitWidget);
+            image->setRetryOnFailure(false);
             image->setViewer(viewer);
             image->setImageLoader(imageLoader);
             QUrl previewSource;
@@ -775,21 +805,43 @@ class HistoryEntryWidget final : public HistoryEntryCard {
         setPreviewWidget(m_carousel);
 
         connect(m_editButton, &QAbstractButton::clicked, this,
-                [this] { m_actionRequested(EntryActionId::Edit, nullptr); });
+                [this] { m_actionRequested(EntryActionId::Edit); });
         connect(m_selectionCheckbox, &QAbstractButton::toggled, this,
                 [this](bool checked) { m_selectionChanged(checked); });
         connect(m_copyButton, &QAbstractButton::clicked, this,
-                [this] { m_actionRequested(EntryActionId::Copy, nullptr); });
+                [this] { m_actionRequested(EntryActionId::Copy); });
 
         retranslateUi();
     }
 
     bool matchesRecord(const storage::CaptureHistoryRecord& record) const {
-        return m_record == record;
+        return sameCapture(m_record, record);
+    }
+
+    void setFavorite(bool favorite) {
+        m_record.favorite = favorite;
+        m_favorite->setFavorite(favorite);
+    }
+
+    void applyTheme(const styles::ThemeColorScheme& scheme) {
+        HistoryEntryCard::applyTheme(scheme);
+        m_favorite->applyTheme(scheme);
     }
 
     bool matchesAssets(const std::optional<storage::CaptureHistoryAssetSet>& assets) const {
         return m_assets == assets;
+    }
+
+    void refreshThumbnails(quint64 generation) {
+        // A retained favorite may keep the same URLs even after its files are restored.
+        // Retry failed images once per asset refresh, regardless of how often the row rebinds.
+        if (m_thumbnailGeneration == generation)
+            return;
+        m_thumbnailGeneration = generation;
+        for (auto* image : m_images) {
+            if (image->loadFailed())
+                image->reload();
+        }
     }
 
     void setSelected(bool selected) {
@@ -867,16 +919,6 @@ class HistoryEntryWidget final : public HistoryEntryCard {
     }
 
   protected:
-    void mousePressEvent(QMouseEvent* event) override {
-        if (event != nullptr && event->button() == Qt::MiddleButton) {
-            if (m_copyButton->isEnabled() && m_copyButton->isVisible())
-                m_actionRequested(EntryActionId::Copy, nullptr);
-            event->accept();
-            return;
-        }
-        HistoryEntryCard::mousePressEvent(event);
-    }
-
     void changeEvent(QEvent* event) override {
         QFrame::changeEvent(event);
         if (event != nullptr && event->type() == QEvent::LanguageChange) {
@@ -893,10 +935,9 @@ class HistoryEntryWidget final : public HistoryEntryCard {
             history_page::addEntryAction(
                 menu, id, action(id, m_record.result.has_value()), [this, id] {
                     if (id == EntryActionId::Delete) {
-                        QTimer::singleShot(0, this,
-                                           [this, id] { m_actionRequested(id, m_moreButton); });
+                        QTimer::singleShot(0, this, [this, id] { m_actionRequested(id); });
                     } else {
-                        m_actionRequested(id, nullptr);
+                        m_actionRequested(id);
                     }
                 });
         }
@@ -906,7 +947,8 @@ class HistoryEntryWidget final : public HistoryEntryCard {
     storage::CaptureHistoryRecord m_record;
     std::optional<storage::CaptureHistoryAssetSet> m_assets;
     std::function<void(bool)> m_selectionChanged;
-    std::function<void(EntryActionId, QWidget*)> m_actionRequested;
+    std::function<void(EntryActionId)> m_actionRequested;
+    history_page::FavoriteButton* m_favorite = nullptr;
     adqt::widgets::AdCheckbox* m_selectionCheckbox = nullptr;
     QLabel* m_sourceLabel = nullptr;
     adqt::widgets::AdButton* m_editButton = nullptr;
@@ -915,6 +957,7 @@ class HistoryEntryWidget final : public HistoryEntryCard {
     QPointer<adqt::widgets::AdContextMenu> m_moreMenu;
     adqt::widgets::AdCarousel* m_carousel = nullptr;
     QVector<adqt::widgets::AdImage*> m_images;
+    quint64 m_thumbnailGeneration = 0;
     QLabel* m_previewPlaceholder = nullptr;
 };
 
@@ -1054,19 +1097,20 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
     auto* filtersHost = new QWidget(content);
     filtersHost->setObjectName(QStringLiteral("screenshotHistoryFilters"));
     filtersHost->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto* filtersLayout = new QHBoxLayout(filtersHost);
-    filtersLayout->setContentsMargins(0, 0, 0, 0);
-    filtersLayout->setSpacing(8);
+    auto* filtersLayout =
+        new adqt::widgets::detail::FlowLayout(filtersHost, 0, metric.marginXS, metric.marginXS);
+    m_favoriteFilter = new adqt::widgets::AdSegmented(filtersHost);
+    m_favoriteFilter->setObjectName(QStringLiteral("screenshotHistoryFavoriteFilter"));
+    filtersLayout->addWidget(m_favoriteFilter);
     m_sourceFilter = new adqt::widgets::AdSelect(filtersHost);
     m_sourceFilter->setObjectName(QStringLiteral("screenshotHistorySourceFilter"));
     history_page::configureSourceFilter(m_sourceFilter);
-    filtersLayout->addWidget(m_sourceFilter, 0);
+    filtersLayout->addWidget(m_sourceFilter);
 
     m_dateRangeFilter = new adqt::widgets::AdDateRangePicker(filtersHost);
     m_dateRangeFilter->setObjectName(QStringLiteral("screenshotHistoryDateRangeFilter"));
     history_page::configureDateFilter(m_dateRangeFilter);
-    filtersLayout->addWidget(m_dateRangeFilter, 0);
-    filtersLayout->addStretch(1);
+    filtersLayout->addWidget(m_dateRangeFilter);
     contentLayout->addWidget(filtersHost, 0);
     contentLayout->addSpacing(metric.marginSM);
 
@@ -1123,22 +1167,9 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
         QStringLiteral("screenshotHistoryDeleteSelectedConfirm"));
     m_deleteSelectedConfirmation->setSourceWidget(m_deleteSelectedButton);
     history_page::configureDeleteConfirmation(m_deleteSelectedConfirmation);
-    m_entryDeleteConfirmation = new adqt::widgets::AdPopconfirm(content);
-    m_entryDeleteConfirmation->setObjectName(QStringLiteral("screenshotHistoryEntryDeleteConfirm"));
-    // More anchors the shared confirmation; only a Delete action may open it.
-    m_entryDeleteConfirmation->setTriggers({});
-    m_entryDeleteConfirmation->setPlacement(adqt::widgets::AdPopconfirm::Placement::Top);
-    m_entryDeleteConfirmation->setPopupLayerMode(
-        adqt::widgets::AdPopconfirm::PopupLayerMode::QtTool);
-    history_page::configureDeleteConfirmation(m_entryDeleteConfirmation);
-    connect(m_entryDeleteConfirmation, &adqt::widgets::AdPopconfirm::accepted, this, [this] {
-        const QString id = m_entryViewport->idForControl(m_entryDeleteConfirmation->sourceWidget());
-        m_entryDeleteConfirmation->setSourceWidget(nullptr);
-        if (!id.isEmpty())
-            removeEntry(id);
-    });
-    connect(m_entryDeleteConfirmation, &adqt::widgets::AdPopconfirm::rejected, this,
-            [this] { m_entryDeleteConfirmation->setSourceWidget(nullptr); });
+    // Decide which confirmation to show from the complete set of deletion targets.
+    m_deleteAllConfirmation->setTriggers({});
+    m_deleteSelectedConfirmation->setTriggers({});
 
     m_entriesHost = new QWidget(content);
     m_entriesHost->setObjectName(QStringLiteral("screenshotHistoryEntries"));
@@ -1156,6 +1187,8 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
         [this](const QString& id, bool selected) { handleEntrySelectionChanged(id, selected); });
     connect(m_entryGrid, &HistoryEntryGrid::imageDragRequested, this,
             &ScreenshotHistoryPageWidget::requestImageDrag);
+    connect(m_entryGrid, &HistoryEntryGrid::favoriteToggleRequested, this,
+            &ScreenshotHistoryPageWidget::toggleFavorite);
     contentLayout->addWidget(m_entriesHost, 1);
 
     m_emptyIcon = new QLabel(m_entriesHost);
@@ -1189,22 +1222,31 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
 
     connect(m_viewSwitch, &adqt::widgets::AdSegmented::currentValueChanged, this,
             [this](const QVariant& value) { setViewMode(value.value<HistoryViewMode>()); });
-    connect(m_sourceFilter, &adqt::widgets::AdSelect::currentValuesChanged, this,
-            [this](const QVariantList&) {
-                clearSelection();
-                rebuildFilteredRecords(true);
-            });
+    const auto filterChanged = [this] {
+        clearSelection();
+        rebuildFilteredRecords(true);
+    };
+    connect(m_favoriteFilter, &adqt::widgets::AdSegmented::currentValueChanged, this,
+            filterChanged);
+    connect(m_sourceFilter, &adqt::widgets::AdSelect::currentValuesChanged, this, filterChanged);
     connect(m_dateRangeFilter, &adqt::widgets::AdDateRangePicker::rangeChanged, this,
-            [this](const QDate&, const QDate&) {
-                clearSelection();
-                rebuildFilteredRecords(true);
-            });
+            filterChanged);
     connect(m_refreshButton, &QAbstractButton::clicked, this,
             &ScreenshotHistoryPageWidget::refresh);
-    connect(m_deleteAllConfirmation, &adqt::widgets::AdPopconfirm::accepted, this,
-            &ScreenshotHistoryPageWidget::requestDeleteAll);
-    connect(m_deleteSelectedConfirmation, &adqt::widgets::AdPopconfirm::accepted, this,
-            &ScreenshotHistoryPageWidget::requestDeleteSelected);
+    const auto connectDeletion = [this](adqt::widgets::AdButton* button,
+                                        adqt::widgets::AdPopconfirm* popup, DeleteScope scope) {
+        connect(button, &QAbstractButton::clicked, this, [this, scope] { confirmDeletion(scope); });
+        connect(popup, &adqt::widgets::AdPopconfirm::accepted, this,
+                [this, scope] { acceptDeletion(scope); });
+        connect(popup, &adqt::widgets::AdPopconfirm::visibleChanged, this,
+                [this, scope](bool visible) {
+                    if (!visible && m_pendingDeletion && m_pendingDeletion->scope == scope &&
+                        !m_pendingDeletion->includesFavorites)
+                        m_pendingDeletion.reset();
+                });
+    };
+    connectDeletion(m_deleteAllButton, m_deleteAllConfirmation, DeleteScope::All);
+    connectDeletion(m_deleteSelectedButton, m_deleteSelectedConfirmation, DeleteScope::Selection);
     connect(m_selectAllButton, &QAbstractButton::clicked, this,
             &ScreenshotHistoryPageWidget::selectCurrentPage);
     new snow_shot::presentation::ActionPopupMenu(
@@ -1268,6 +1310,13 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
 
     connect(m_dataSource, &ScreenshotHistoryPageDataSource::historyChanged, this,
             &ScreenshotHistoryPageWidget::handleHistoryChanged);
+    connect(m_dataSource, &ScreenshotHistoryPageDataSource::writeFailed, this,
+            [this](const QString& message) {
+                adqt::widgets::AdMessage::Request request;
+                request.key = QStringLiteral("screenshotHistoryWriteFailure");
+                request.content = message;
+                adqt::widgets::AdMessageService::error(std::move(request), window());
+            });
     connect(m_dataSource, &ScreenshotHistoryPageDataSource::displayAssetsReady, this,
             &ScreenshotHistoryPageWidget::handleDisplayAssetsReady);
     connect(m_dataSource, &ScreenshotHistoryPageDataSource::resultImageReady, this,
@@ -1294,6 +1343,24 @@ ScreenshotHistoryPageWidget::~ScreenshotHistoryPageWidget() {
 }
 
 void ScreenshotHistoryPageWidget::refresh() {
+    auto snapshot = m_dataSource ? m_dataSource->snapshot() : storage::CaptureHistorySnapshot{};
+    const bool changed = m_revision != snapshot.revision;
+    if (changed)
+        dismissDeletion();
+    m_revision = snapshot.revision;
+    // A star is metadata. Keep pending loads, the preview model and visible images
+    // alive when the capture set has not changed.
+    if (!changed || !sameCaptures(snapshot.records, m_records)) {
+        cancelPendingLoads();
+        m_resolvedAssets.clear();
+    }
+    m_records = std::move(snapshot.records);
+    m_refreshQueued = false;
+    m_dirty = false;
+    rebuildFilteredRecords(false);
+}
+
+void ScreenshotHistoryPageWidget::cancelPendingLoads() {
     if (m_dataSource != nullptr) {
         if (m_viewMode == HistoryViewMode::Grid && m_dataSource->supportsAsyncDisplayAssets()) {
             // The source cancels unresolved asset requests without delivering a reply.
@@ -1302,36 +1369,17 @@ void ScreenshotHistoryPageWidget::refresh() {
         }
         m_dataSource->cancelPending();
     }
-    m_refreshQueued = false;
-    m_dirty = false;
     ++m_assetGeneration;
     ++m_resultGeneration;
     m_pendingResultRecordIds.clear();
-    m_resolvedAssets.clear();
     m_pendingAssetIds.clear();
-    m_records = m_dataSource != nullptr ? m_dataSource->records()
-                                        : QVector<storage::CaptureHistoryRecord>{};
-    if (!m_selectedRecordIds.isEmpty()) {
-        QSet<QString> existingIds;
-        existingIds.reserve(m_records.size());
-        for (const storage::CaptureHistoryRecord& record : std::as_const(m_records)) {
-            existingIds.insert(record.id);
-        }
-        m_selectedRecordIds.intersect(existingIds);
-    }
-    rebuildFilteredRecords(false);
 }
 
 void ScreenshotHistoryPageWidget::setActive(bool active) {
     if (!active) {
-        if (m_gridDeleteConfirmation)
-            m_gridDeleteConfirmation->reject();
-        m_entryDeleteConfirmation->hide();
-        m_entryDeleteConfirmation->setSourceWidget(nullptr);
+        dismissDeletion();
         m_previewViewer->close();
-        if (m_dataSource != nullptr) {
-            m_dataSource->cancelPending();
-        }
+        cancelPendingLoads();
         m_active = false;
         // Any page-facing work canceled while hidden must be resubmitted when
         // the route becomes active again.
@@ -1359,10 +1407,7 @@ void ScreenshotHistoryPageWidget::setViewMode(HistoryViewMode mode) {
         return;
     m_viewMode = mode;
     storage::InterfaceSettings().setScreenshotHistoryViewMode(mode);
-    if (m_gridDeleteConfirmation)
-        m_gridDeleteConfirmation->reject();
-    m_entryDeleteConfirmation->hide();
-    m_entryDeleteConfirmation->setSourceWidget(nullptr);
+    dismissDeletion();
 
     m_entryViewport->resetScroll();
     rebuildPreview(true);
@@ -1396,8 +1441,7 @@ adqt::widgets::AdContextMenu* ScreenshotHistoryPageWidget::createGridMenu(QWidge
     return menu;
 }
 
-void ScreenshotHistoryPageWidget::runEntryAction(EntryActionId action, const QString& id,
-                                                 QWidget* anchor) {
+void ScreenshotHistoryPageWidget::runEntryAction(EntryActionId action, const QString& id) {
     const auto* entry = filteredRecord(id);
     if (!entry)
         return;
@@ -1444,37 +1488,16 @@ void ScreenshotHistoryPageWidget::runEntryAction(EntryActionId action, const QSt
             history_page::showRevealFailure(this);
         break;
     case EntryActionId::Delete:
-        if (anchor)
-            requestEntryDeletion(anchor);
-        else
-            requestGridEntryDeletion(id);
+        confirmDeletion(DeleteScope::Entry, id);
         break;
     case EntryActionId::Show:
         break;
     }
 }
 
-void ScreenshotHistoryPageWidget::requestGridEntryDeletion(const QString& id) {
-    if (m_gridDeleteConfirmation || !m_dataSource)
-        return;
-    auto* modal =
-        history_page::createDeleteModal(this, QStringLiteral("screenshotHistoryGridDeleteConfirm"));
-    m_gridDeleteConfirmation = modal;
-    updateEntryDeletePrompt();
-    connect(modal, &adqt::widgets::AdModal::finished, this,
-            [this, id](adqt::widgets::AdModal::DialogCode result) {
-                m_gridDeleteConfirmation.clear();
-                if (result == adqt::widgets::AdModal::DialogCode::Accepted && m_active &&
-                    m_viewMode == HistoryViewMode::Grid && m_recordPositions.contains(id)) {
-                    removeEntry(id);
-                }
-            });
-    modal->open();
-}
-
-void ScreenshotHistoryPageWidget::updateEntryDeletePrompt() {
-    history_page::setDeletePrompt(m_entryDeleteConfirmation, m_gridDeleteConfirmation,
-                                  HistoryEntryWidget::deletePrompt());
+void ScreenshotHistoryPageWidget::toggleFavorite(const QString& id) {
+    if (m_active && m_dataSource && filteredRecord(id))
+        m_dataSource->toggleFavorite(id);
 }
 
 void ScreenshotHistoryPageWidget::handleHistoryChanged() {
@@ -1502,21 +1525,24 @@ void ScreenshotHistoryPageWidget::rebuildFilteredRecords(bool resetPage) {
         m_entryViewport->resetScroll();
     QVector<storage::CaptureHistoryRecord> filtered;
     const auto filter = history_page::currentFilter(m_sourceFilter, m_dateRangeFilter);
-    if (filter.isEmpty()) {
+    const bool favoritesOnly = m_favoriteFilter->currentValue().toBool();
+    if (filter.isEmpty() && !favoritesOnly) {
         filtered = m_records;
     } else {
         for (const auto& record : std::as_const(m_records)) {
-            if (filter.matches(sourceKey(record.source), record.createdUtc))
+            if ((!favoritesOnly || record.favorite) &&
+                filter.matches(sourceKey(record.source), record.createdUtc))
                 filtered.push_back(record);
         }
     }
-    const bool changed = filtered != m_filteredRecords;
-    if (changed)
-        m_filteredRecords = std::move(filtered);
+    const bool previewChanged = !sameCaptures(filtered, m_filteredRecords);
+    m_filteredRecords = std::move(filtered);
     history_page::updatePagination(m_pagination, static_cast<int>(m_filteredRecords.size()),
                                    resetPage, m_updatingPagination);
+    rebuildPreview(previewChanged);
+    m_selectedRecordIds.removeIf(
+        [this](const QString& id) { return !m_recordPositions.contains(id); });
     updateHeader();
-    rebuildPreview(changed);
     rebuildPage();
 }
 
@@ -1599,7 +1625,7 @@ void ScreenshotHistoryPageWidget::rebuildPage() {
             return HistoryEntryGrid::Cover{
                 historyCoverItem(record.id, m_previewCoverText),
                 record.createdUtc.toLocalTime().toString(QStringLiteral("yyyy-MM-dd  HH:mm:ss")),
-                historyCoverRevision(record), estimate};
+                historyCoverRevision(record), estimate, record.favorite};
         });
     }
     rebuildEntries();
@@ -1651,9 +1677,8 @@ void ScreenshotHistoryPageWidget::rebuildEntries(bool updateRetained) {
                     [this, id = record.id](bool checked) {
                         handleEntrySelectionChanged(id, checked);
                     },
-                    [this, id = record.id](EntryActionId action, QWidget* anchor) {
-                        runEntryAction(action, id, anchor);
-                    },
+                    [this, id = record.id] { toggleFavorite(id); },
+                    [this, id = record.id](EntryActionId action) { runEntryAction(action, id); },
                     m_entriesHost);
                 connect(
                     entry, &HistoryEntryCard::imageDragRequested, this,
@@ -1661,9 +1686,12 @@ void ScreenshotHistoryPageWidget::rebuildEntries(bool updateRetained) {
                 entry->applyTheme(m_colorScheme);
             } else {
                 entry->setSelected(selected);
+                entry->setFavorite(record.favorite);
                 entry->setCopyEnabled(copyEnabled);
             }
             entry->updatePreviewRows(m_recordPositions.value(record.id).previewRow);
+            if (assets != m_resolvedAssets.cend())
+                entry->refreshThumbnails(m_assetGeneration);
             return entry;
         },
         updateRetained);
@@ -1726,7 +1754,9 @@ void ScreenshotHistoryPageWidget::updateEmptyStateText() {
     if (m_emptyDescription != nullptr) {
         m_emptyDescription->setText(
             m_records.isEmpty() ? tr("Copied or pinned screenshots will appear here")
-                                : tr("Change the source or date range to see more history"));
+            : m_favoriteFilter->currentValue().toBool()
+                ? tr("Choose All to see more screenshots and add favorites")
+                : tr("Change the source or date range to see more history"));
     }
 }
 
@@ -1752,6 +1782,7 @@ void ScreenshotHistoryPageWidget::updateEmptyStateMinimumHeight() {
 
 void ScreenshotHistoryPageWidget::handleEntrySelectionChanged(const QString& entryId,
                                                               bool selected) {
+    dismissDeletion();
     if (selected) {
         m_selectedRecordIds.insert(entryId);
     } else {
@@ -1772,12 +1803,14 @@ void ScreenshotHistoryPageWidget::updateEntrySelection() {
 }
 
 void ScreenshotHistoryPageWidget::clearSelection() {
+    dismissDeletion();
     m_selectedRecordIds.clear();
     updateEntrySelection();
     updateSelectionBar();
 }
 
 void ScreenshotHistoryPageWidget::selectCurrentPage() {
+    dismissDeletion();
     for (const auto& id : std::as_const(m_pageRecordIds))
         m_selectedRecordIds.insert(id);
     updateEntrySelection();
@@ -1850,23 +1883,104 @@ void ScreenshotHistoryPageWidget::updateSelectionBar() {
     updateBatchActions();
 }
 
-void ScreenshotHistoryPageWidget::requestDeleteSelected() {
-    if (m_dataSource == nullptr || m_selectedRecordIds.isEmpty()) {
+void ScreenshotHistoryPageWidget::confirmDeletion(DeleteScope scope, const QString& id) {
+    if (!m_active || !m_dataSource || m_deleteModal)
+        return;
+    dismissDeletion();
+    PendingDeletion request{scope, {}};
+    if (scope == DeleteScope::Entry) {
+        const auto* record = filteredRecord(id);
+        if (!record)
+            return;
+        request.ids.append(id);
+        request.includesFavorites = record->favorite;
+    } else if (scope == DeleteScope::Selection) {
+        request.ids.reserve(m_selectedRecordIds.size());
+        for (const auto& record : std::as_const(m_filteredRecords)) {
+            if (m_selectedRecordIds.contains(record.id)) {
+                request.ids.append(record.id);
+                request.includesFavorites |= record.favorite;
+            }
+        }
+        if (request.ids.isEmpty())
+            return;
+    } else {
+        request.includesFavorites = std::any_of(m_records.cbegin(), m_records.cend(),
+                                                [](const auto& record) { return record.favorite; });
+    }
+    m_pendingDeletion = std::move(request);
+    if (scope != DeleteScope::Entry && !m_pendingDeletion->includesFavorites) {
+        (scope == DeleteScope::All ? m_deleteAllConfirmation : m_deleteSelectedConfirmation)
+            ->show();
         return;
     }
+    m_deleteModal =
+        history_page::createDeleteModal(this, QStringLiteral("screenshotHistoryDeleteModal"));
+    updateDeletePrompt();
+    connect(m_deleteModal, &adqt::widgets::AdModal::finished, this,
+            [this, scope](adqt::widgets::AdModal::DialogCode result) {
+                m_deleteModal.clear();
+                if (result == adqt::widgets::AdModal::DialogCode::Accepted)
+                    acceptDeletion(scope);
+                else
+                    m_pendingDeletion.reset();
+            });
+    m_deleteModal->open();
+}
 
-    QVector<QString> selectedIds;
-    selectedIds.reserve(m_selectedRecordIds.size());
-    for (const storage::CaptureHistoryRecord& record : std::as_const(m_records)) {
-        if (m_selectedRecordIds.contains(record.id)) {
-            selectedIds.push_back(record.id);
-        }
+void ScreenshotHistoryPageWidget::updateDeletePrompt() {
+    if (!m_deleteModal || !m_pendingDeletion)
+        return;
+    history_page::DeletePrompt prompt;
+    prompt.accept = tr("Delete");
+    prompt.cancel = tr("Cancel");
+    switch (m_pendingDeletion->scope) {
+    case DeleteScope::Entry:
+        prompt.title = HistoryEntryWidget::tr("Delete this screenshot history entry?");
+        prompt.body =
+            m_pendingDeletion->includesFavorites
+                ? tr("This favorite contains important content. Deleting it cannot be undone.")
+                : tr("This action cannot be undone");
+        break;
+    case DeleteScope::Selection:
+        prompt.title = tr("Delete %n selected item(s)?", nullptr,
+                          static_cast<int>(m_pendingDeletion->ids.size()));
+        prompt.body = tr("This selection includes favorites with important content. Deleting these "
+                         "entries cannot be undone.");
+        break;
+    case DeleteScope::All:
+        prompt.title = tr("Delete all screenshot history?");
+        prompt.body = tr("This will permanently delete all screenshots, including favorites with "
+                         "important content.");
+        prompt.accept = tr("Delete all");
+        break;
     }
-    if (!selectedIds.isEmpty() && m_dataSource->requestRemoveMany(selectedIds)) {
+    history_page::setDeletePrompt(nullptr, m_deleteModal, prompt);
+}
+
+void ScreenshotHistoryPageWidget::acceptDeletion(DeleteScope scope) {
+    if (!m_pendingDeletion || m_pendingDeletion->scope != scope || !m_active || !m_dataSource)
+        return;
+    const auto request = std::exchange(m_pendingDeletion, std::nullopt);
+    // The storage worker checks the revision again after any earlier queued writes.
+    if (scope == DeleteScope::All) {
+        m_deleteAllButton->setEnabled(false);
+        if (!m_dataSource->requestClear(m_revision))
+            updateHeader();
+    } else if (m_dataSource->requestRemove(request->ids, m_revision) &&
+               scope == DeleteScope::Selection) {
         clearSelection();
-    } else {
-        updateSelectionBar();
     }
+}
+
+void ScreenshotHistoryPageWidget::dismissDeletion() {
+    if (!m_pendingDeletion)
+        return;
+    m_pendingDeletion.reset();
+    if (m_deleteModal)
+        m_deleteModal->reject();
+    m_deleteSelectedConfirmation->hide();
+    m_deleteAllConfirmation->hide();
 }
 
 void ScreenshotHistoryPageWidget::updateHeader() {
@@ -1881,27 +1995,20 @@ void ScreenshotHistoryPageWidget::updateHeader() {
     updateSelectionBar();
 }
 
-void ScreenshotHistoryPageWidget::requestDeleteAll() {
-    m_deleteAllButton->setEnabled(false);
-    if (m_dataSource == nullptr || !m_dataSource->requestClear()) {
-        updateHeader();
-    }
-}
-
-void ScreenshotHistoryPageWidget::requestEntryDeletion(QWidget* anchor) {
-    m_entryDeleteConfirmation->hide();
-    m_entryDeleteConfirmation->setSourceWidget(anchor);
-    m_entryDeleteConfirmation->show();
-}
-
-void ScreenshotHistoryPageWidget::removeEntry(const QString& entryId) {
-    if (m_dataSource != nullptr) {
-        m_dataSource->remove(entryId);
-    }
-}
-
 void ScreenshotHistoryPageWidget::retranslateUi() {
-    updateEntryDeletePrompt();
+    updateDeletePrompt();
+    {
+        const QSignalBlocker blocker(m_favoriteFilter);
+        m_favoriteFilter->setAccessibleName(tr("Filter by favorite status"));
+        if (m_favoriteFilter->count() == 0) {
+            m_favoriteFilter->setOptions(
+                {{.value = false, .label = tr("All")}, {.value = true, .label = tr("Favorites")}});
+            m_favoriteFilter->setCurrentValue(false);
+        } else {
+            m_favoriteFilter->setOptionLabel(0, tr("All"));
+            m_favoriteFilter->setOptionLabel(1, tr("Favorites"));
+        }
+    }
     history_page::configureViewSwitch(m_viewSwitch, m_viewMode);
     m_titleLabel->setText(tr("Screenshot history"));
     m_sourceFilter->setPlaceholder(tr("All sources"));

@@ -4,6 +4,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 
 #include "antd_icons.h"
+#include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/context_menu.h"
 #include "widgets/date_picker.h"
@@ -18,6 +19,7 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
@@ -40,6 +42,53 @@ void updateAction(QAction* action, const EntryAction& definition) {
     action->setVisible(definition.visible);
 }
 } // namespace
+
+FavoriteButton::FavoriteButton(QWidget* parent) : AdButton(parent) {
+    setObjectName(QStringLiteral("screenshotHistoryFavorite"));
+    setButtonStyle(ButtonStyle::Text);
+    setShape(Shape::Circle);
+    setSizeClass(SizeClass::Small);
+    setReferenceIconSize(QSize(18, 18));
+    setCheckable(true);
+    setCheckedUsesActiveStyle(false);
+    setFocusPolicy(Qt::StrongFocus);
+    setCursor(Qt::PointingHandCursor);
+    retranslateUi();
+}
+
+void FavoriteButton::setFavorite(bool favorite) {
+    if (isChecked() == favorite)
+        return;
+    setChecked(favorite);
+    updateIcon();
+    retranslateUi();
+}
+
+void FavoriteButton::applyTheme(const styles::ThemeColorScheme& scheme) {
+    m_outline = scheme.map.colorTextSecondary;
+    m_gold = adqt::theme::ThemeManager::instance().globalResolvedTheme().values.gold;
+    updateIcon();
+}
+
+void FavoriteButton::updateIcon() {
+    using adqt::icons::IconColors;
+    setIconRef(isChecked() ? adqt::icons::antd::filled::Star(IconColors::primary(m_gold))
+                           : adqt::icons::antd::outlined::Star(IconColors::primary(m_outline)));
+}
+
+void FavoriteButton::retranslateUi() {
+    const QString label = isChecked()
+                              ? QCoreApplication::translate("HistoryView", "Remove from Favorites")
+                              : QCoreApplication::translate("HistoryView", "Add to Favorites");
+    setToolTip(label);
+    setAccessibleName(label);
+}
+
+void FavoriteButton::changeEvent(QEvent* event) {
+    AdButton::changeEvent(event);
+    if (event->type() == QEvent::LanguageChange)
+        retranslateUi();
+}
 
 void configureViewSwitch(adqt::widgets::AdSegmented* control, storage::HistoryViewMode mode) {
     using storage::HistoryViewMode;
@@ -110,10 +159,12 @@ adqt::widgets::AdModal* createDeleteModal(QWidget* page, const QString& objectNa
 void setDeletePrompt(adqt::widgets::AdPopconfirm* popconfirm, adqt::widgets::AdModal* modal,
                      const DeletePrompt& prompt) {
     using Button = adqt::widgets::AdPopconfirm::StandardButton;
-    popconfirm->setText(prompt.title);
-    popconfirm->setInformativeText(prompt.body);
-    popconfirm->setButtonText(Button::Ok, prompt.accept);
-    popconfirm->setButtonText(Button::Cancel, prompt.cancel);
+    if (popconfirm) {
+        popconfirm->setText(prompt.title);
+        popconfirm->setInformativeText(prompt.body);
+        popconfirm->setButtonText(Button::Ok, prompt.accept);
+        popconfirm->setButtonText(Button::Cancel, prompt.cancel);
+    }
     if (modal) {
         modal->setWindowTitle(prompt.title);
         modal->setText(prompt.body);

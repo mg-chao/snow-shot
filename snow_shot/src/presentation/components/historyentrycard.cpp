@@ -36,13 +36,13 @@ HistoryEntryCard::HistoryEntryCard(QWidget* parent) : HistoryEntryDragFrame(pare
     auto* detailsLayout = new QVBoxLayout(m_details);
     detailsLayout->setContentsMargins(0, 0, 0, 0);
     detailsLayout->setSpacing(9);
-    auto* topRow = new QHBoxLayout;
-    topRow->setContentsMargins(0, 0, 0, 0);
-    topRow->setSpacing(8);
+    m_titleRow = new QHBoxLayout;
+    m_titleRow->setContentsMargins(0, 0, 0, 0);
+    m_titleRow->setSpacing(8);
     m_selectionCheckbox = new adqt::widgets::AdCheckbox(m_details);
-    topRow->addWidget(m_selectionCheckbox, 0, Qt::AlignVCenter);
-    topRow->addStretch(1);
-    detailsLayout->addLayout(topRow);
+    m_titleRow->addWidget(m_selectionCheckbox, 0, Qt::AlignVCenter);
+    m_titleRow->addStretch(1);
+    detailsLayout->addLayout(m_titleRow);
     m_sourceLabel = new QLabel(m_details);
     detailsLayout->addWidget(m_sourceLabel, 0, Qt::AlignLeft);
     m_summaryLabel = new QLabel(m_details);
@@ -99,10 +99,14 @@ void HistoryEntryCard::setPreviewWidget(QWidget* preview) {
     updateResponsiveLayout();
 }
 
+void HistoryEntryCard::setTitleAction(adqt::widgets::AdButton* button) {
+    m_titleAction = button;
+    m_titleRow->insertWidget(1, button, 0, Qt::AlignVCenter);
+}
+
 void HistoryEntryCard::mousePressEvent(QMouseEvent* event) {
     QWidget* hit = childAt(event->position().toPoint());
-    if (event->button() == Qt::LeftButton && (!hit || hit == m_details)) {
-        beginImageDrag(*event, [this] { m_selectionCheckbox->click(); });
+    if ((!hit || hit == m_details) && beginEntryPress(*event, m_selectionCheckbox, m_titleAction)) {
         event->accept();
         return;
     }
@@ -118,6 +122,8 @@ void HistoryEntryCard::applyTheme(const styles::ThemeColorScheme& scheme) {
     dateFont.setPixelSize(scheme.metricAlias.fontSizeLG);
     dateFont.setWeight(QFont::DemiBold);
     m_selectionCheckbox->setFont(dateFont);
+    // Keep the timestamp row aligned with and without a small title action.
+    m_selectionCheckbox->setMinimumHeight(scheme.metricAlias.controlHeightSM);
     for (QLabel* label : {m_sourceLabel, m_summaryLabel, m_metadataLabel}) {
         history_page::applyEntryDescriptionFont(label, scheme);
     }

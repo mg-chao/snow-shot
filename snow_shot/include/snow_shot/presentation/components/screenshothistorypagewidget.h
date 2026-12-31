@@ -75,7 +75,7 @@ class ScreenshotHistoryPageDataSource : public QObject {
     // Cancels page-facing work submitted by the current request generation.
     virtual void cancelPending() {}
 
-    [[nodiscard]] virtual QVector<snow_shot::storage::CaptureHistoryRecord> records() const = 0;
+    [[nodiscard]] virtual snow_shot::storage::CaptureHistorySnapshot snapshot() const = 0;
     [[nodiscard]] virtual std::optional<snow_shot::storage::CaptureHistoryAssetSet>
     displayAssets(const snow_shot::storage::CaptureHistoryRecord& record) const = 0;
     virtual bool supportsAsyncDisplayAssets() const {
@@ -84,17 +84,18 @@ class ScreenshotHistoryPageDataSource : public QObject {
     virtual void requestDisplayAssets(const QVector<snow_shot::storage::CaptureHistoryRecord>&,
                                       quint64) {}
     virtual void requestResultImage(const snow_shot::storage::CaptureHistoryRecord&, quint64) {}
-    virtual void remove(const QString& id) = 0;
+    virtual void toggleFavorite(const QString& id) = 0;
     [[nodiscard]] virtual bool revealRecord(const QString&) {
         return false;
     }
-    [[nodiscard]] virtual bool requestRemoveMany(const QVector<QString>& ids) = 0;
+    [[nodiscard]] virtual bool requestRemove(const QVector<QString>& ids, quint64 revision) = 0;
     virtual void reportReadFailure(const snow_shot::storage::CaptureHistoryRecord&,
                                    const QString&) {}
-    [[nodiscard]] virtual bool requestClear() = 0;
+    [[nodiscard]] virtual bool requestClear(quint64 revision) = 0;
 
   signals:
     void historyChanged();
+    void writeFailed(const QString& message);
     void clearFinished(bool success, const QString& error);
     void displayAssetsReady(quint64 generation,
                             const QVector<ScreenshotHistoryAssetResolution>& resolutions);
@@ -134,6 +135,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     void hideEvent(QHideEvent* event) override;
 
   private:
+    void cancelPendingLoads();
     void updateSkinBackgrounds();
     void rebuildFilteredRecords(bool resetPage);
     void rebuildPage();
@@ -145,9 +147,18 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     void setViewMode(snow_shot::storage::HistoryViewMode mode);
     adqt::widgets::AdContextMenu* createGridMenu(QWidget* tile, const QString& id);
     void runEntryAction(snow_shot::presentation::components::history_page::EntryActionId action,
-                        const QString& id, QWidget* anchor = nullptr);
-    void requestGridEntryDeletion(const QString& id);
-    void updateEntryDeletePrompt();
+                        const QString& id);
+    void toggleFavorite(const QString& id);
+    enum class DeleteScope { Entry, Selection, All };
+    struct PendingDeletion {
+        DeleteScope scope;
+        QVector<QString> ids;
+        bool includesFavorites = false;
+    };
+    void confirmDeletion(DeleteScope scope, const QString& id = {});
+    void updateDeletePrompt();
+    void acceptDeletion(DeleteScope scope);
+    void dismissDeletion();
     void updateHeader();
     void updateSelectionBar();
     void updateBatchActions();
@@ -155,11 +166,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     void updateEntrySelection();
     void clearSelection();
     void selectCurrentPage();
-    void requestDeleteSelected();
     void handleEntrySelectionChanged(const QString& entryId, bool selected);
-    void requestDeleteAll();
-    void removeEntry(const QString& entryId);
-    void requestEntryDeletion(QWidget* anchor);
     void handleHistoryChanged();
     void handleDisplayAssetsReady(quint64 generation,
                                   const QVector<ScreenshotHistoryAssetResolution>& resolutions);
@@ -172,6 +179,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
 
     QLabel* m_titleLabel = nullptr;
     QLabel* m_countLabel = nullptr;
+    adqt::widgets::AdSegmented* m_favoriteFilter = nullptr;
     adqt::widgets::AdSelect* m_sourceFilter = nullptr;
     adqt::widgets::AdDateRangePicker* m_dateRangeFilter = nullptr;
     adqt::widgets::AdSegmented* m_viewSwitch = nullptr;
@@ -192,8 +200,8 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     QPointer<QAction> m_batchSaveAction;
     adqt::widgets::AdButton* m_deselectAllButton = nullptr;
     adqt::widgets::AdPopconfirm* m_deleteSelectedConfirmation = nullptr;
-    adqt::widgets::AdPopconfirm* m_entryDeleteConfirmation = nullptr;
-    QPointer<adqt::widgets::AdModal> m_gridDeleteConfirmation;
+    std::optional<PendingDeletion> m_pendingDeletion;
+    QPointer<adqt::widgets::AdModal> m_deleteModal;
     adqt::widgets::AdScrollArea* m_scrollArea = nullptr;
     QWidget* m_entriesHost = nullptr;
     QVBoxLayout* m_entriesLayout = nullptr;
@@ -204,6 +212,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     QLabel* m_emptyDescription = nullptr;
     adqt::widgets::AdPagination* m_pagination = nullptr;
     QVector<snow_shot::storage::CaptureHistoryRecord> m_records;
+    quint64 m_revision = 0;
     QVector<snow_shot::storage::CaptureHistoryRecord> m_filteredRecords;
     struct RecordPosition {
         int recordIndex;

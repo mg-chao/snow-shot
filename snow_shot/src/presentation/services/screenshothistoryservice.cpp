@@ -522,7 +522,9 @@ bool ScreenshotHistoryService::navigateToRecord(const QString& recordId) {
     if (recordId.isEmpty() || m_navigationInProgress) {
         return false;
     }
-    // Other capture controllers publish directly to the shared repository.
+    // An explicit edit can retry a retained record after its files become available again.
+    // A failed read will exclude just this record from sequential navigation again.
+    m_unreadableEntries.remove(recordId);
     refreshMetadata();
     const auto target =
         std::find_if(m_entries.cbegin(), m_entries.cend(),
@@ -1045,8 +1047,8 @@ void ScreenshotHistoryService::refreshMetadata() {
             refreshed.push_back(*existing);
         }
     }
-    // Payload deletion runs on the repository worker. Do not reintroduce a failed
-    // entry while that worker is still committing its removal.
+    // Skip failed reads while the repository removes ordinary records and while
+    // unreadable favorites remain stored awaiting an explicit retry.
     QSet<QString> retainedUnreadable;
     refreshed.erase(std::remove_if(refreshed.begin(), refreshed.end(),
                                    [&](const auto& record) {

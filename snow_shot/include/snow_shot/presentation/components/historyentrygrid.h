@@ -32,6 +32,7 @@ class HistoryEntryGrid final : public QObject {
         QString timestamp;
         std::optional<quint64> revision;
         QSize estimatedSize = {};
+        std::optional<bool> favorite = {};
     };
 
     using MenuFactory = std::function<adqt::widgets::AdContextMenu*(QWidget*, const QString&)>;
@@ -51,6 +52,7 @@ class HistoryEntryGrid final : public QObject {
 
   signals:
     void imageDragRequested(QObject* gesture, const QString& recordId);
+    void favoriteToggleRequested(const QString& recordId);
 
   private:
     void recordCoverSize(const QString& id, const QSize& size);

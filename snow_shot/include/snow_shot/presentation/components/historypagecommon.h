@@ -3,6 +3,7 @@
 
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "icon_core.h"
+#include "widgets/button.h"
 #include "widgets/image.h"
 
 #include <QDate>
@@ -19,7 +20,6 @@ class QLabel;
 class QWidget;
 
 namespace adqt::widgets {
-class AdButton;
 class AdContextMenu;
 class AdDateRangePicker;
 class AdModal;
@@ -34,6 +34,24 @@ enum class HistoryViewMode;
 }
 
 namespace snow_shot::presentation::components::history_page {
+
+class FavoriteButton final : public adqt::widgets::AdButton {
+  public:
+    explicit FavoriteButton(QWidget* parent);
+    void setFavorite(bool favorite);
+    void applyTheme(const styles::ThemeColorScheme& scheme);
+
+  protected:
+    // The committed history snapshot owns the checked state.
+    void nextCheckState() override {}
+    void changeEvent(QEvent* event) override;
+
+  private:
+    void updateIcon();
+    void retranslateUi();
+    QColor m_outline;
+    QColor m_gold;
+};
 
 // Gallery metadata is generated only for rows queried by the viewer.
 class PreviewModel final : public QAbstractListModel {

@@ -1952,10 +1952,6 @@
             <translation>All current application settings will be replaced by the archive's values. Some changes take effect after the app restarts</translation>
         </message>
         <message>
-            <source>All screenshot history will be removed</source>
-            <translation>All screenshot history will be removed</translation>
-        </message>
-        <message>
             <source>All windows</source>
             <translation>All windows</translation>
         </message>
@@ -3092,8 +3088,8 @@
             <translation>Delete history</translation>
         </message>
         <message>
-            <source>Delete screenshots after they reach this age</source>
-            <translation>Delete screenshots after they reach this age</translation>
+            <source>Delete screenshots after they reach this age, except favorites</source>
+            <translation>Delete screenshots after they reach this age, except favorites</translation>
         </message>
         <message>
             <source>Delete temporary recording files</source>
@@ -3876,12 +3872,12 @@
             <translation>Light</translation>
         </message>
         <message>
-            <source>Limit how much disk space closed pinned windows can use</source>
-            <translation>Limit how much disk space closed pinned windows can use</translation>
+            <source>Limit disk usage for screenshots outside Favorites. Total usage can exceed this limit.</source>
+            <translation>Limit disk usage for screenshots outside Favorites. Total usage can exceed this limit.</translation>
         </message>
         <message>
-            <source>Limit how much disk space screenshot history can use</source>
-            <translation>Limit how much disk space screenshot history can use</translation>
+            <source>Limit how much disk space closed pinned windows can use</source>
+            <translation>Limit how much disk space closed pinned windows can use</translation>
         </message>
         <message>
             <source>Limit the width of pinned text, including padding</source>
@@ -4688,8 +4684,8 @@
             <translation>Remove the oldest closed windows when this limit is exceeded</translation>
         </message>
         <message>
-            <source>Remove the oldest screenshots when this limit is exceeded</source>
-            <translation>Remove the oldest screenshots when this limit is exceeded</translation>
+            <source>Remove the oldest screenshots when this limit is exceeded. Favorites do not count toward the limit.</source>
+            <translation>Remove the oldest screenshots when this limit is exceeded. Favorites do not count toward the limit.</translation>
         </message>
         <message>
             <source>Repeat action</source>
@@ -5786,6 +5782,10 @@
         <message>
             <source>Theme, font, skins and toolbar size</source>
             <translation>Theme, font, skins and toolbar size</translation>
+        </message>
+        <message>
+            <source>This will permanently delete all screenshots, including any favorites with important content.</source>
+            <translation>This will permanently delete all screenshots, including any favorites with important content.</translation>
         </message>
         <message>
             <source>Thumbnail mode</source>
