@@ -476,10 +476,10 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool m_startingMouseDrag = false;
     bool handleMouseOperation(QObject* watched, QEvent* event, bool toolFallback = false,
                               bool topHandle = false);
-    bool continueMouseOperation(QMouseEvent& event, const QPointF& local);
+    bool continueMouseOperation(QMouseEvent& event);
     bool beginMouseOperation(QObject* receiver, QMouseEvent& event, const QPointF& local,
                              bool toolFallback, bool topHandle);
-    void updateMouseDrag(const QMouseEvent& event, const QPointF& local, bool immediate);
+    void updateMouseDrag(const QMouseEvent& event, bool immediate);
     void updatePhysicalDrag(const QPoint& position, bool immediate);
     void updateGeometryDrag(const QPointF& desktop, std::optional<QPoint> physicalDelta,
                             bool immediate);
@@ -670,7 +670,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void updateRecognitionContentGeometry();
     void updateOriginalImagePreviewVisibility();
     void beginAuxiliaryWindowInteraction();
-    void endAuxiliaryWindowInteraction();
+    void endAuxiliaryWindowInteraction(bool adoptScale = false);
     bool activateRecognitionMode(int mode,
                                  std::optional<Transition> openToolbar = Transition::Animated);
     void toggleTextRecognitionResults();

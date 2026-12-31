@@ -50,7 +50,8 @@ class PinnedWindowPlatform : public QObject {
     ~PinnedWindowPlatform() override;
     [[nodiscard]] virtual bool attach() = 0;
     virtual void detach() = 0;
-    [[nodiscard]] virtual bool
+    // Return the placement observed after synchronous window-system adjustments.
+    [[nodiscard]] virtual std::optional<PinnedPlacement>
     applyPlacement(const PinnedPlacement& placement, QScreen* screen,
                    GeometryUpdate update = GeometryUpdate::PreserveContents) = 0;
     [[nodiscard]] virtual std::optional<PinnedPlacement> placement() const = 0;
@@ -96,7 +97,8 @@ class PinnedWindowPlatform : public QObject {
         GeometryUpdate update = GeometryUpdate::PreserveContents,
         const std::function<bool(const PinnedPlacement&, QScreen*)>& beforeApply = {},
         int frameMargin = 0);
-    [[nodiscard]] virtual bool
+    // Return the applied client rectangle, or an invalid rectangle on failure.
+    [[nodiscard]] virtual QRect
     applyGeometry(const QRect& pixels, QScreen* screen,
                   GeometryUpdate update = GeometryUpdate::PreserveContents);
     [[nodiscard]] virtual QRect windowGeometry() const;

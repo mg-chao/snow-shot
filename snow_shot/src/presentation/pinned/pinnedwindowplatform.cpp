@@ -24,10 +24,7 @@ PinnedPlacement pinnedPlacement(const QRect& pixels, const QScreen& screen) {
             QPointF(pixels.topLeft() - screen.geometry().topLeft()) / dpr, pixels.size()};
 }
 QRect pinnedWindowRect(const PinnedPlacement& placement, const QScreen& screen) {
-    const qreal dpr = storage::pinnedGeometryScale(std::max(qreal(1), screen.devicePixelRatio()),
-                                                   placement.units);
-    return {screen.geometry().topLeft() + (placement.position * dpr).toPoint(),
-            placement.windowSize};
+    return pinnedWindowRect(placement, screen.geometry().topLeft(), screen.devicePixelRatio());
 }
 PinnedDisplayGeometry pinnedDisplayGeometry(const QScreen& screen) {
     QRect usable = screen.availableGeometry();
@@ -55,7 +52,7 @@ QScreen* pinnedDisplay(const PinnedPlacement& placement, QScreen* fallback) {
 }
 QScreen* pinnedDisplayAt(const QPointF& desktopPosition) {
     for (QScreen* screen : QGuiApplication::screens()) {
-        if (pinnedDisplayContains(pinnedDisplayGeometry(*screen), desktopPosition))
+        if (pinnedDisplayContains(screen->geometry(), desktopPosition))
             return screen;
     }
     return nullptr;
@@ -142,11 +139,12 @@ bool PinnedWindowPlatform::eventFilter(QObject* watched, QEvent* event) {
 std::optional<QPointF> PinnedWindowPlatform::pointerPosition() const {
     return QPointF(QCursor::pos());
 }
-bool PinnedWindowPlatform::applyGeometry(const QRect& pixels, QScreen* screen,
-                                         GeometryUpdate update) {
-    if (!screen || !pixels.isValid())
-        return false;
-    return applyStablePlacement(pinnedPlacement(pixels, *screen), screen, update);
+QRect PinnedWindowPlatform::applyGeometry(const QRect& pixels, QScreen* screen,
+                                          GeometryUpdate update) {
+    if (!screen || !pixels.isValid() ||
+        !applyStablePlacement(pinnedPlacement(pixels, *screen), screen, update))
+        return {};
+    return windowGeometry();
 }
 bool PinnedWindowPlatform::applyStablePlacement(PinnedPlacement requested, QScreen* screen,
                                                 GeometryUpdate update) {
@@ -156,9 +154,7 @@ bool PinnedWindowPlatform::applyStablePlacement(PinnedPlacement requested, QScre
     const QPointF desktopAnchor = pinnedDesktopRect(requested, *screen).topLeft();
     const int attempts = requested.units == storage::PinnedGeometryUnits::LogicalPixels ? 1 : 3;
     for (int attempt = 0; attempt < attempts; ++attempt) {
-        if (!applyPlacement(requested, screen, update))
-            return false;
-        const auto actual = placement();
+        const auto actual = applyPlacement(requested, screen, update);
         if (!actual)
             return false;
         if (actual->windowSize == windowSize)
@@ -177,11 +173,12 @@ bool PinnedWindowPlatform::applyExactPlacement(
     return applyExactPinnedPlacement(
         std::move(requested), QPointer<QScreen>(screen), frameMargin,
         [](const auto& display) { return pinnedDisplayGeometry(*display); },
-        [this, update, &beforeApply](const auto& proposal, const auto& display) {
-            return (!beforeApply || beforeApply(proposal, display)) && display &&
-                   applyPlacement(proposal, display, update);
+        [this, update, &beforeApply](const auto& proposal,
+                                     const auto& display) -> std::optional<PinnedPlacement> {
+            if ((beforeApply && !beforeApply(proposal, display)) || !display)
+                return std::nullopt;
+            return applyPlacement(proposal, display, update);
         },
-        [this] { return placement(); },
         [](const auto& actual, const auto& display) {
             return QPointer<QScreen>(pinnedDisplay(actual, display));
         });
@@ -201,12 +198,12 @@ class QtPinnedWindowPlatform final : public PinnedWindowPlatform {
         return m_window && m_window->internalWinId() != 0;
     }
     void detach() override {}
-    bool applyGeometry(const QRect& target, QScreen* screen, GeometryUpdate update) override {
+    QRect applyGeometry(const QRect& target, QScreen* screen, GeometryUpdate update) override {
         if (m_role != Role::Companion)
             return PinnedWindowPlatform::applyGeometry(target, screen, update);
         // Offscreen companion anchors are desktop logical coordinates.
         if (!m_window || !screen || !target.isValid())
-            return false;
+            return {};
         if (m_window->screen() != screen) {
             m_window->setScreen(screen);
             // A move-only QWidget update can retain the old backing pixel size
@@ -215,17 +212,17 @@ class QtPinnedWindowPlatform final : public PinnedWindowPlatform {
                 handle->setGeometry(target);
         }
         m_window->setGeometry(target);
-        return true;
+        return windowGeometry();
     }
     QRect windowGeometry() const override {
         return m_role == Role::Companion && m_window ? m_window->geometry()
                                                      : PinnedWindowPlatform::windowGeometry();
     }
-    bool applyPlacement(const PinnedPlacement& placement, QScreen* screen,
-                        GeometryUpdate) override {
+    std::optional<PinnedPlacement> applyPlacement(const PinnedPlacement& placement, QScreen* screen,
+                                                  GeometryUpdate) override {
         if (!m_window || !screen || !placement.isValid() ||
             placement.units != storage::kPinnedGeometryUnits)
-            return false;
+            return std::nullopt;
         m_placement = placement;
         m_window->setScreen(screen);
         const QRectF target = pinnedDesktopRect(placement, *screen);
@@ -240,7 +237,7 @@ class QtPinnedWindowPlatform final : public PinnedWindowPlatform {
                                     placement.windowSize.height(), scale));
         }
         m_window->setGeometry(QRect(target.topLeft().toPoint(), logicalSize));
-        return true;
+        return m_placement;
     }
     std::optional<PinnedPlacement> placement() const override {
         return m_placement;
@@ -340,13 +337,17 @@ class WindowsPinnedWindowPlatform final : public PinnedWindowPlatform {
                                       invalidate ? PaintSynchronization::InvalidateAndUpdate
                                                  : PaintSynchronization::FlushAlreadyPainted);
     }
-    bool applyGeometry(const QRect& pixels, QScreen*, GeometryUpdate update) override {
-        return m_window && m_window->internalWinId() &&
-               screenshot_pinned_window_native::applyClientGeometry(
-                   m_window->internalWinId(), pixels,
-                   update == GeometryUpdate::DiscardContents
-                       ? screenshot_pinned_window_native::GeometryUpdate::DiscardClientPixels
-                       : screenshot_pinned_window_native::GeometryUpdate::PreserveClientPixels);
+    QRect applyGeometry(const QRect& pixels, QScreen*, GeometryUpdate update) override {
+        const WId id = m_window ? m_window->internalWinId() : 0;
+        const auto mode =
+            update == GeometryUpdate::DiscardContents
+                ? screenshot_pinned_window_native::GeometryUpdate::DiscardClientPixels
+                : screenshot_pinned_window_native::GeometryUpdate::PreserveClientPixels;
+        // applyClientGeometry already verified the exact rectangle after SetWindowPos.
+        if (!id || !screenshot_pinned_window_native::applyClientGeometry(id, pixels, mode) ||
+            !m_window || m_window->internalWinId() != id)
+            return {};
+        return pixels;
     }
     QRect windowGeometry() const override {
         return m_window && m_window->internalWinId()
@@ -354,10 +355,14 @@ class WindowsPinnedWindowPlatform final : public PinnedWindowPlatform {
                          m_window->internalWinId())
                    : QRect();
     }
-    bool applyPlacement(const PinnedPlacement& placement, QScreen* screen,
-                        GeometryUpdate update) override {
-        return screen && placement.isValid() &&
-               applyGeometry(pinnedWindowRect(placement, *screen), screen, update);
+    std::optional<PinnedPlacement> applyPlacement(const PinnedPlacement& placement, QScreen* screen,
+                                                  GeometryUpdate update) override {
+        if (!screen || !placement.isValid())
+            return std::nullopt;
+        const QRect actual = applyGeometry(pinnedWindowRect(placement, *screen), screen, update);
+        if (!actual.isValid() || !m_window || !m_window->screen())
+            return std::nullopt;
+        return pinnedPlacement(actual, *m_window->screen());
     }
     std::optional<PinnedPlacement> placement() const override {
         if (!m_window || !m_window->screen())

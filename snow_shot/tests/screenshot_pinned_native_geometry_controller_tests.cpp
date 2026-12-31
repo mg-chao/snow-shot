@@ -65,6 +65,69 @@ void realMovementUsesPhysicalCursorDelta() {
             "the exact physical move must commit once");
 }
 
+void movingSamplesDoNotOscillateAtTheRoundingBoundary() {
+    const QPoint press(1664, 1173);
+    for (const QPoint direction : {QPoint(1, 0), QPoint(-1, 1)}) {
+        auto controller = initializedController();
+        const QRect start = controller.committedGeometry();
+        require(controller.beginMove(press), "begin sampled move");
+        const auto checkStep = [&](int proposal, int cursor) {
+            const QRect target = controller.updateMove(start.translated(direction * proposal),
+                                                       press + direction * cursor);
+            require(target == start.translated(direction * cursor),
+                    "a changing sampling delay must preserve physical motion and reversals");
+        };
+        checkStep(8, 8);
+        checkStep(10, 12);
+        checkStep(11, 14);
+        checkStep(11, 14);
+        checkStep(13, 15);
+        checkStep(14, 17);
+        checkStep(17, 18);
+        checkStep(16, 17);
+        checkStep(15, 16);
+        const auto snapped = start.translated(direction * 80);
+        require(controller.updateMove(snapped, press + direction * 15) == snapped,
+                "same-size system adjustments must break tracking");
+        require(controller.updateMove(snapped, press + direction * 14) == snapped,
+                "a held snap must remain at the proposed origin");
+        checkStep(0, 0);
+    }
+
+    auto controller = initializedController();
+    const QRect start = controller.committedGeometry();
+    require(controller.beginMove(press), "begin edge-constrained move");
+    require(controller.updateMove(start.translated(10, 10), press + QPoint(12, 10)) ==
+                start.translated(12, 10),
+            "track the cursor approaching an edge");
+    const QRect edge = start.translated(10, 12);
+    require(controller.updateMove(edge, press + QPoint(13, 12)) == edge,
+            "continued vertical motion must not override a system-imposed horizontal edge");
+}
+
+void delayedProposalsCatchUpToAStoppedCursor() {
+    const QPoint press(1664, 1173);
+    for (const QPoint direction : {QPoint(1, 0), QPoint(-1, 1)}) {
+        auto controller = initializedController();
+        const QRect start = controller.committedGeometry();
+        require(controller.beginMove(press), "begin delayed move");
+        const auto move = [&](int proposal, int cursor) {
+            return controller.updateMove(start.translated(direction * proposal),
+                                         press + direction * cursor);
+        };
+        const QRect stopped = start.translated(direction * 16);
+        require(move(10, 12) == start.translated(direction * 12) && move(12, 16) == stopped,
+                "the cursor can stop ahead of the last native proposal");
+        for (int proposal : {13, 14, 16}) {
+            require(move(proposal, 16) == stopped &&
+                        controller.finishInteractiveTarget() == stopped,
+                    "catch-up samples must preserve the stopped position through release");
+        }
+        require(move(20, 16) == start.translated(direction * 20),
+                "a native adjustment away from a stationary cursor must still apply");
+    }
+}
+
 void nativeManagedMoveProposalsRemainAvailable() {
     auto controller = initializedController();
     require(controller.beginMove(QPoint(1664, 1173)), "move transaction did not begin");
@@ -236,6 +299,8 @@ int main() {
         passiveProposalsCannotChangeStableGeometry();
         clickWithoutMovementRestoresTheExactStart();
         realMovementUsesPhysicalCursorDelta();
+        movingSamplesDoNotOscillateAtTheRoundingBoundary();
+        delayedProposalsCatchUpToAStoppedCursor();
         externallyInitiatedMovementEstablishesAnExplicitTransaction();
         nativeManagedMoveProposalsRemainAvailable();
         resizingUsesTheTransactionStartAsItsFixedReference();

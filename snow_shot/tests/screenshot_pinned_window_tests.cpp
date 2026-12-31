@@ -295,10 +295,11 @@ class FailingPinnedPlatform final : public snow_shot::presentation::PinnedWindow
     void detach() override {
         m_backend->detach();
     }
-    bool applyPlacement(const snow_shot::presentation::PinnedPlacement& placement, QScreen* screen,
-                        GeometryUpdate update) override {
+    std::optional<snow_shot::presentation::PinnedPlacement>
+    applyPlacement(const snow_shot::presentation::PinnedPlacement& placement, QScreen* screen,
+                   GeometryUpdate update) override {
         if (std::exchange(failNextGeometry, false))
-            return false;
+            return std::nullopt;
         ++geometryApplications;
         auto actual = placement;
         actual.windowSize += std::exchange(nextPixelDelta, QSize(0, 0));
@@ -346,6 +347,8 @@ class ObservedPinnedPlatform final : public snow_shot::presentation::PinnedWindo
     bool acceptSystemMove = false;
     QRect systemMoveStart;
     int applications = 0;
+    mutable int geometryReads = 0;
+    mutable int minimizedChecks = 0;
     GeometryUpdate lastUpdate = GeometryUpdate::PreserveContents;
     std::function<void()> notification;
     std::function<void()> onActivate;
@@ -355,28 +358,31 @@ class ObservedPinnedPlatform final : public snow_shot::presentation::PinnedWindo
         return true;
     }
     void detach() override {}
-    bool applyGeometry(const QRect& rect, QScreen*, GeometryUpdate update) override {
+    QRect applyGeometry(const QRect& rect, QScreen*, GeometryUpdate update) override {
         ++applications;
         lastUpdate = update;
         if (std::exchange(rejectNext, false))
-            return false;
+            return {};
         observed = std::exchange(biasNext, false) ? rect.translated(1, 0) : rect;
         if (notification)
             notification();
-        return true;
+        return windowGeometry();
     }
     bool startSystemMove() override {
         systemMoveStart = observed;
         return acceptSystemMove;
     }
     QRect windowGeometry() const override {
+        ++geometryReads;
         return readFails ? QRect() : observed;
     }
     bool isMinimized() const override {
+        ++minimizedChecks;
         return minimized;
     }
-    bool applyPlacement(const snow_shot::presentation::PinnedPlacement&, QScreen*,
-                        GeometryUpdate) override {
+    std::optional<snow_shot::presentation::PinnedPlacement>
+    applyPlacement(const snow_shot::presentation::PinnedPlacement&, QScreen*,
+                   GeometryUpdate) override {
         throw std::runtime_error("physical geometry must not round-trip through placement");
     }
     std::optional<snow_shot::presentation::PinnedPlacement> placement() const override {
@@ -10110,6 +10116,10 @@ void pinnedPhysicalAuthoritySurvivesObservations() {
                 } else {
                     target = controller.updateMove(target.translated(10, 15), QPoint(20, 35));
                 }
+                const int checks = platform->minimizedChecks;
+                ScreenshotPinnedWindowTestAccess::observe(window);
+                require(platform->minimizedChecks == checks,
+                        "interactive observation must leave native state to the drag owner");
             }
             platform->observed = target.adjusted(0, 0, 1, -1);
             const int beforeCorrection = platform->applications;
@@ -10126,10 +10136,12 @@ void pinnedPhysicalAuthoritySurvivesObservations() {
 
     const QRect moved = original.translated(17, 23);
     const int beforeMove = platform->applications;
+    const int beforeReads = platform->geometryReads;
     require(ScreenshotPinnedWindowTestAccess::moveWindow(window, moved) &&
                 ScreenshotPinnedWindowTestAccess::authority(window) == moved &&
+                platform->geometryReads == beforeReads + 1 &&
                 platform->applications == beforeMove + 1,
-            "reentrant notifications must not start another geometry transaction");
+            "reentrant notifications must reuse the verified result of a single application");
     platform->biasNext = true;
     require(!ScreenshotPinnedWindowTestAccess::moveWindow(window, original) &&
                 ScreenshotPinnedWindowTestAccess::authority(window) == moved &&
@@ -13295,11 +13307,33 @@ void pinnedClickThroughMoveOffscreen() {
     require(Access::setClickThrough(window, true), "enable passthrough for dragging");
     auto* button = Access::clickThroughMoveButton(window);
     auto* exit = Access::clickThroughExitButton(window);
-    require(button != nullptr && button->isVisible() && button->isWindow() &&
+    auto* editor = Access::clickThroughOpacityEditor(window);
+    require(button && exit && editor && button->isVisible() && button->isWindow() &&
                 button->windowHandle()->transientParent() == window.windowHandle() &&
                 button->geometry().right() < exit->geometry().left() && button->y() == exit->y() &&
                 button->accessibleName() == QStringLiteral("Move window"),
             "move control must be accessible and appear to the left of exit");
+    // Each control's physical origin rounds independently at fractional DPI.
+    const auto controlsFollowPin = [&] {
+        using namespace snow_shot::presentation;
+        const auto monitor = screenshot_pinned_hide_to_top::screenGeometry(screen);
+        const auto expected = screenshot_pinned_click_through::controlsGeometry(
+            pinnedContentRect(Access::authority(window)), monitor.workArea, monitor.dpi);
+        return button->pos() == pinnedLogicalRect(expected.moveButton, screen).topLeft() &&
+               exit->pos() == pinnedLogicalRect(expected.exitButton, screen).topLeft() &&
+               editor->pos() == pinnedLogicalRect(expected.opacityEditor, screen).topLeft();
+    };
+    class StackingProbe final : public QObject {
+      public:
+        int changes = 0;
+        bool eventFilter(QObject*, QEvent* event) override {
+            changes += event->type() == QEvent::ZOrderChange;
+            return false;
+        }
+    } stacking;
+    button->installEventFilter(&stacking);
+    exit->installEventFilter(&stacking);
+    editor->installEventFilter(&stacking);
     const QPoint start = button->mapToGlobal(button->rect().center());
     const QPoint delta(35, 25);
     const QPoint original = window.pos();
@@ -13311,7 +13345,10 @@ void pinnedClickThroughMoveOffscreen() {
     };
     send(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
     send(QEvent::MouseMove, start + delta, Qt::NoButton, Qt::LeftButton);
-    require(window.pos() == original + delta &&
+    require(window.pos() == original + delta && controlsFollowPin() && stacking.changes == 0 &&
+                button->windowHandle()->transientParent() == window.windowHandle() &&
+                exit->windowHandle()->transientParent() == window.windowHandle() &&
+                editor->windowHandle()->transientParent() == window.windowHandle() &&
                 window.testAttribute(Qt::WA_TransparentForMouseEvents) &&
                 window.persistenceSnapshot().clickThroughMode,
             "dragging must move the pin without exiting passthrough");
@@ -13323,6 +13360,21 @@ void pinnedClickThroughMoveOffscreen() {
     require(window.pos() == original + delta, "right button must not drag");
     require(Access::setClickThrough(window, false) && button->isHidden(),
             "exiting passthrough must hide the move control");
+
+    // This backend acknowledges native moves without issuing a Qt move event, as
+    // happens when two different physical positions round to the same logical pixel.
+    auto* native = Access::installObservedPlatform(window);
+    native->observed = Access::authority(window);
+    require(Access::setClickThrough(window, true), "reopen the click-through controls");
+    const QPoint nativeStart = button->mapToGlobal(button->rect().center());
+    const QRect beforeMove = native->observed;
+    const int applications = native->applications;
+    send(QEvent::MouseButtonPress, nativeStart, Qt::LeftButton, Qt::LeftButton);
+    send(QEvent::MouseMove, nativeStart + delta, Qt::NoButton, Qt::LeftButton);
+    require(native->applications == applications + 1 && native->observed != beforeMove &&
+                native->observed == Access::authority(window) && controlsFollowPin(),
+            "a native-only move must still place the controls at the accepted position");
+    require(Access::setClickThrough(window, false), "close native-only drag fixture");
 }
 
 void pinnedClickThroughOpacityOffscreen() {
@@ -23957,6 +24009,19 @@ void pinnedControlledInteractionAndGestures() {
     require(ScreenshotPinnedWindowTestAccess::moveWindow(window, original),
             "recovery fixture must restore its original placement");
     require(ScreenshotPinnedWindowTestAccess::beginControlled(window, cursor),
+            "start duplicate controlled move");
+    const int beforeTranslation = failing->geometryApplications;
+    const QPointF sample = cursor + QPointF(12, 8);
+    ScreenshotPinnedWindowTestAccess::updateControlled(window, sample);
+    const QRect movedOnce = window.currentNativeGeometry();
+    ScreenshotPinnedWindowTestAccess::updateControlled(window, sample);
+    require(movedOnce != original && window.currentNativeGeometry() == movedOnce &&
+                failing->geometryApplications == beforeTranslation + 1,
+            "repeated pointer coordinates must not submit the same placement twice");
+    ScreenshotPinnedWindowTestAccess::endControlled(window, true);
+    require(window.currentNativeGeometry() == original,
+            "coalesced pointer input must preserve the rollback origin");
+    require(ScreenshotPinnedWindowTestAccess::beginControlled(window, cursor),
             "failure fixture could not begin");
     failing->failNextGeometry = true;
     ScreenshotPinnedWindowTestAccess::updateControlled(window, cursor + QPointF(12, 8));
@@ -32305,6 +32370,10 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--hide-to-top-native-only"))) {
             pinnedHideToTopIntegration(true);
+            return 0;
+        }
+        if (app.arguments().contains(QStringLiteral("--click-through-move-only"))) {
+            pinnedClickThroughMoveOffscreen();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--click-through-only"))) {

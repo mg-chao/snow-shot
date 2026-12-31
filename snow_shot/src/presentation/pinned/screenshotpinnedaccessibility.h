@@ -25,6 +25,7 @@ class ScreenshotPinnedAccessibility final : public QObject {
     void update(bool languageChanged = false);
 
   private:
+    QRect visibleRect() const;
     ScreenshotPinnedWindow& m_window;
     QRect m_lastRect;
     bool m_lastVisible = false;

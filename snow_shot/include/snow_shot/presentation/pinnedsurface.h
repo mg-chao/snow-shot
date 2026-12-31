@@ -1,18 +1,16 @@
 #ifndef SNOW_SHOT_PRESENTATION_PINNEDSURFACE_H
 #define SNOW_SHOT_PRESENTATION_PINNEDSURFACE_H
 
+#include "snow_shot/storage/pinnedwindowplacement.h"
 #include <QRect>
 #include <QScopedValueRollback>
 #include <memory>
+#include <optional>
 
 class QWidget;
 class QScreen;
 class ScreenshotPinnedNativeGeometryController;
 class ScreenshotPinnedWindowTestAccess;
-
-namespace snow_shot::storage {
-struct PinnedWindowPlacement;
-}
 
 namespace snow_shot::presentation {
 class PinnedWindowPlatform;
@@ -24,6 +22,7 @@ class PinnedSurface final {
     explicit PinnedSurface(QWidget* window, Role role);
     ~PinnedSurface();
 
+    [[nodiscard]] QRect applyAndObserve(const QRect& target, QScreen* screen);
     [[nodiscard]] bool applyAndVerify(const QRect& target, QScreen* screen);
     [[nodiscard]] bool applyTarget(QScreen* screen);
     [[nodiscard]] bool place(const QRect& target, QScreen* screen);
@@ -51,12 +50,11 @@ class PinnedSurface final {
     }
     [[nodiscard]] bool applyStablePlacement(const storage::PinnedWindowPlacement& placement,
                                             QScreen* screen);
-    [[nodiscard]] bool applyPlacement(const storage::PinnedWindowPlacement& placement,
-                                      QScreen* screen);
+    [[nodiscard]] std::optional<storage::PinnedWindowPlacement>
+    applyPlacement(const storage::PinnedWindowPlacement& placement, QScreen* screen);
 
   private:
     friend class ::ScreenshotPinnedWindowTestAccess;
-    [[nodiscard]] QRect applyAndObserve(const QRect& target, QScreen* screen);
     std::unique_ptr<PinnedWindowPlatform> m_platform;
     std::unique_ptr<ScreenshotPinnedNativeGeometryController> m_geometry;
     bool m_applying = false;

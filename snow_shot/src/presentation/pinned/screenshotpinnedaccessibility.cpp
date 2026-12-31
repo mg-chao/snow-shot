@@ -168,8 +168,10 @@ bool ScreenshotPinnedAccessibility::visible() const {
 }
 
 QRect ScreenshotPinnedAccessibility::rect() const {
-    if (!visible())
-        return {};
+    return visible() ? visibleRect() : QRect();
+}
+
+QRect ScreenshotPinnedAccessibility::visibleRect() const {
     const QRectF local = m_window.contentViewRect();
     if (local.isEmpty())
         return {};
@@ -188,7 +190,7 @@ QAccessibleInterface* ScreenshotPinnedAccessibility::accessibleInterface() const
 
 void ScreenshotPinnedAccessibility::update(bool languageChanged) {
     const bool nowVisible = visible();
-    const QRect nowRect = rect();
+    const QRect nowRect = nowVisible ? visibleRect() : QRect();
     const bool visibilityChanged = nowVisible != m_lastVisible;
     const bool geometryChanged = nowRect != m_lastRect;
     m_lastVisible = nowVisible;

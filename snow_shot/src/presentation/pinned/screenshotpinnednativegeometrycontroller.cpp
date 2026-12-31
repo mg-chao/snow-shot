@@ -1,6 +1,7 @@
 #include "screenshotpinnednativegeometrycontroller.h"
 
 #include <QtGlobal>
+#include <utility>
 
 namespace {
 constexpr int kNativeRoundTripTolerance = 2;
@@ -9,9 +10,19 @@ bool validGeometry(const QRect& geometry) {
     return geometry.isValid() && !geometry.isEmpty();
 }
 
-bool withinRoundTripTolerance(const QPoint& delta) {
-    return qAbs(delta.x()) <= kNativeRoundTripTolerance &&
-           qAbs(delta.y()) <= kNativeRoundTripTolerance;
+bool tracksCursor(int remaining, int proposedStep, int cursorStep) {
+    if (qAbs(remaining) <= kNativeRoundTripTolerance)
+        return true;
+    // A stationary proposal is a duplicate if the cursor also stopped, or a
+    // constrained edge if the cursor kept moving.
+    if (proposedStep == 0)
+        return cursorStep == 0;
+    // Queued WM_MOVING proposals may still be catching up to the live cursor.
+    // Keep the target only while the proposal advances toward it without crossing it.
+    if (cursorStep == 0)
+        return (proposedStep > 0) == (remaining > 0);
+    return (proposedStep > 0) == (cursorStep > 0) &&
+           qAbs(proposedStep - cursorStep) <= kNativeRoundTripTolerance;
 }
 } // namespace
 
@@ -137,18 +148,28 @@ QRect ScreenshotPinnedNativeGeometryController::updateMove(const QRect& proposed
         return m_targetGeometry;
     }
 
+    const auto previousProposal = std::exchange(m_lastTrackingProposal, std::nullopt);
     const QPoint cursorDelta = nativeCursorPosition - m_moveStartCursor;
     if (cursorDelta.isNull()) {
         m_targetGeometry = m_moveReferenceGeometry;
         return m_targetGeometry;
     }
 
-    QRect cursorDerived(m_moveReferenceGeometry.topLeft() + cursorDelta,
-                        m_moveReferenceGeometry.size());
+    const QRect cursorDerived = m_moveReferenceGeometry.translated(cursorDelta);
     QRect accepted = validGeometry(proposed) ? proposed : cursorDerived;
-    if (accepted.size() == cursorDerived.size() &&
-        withinRoundTripTolerance(accepted.topLeft() - cursorDerived.topLeft())) {
-        accepted = cursorDerived;
+    if (proposed.size() == cursorDerived.size()) {
+        // USER32's rectangle can trail the live cursor. Once tracking, compare the two
+        // steps as well as the absolute positions so a small change in lag cannot make
+        // the pin jump back to an older sample. A held edge or snap breaks tracking.
+        const QPoint origin = proposed.topLeft();
+        const QPoint remaining = cursorDerived.topLeft() - origin;
+        const QPoint proposedStep = origin - previousProposal.value_or(m_targetGeometry.topLeft());
+        const QPoint cursorStep = cursorDerived.topLeft() - m_targetGeometry.topLeft();
+        if (tracksCursor(remaining.x(), proposedStep.x(), cursorStep.x()) &&
+            tracksCursor(remaining.y(), proposedStep.y(), cursorStep.y())) {
+            accepted = cursorDerived;
+            m_lastTrackingProposal = origin;
+        }
     }
 
     m_targetGeometry = accepted;
@@ -208,6 +229,7 @@ bool ScreenshotPinnedNativeGeometryController::adoptDpiTarget(
     if (moving) {
         m_moveReferenceGeometry = suggested;
         m_moveStartCursor = nativeCursorPosition.value();
+        m_lastTrackingProposal.reset();
     }
     m_dpiChanged = true;
     return true;
@@ -286,6 +308,7 @@ void ScreenshotPinnedNativeGeometryController::resetTransaction() {
     m_targetGeometry = m_committedGeometry;
     m_moveReferenceGeometry = {};
     m_moveStartCursor = {};
+    m_lastTrackingProposal.reset();
     m_phase = Phase::Stable;
     m_origin = Origin::InitialPlacement;
     m_acceptedInteractiveGeometry = false;

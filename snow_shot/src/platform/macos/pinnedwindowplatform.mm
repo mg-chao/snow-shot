@@ -358,11 +358,11 @@ class CocoaPinnedWindowPlatform final : public PinnedWindowPlatform {
         }
         m_detaching = false;
     }
-    bool applyPlacement(const PinnedPlacement& placement, QScreen* screen,
-                        GeometryUpdate) override {
+    std::optional<PinnedPlacement> applyPlacement(const PinnedPlacement& placement, QScreen* screen,
+                                                  GeometryUpdate) override {
         if (!m_window || !screen || !placement.isValid() ||
             placement.units != storage::PinnedGeometryUnits::LogicalPixels)
-            return false;
+            return std::nullopt;
         NSScreen* nativeScreen = nil;
         for (NSScreen* candidate in NSScreen.screens) {
             if (desktopRect(candidate.frame) == QRectF(screen->geometry())) {
@@ -371,18 +371,19 @@ class CocoaPinnedWindowPlatform final : public PinnedWindowPlatform {
             }
         }
         if (!nativeScreen)
-            return false;
+            return std::nullopt;
         const QScopedValueRollback<bool> applying(m_applying, true);
-        m_window->setScreen(screen);
-        if (!attach())
-            return false;
+        if (m_window->screen() != screen)
+            m_window->setScreen(screen);
+        NSView* view = reinterpret_cast<NSView*>(m_window->internalWinId());
+        if ((!m_native || view.window != m_native) && !attach())
+            return std::nullopt;
         // QWidget owns an integer logical frame. Quantize the pointer-derived
         // origin once, then apply Cocoa's level-aware frame constraints (topmost
         // pins may overlap system chrome) before committing through Qt. A second, fractional
         // NSWindow write makes Qt and AppKit disagree about the frame and can cancel an otherwise
         // valid drag.
-        const QRectF requested = pinnedDesktopRect(placement, *screen);
-        const QRect logicalFrame(requested.topLeft().toPoint(), placement.windowSize);
+        const QRect logicalFrame = pinnedWindowRect(placement, *screen);
         const NSRect frame = m_preservePlacementOrigin
                                  ? cocoaRect(logicalFrame)
                                  : [m_native constrainFrameRect:cocoaRect(logicalFrame)
@@ -396,9 +397,12 @@ class CocoaPinnedWindowPlatform final : public PinnedWindowPlatform {
             m_window->windowHandle()->setGeometry(target);
         const auto actual = this->placement();
         // Backing-display changes must not alter the logical frame.
-        return actual && actual->windowSize == placement.windowSize &&
-               std::abs(desktopRect(m_native.frame).x() - target.x()) < 0.01 &&
-               std::abs(desktopRect(m_native.frame).y() - target.y()) < 0.01;
+        if (!actual || actual->windowSize != placement.windowSize)
+            return std::nullopt;
+        const auto origin = desktopRect(m_native.frame).topLeft();
+        if (std::abs(origin.x() - target.x()) >= 0.01 || std::abs(origin.y() - target.y()) >= 0.01)
+            return std::nullopt;
+        return actual;
     }
     std::optional<PinnedPlacement> placement() const override {
         if (!m_native || !m_window || !m_window->screen())
