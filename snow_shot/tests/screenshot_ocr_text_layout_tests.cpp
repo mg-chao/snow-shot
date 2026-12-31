@@ -895,9 +895,26 @@ void lowContrastInkFallsBackAgainstTheRenderedFill() {
     line.sourceTextColor = QColor(148, 148, 148);
     require(paints(line.sourceTextColor), "ink just above 3:1 must retain its source color");
     line.sourceTextColor = QColor(149, 149, 149);
-    require(paints(Qt::black), "ink just below 3:1 must fall back to black on white");
+    require(paints(line.sourceTextColor), "crossing 3:1 on a flat fill must not turn gray black");
+    line.sourceTextColor = QColor(196, 198, 200);
+    const auto adjusted = line.readableInk(line.sourceTextColor, Qt::black);
+    require(adjusted.red() > 175 && adjusted.red() < adjusted.blue() &&
+                adjusted.blue() < line.sourceTextColor.blue() && paints(adjusted),
+            "faint colored ink should darken just enough while retaining its tint");
+    line.backgroundFillColor = Qt::black;
+    line.sourceTextColor = QColor(75, 75, 75);
+    require(paints(line.sourceTextColor), "muted light strokes must also survive a dark fill");
+    line.sourceTextColor = QColor(52, 52, 52);
+    const auto lighter = line.readableInk(line.sourceTextColor, Qt::black);
+    require(lighter == QColor(64, 64, 64) && paints(lighter),
+            "faint strokes on black should brighten to the first gray above 2:1");
     line.backgroundFillColor = QColor();
     require(paints(line.sourceTextColor), "an unknown background must preserve source ink");
+    line.blurredBackground = {0.85, 0.97};
+    line.sourceTextColor = QColor(141, 142, 143);
+    require(paints(line.sourceTextColor), "a slight blur shadow must not erase muted source ink");
+    require(line.readableInk({}, line.sourceTextColor) == Qt::black,
+            "a theme color without source evidence still needs full contrast");
     line.blurredBackground = {0.25, 0.8};
     line.sourceTextColor = Qt::blue;
     require(paints(Qt::black), "contrast must be sufficient even on the darker side of the blur");
@@ -905,6 +922,16 @@ void lowContrastInkFallsBackAgainstTheRenderedFill() {
     require(paints(Qt::blue), "a readable colored caption must keep its original ink on blur");
     line.sourceTextColor = QColor();
     require(paints(Qt::black), "a low-contrast theme color must also adapt to a light blur");
+}
+
+void strengtheningFaintInkKeepsItsPolarity() {
+    const auto gray = [](int value) { return QColor(value, value, value); };
+    require(screenshotOcrContrastingTextColor(gray(127), gray(175)) == gray(184),
+            "light ink on mid-gray must brighten even when black has greater contrast");
+    require(screenshotOcrContrastingTextColor(gray(110), gray(73)) == gray(65),
+            "dark ink on mid-gray must darken even when white has greater contrast");
+    require(screenshotOcrContrastingTextColor(gray(188), gray(251)) == Qt::black,
+            "when even white is too faint, use the stronger fallback");
 }
 
 void wordColorsCanArriveAfterSourceRowFitting() {
@@ -1400,6 +1427,7 @@ int main(int argc, char** argv) {
     invisibleRunsDoNotIncreaseOcrInkHeight();
     sourceColorsPaintWithoutChangingSelectionOrShaping();
     lowContrastInkFallsBackAgainstTheRenderedFill();
+    strengtheningFaintInkKeepsItsPolarity();
     wordColorsCanArriveAfterSourceRowFitting();
     sourceRowsKeepTheirColorsAfterSorting();
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

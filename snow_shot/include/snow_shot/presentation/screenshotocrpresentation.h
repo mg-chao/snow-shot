@@ -44,8 +44,10 @@ struct ScreenshotOcrLuminanceRange {
     [[nodiscard]] static ScreenshotOcrLuminanceRange
     sample(const QImage& filtered, const QRectF& canvasRect, const QPolygonF& quad);
     void include(double luminance);
+    // Strict contrast for theme colors and translations extending outside the source box.
     [[nodiscard]] bool readable(double ink) const;
-    [[nodiscard]] QColor contrastingTextColor(const QColor& ink) const;
+    [[nodiscard]] QColor contrastingTextColor(const QColor& source,
+                                              const QColor& fallback = {}) const;
 };
 
 // An overlay starts with source text. Translated output can be identical to its source.
@@ -96,7 +98,7 @@ struct ScreenshotOcrTextPosition {
     }
 };
 
-// Keep readable source ink. Missing or low-contrast ink uses the better of black and white.
+// Preserve distinct source ink on a solid fill and strengthen faint strokes toward black or white.
 [[nodiscard]] QColor screenshotOcrContrastingTextColor(const QColor& background,
                                                        const QColor& source = {});
 
