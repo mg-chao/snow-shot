@@ -9533,6 +9533,11 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 "OCR text select popups should use the Qt tool layer");
     }
     palette.setRecognitionTextState({.available = true, .canChangeModel = true});
+    require(formattingSelect->options().at(3).disabled &&
+                !formattingSelect->options().at(4).disabled,
+            "a draft without OCR coordinates disables smart grouping but keeps case commands");
+    palette.setRecognitionTextState(
+        {.available = true, .canChangeModel = true, .canTypeset = true});
     require(edit->isEnabled() && !reset->isEnabled() && textSelects.at(0)->isEnabled() &&
                 textSelects.at(1)->isEnabled(),
             "a text result should enable editing operations but not Reset");
@@ -9543,7 +9548,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     punctuationSelect->setCurrentValue(QStringLiteral("full"));
     const auto checkSharedOptions = [](const adqt::widgets::AdSelect* select,
                                        const QVector<snow_shot::OcrTextOption>& sharedOptions) {
-        require(select->model()->rowCount() == sharedOptions.size(),
+        require(select->model()->rowCount() >= sharedOptions.size(),
                 "OCR toolbar exposes every shared settings choice");
         for (int row = 0; row < sharedOptions.size(); ++row) {
             const auto& option = sharedOptions.at(row);
@@ -9552,7 +9557,8 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 index.data(adqt::widgets::AdSelect::DefaultValueRole).toString() == option.value &&
                     index.data(adqt::widgets::AdSelect::DefaultLabelRole).toString() ==
                         QCoreApplication::translate(snow_shot::kOcrTextOptionsTranslationContext,
-                                                    option.label),
+                                                    option.label) &&
+                    index.data(adqt::widgets::AdSelect::DefaultGroupRole).toString().isEmpty(),
                 "OCR toolbar uses shared values, order and localized labels");
         }
     };
@@ -9568,6 +9574,22 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 "the checkbox fits its translated label and updates its accessible name");
         checkSharedOptions(formattingSelect, snow_shot::ocrFormattingOptions());
         checkSharedOptions(punctuationSelect, snow_shot::ocrPunctuationOptions());
+        const auto formatting = formattingSelect->options();
+        const auto firstCommand = snow_shot::ocrFormattingOptions().size();
+        require(firstCommand == 4 && formatting.size() == firstCommand + 3 &&
+                    punctuationSelect->options().size() ==
+                        snow_shot::ocrPunctuationOptions().size(),
+                "only the toolbar Formatting menu appends three commands to the shared choices");
+        const QStringList commands{QStringLiteral("lowercase"), QStringLiteral("uppercase"),
+                                   QStringLiteral("titleCase")};
+        const char* labels[] = {"Lowercase", "Uppercase", "Title case"};
+        const auto heading = QCoreApplication::translate("OcrTextOptions", "Quick conversion");
+        for (qsizetype i = 0; i < commands.size(); ++i) {
+            const auto& option = formatting.at(firstCommand + i);
+            require(option.value == commands.at(i) && option.group == heading &&
+                        option.label == QCoreApplication::translate("OcrTextOptions", labels[i]),
+                    "Quick conversion heading and commands follow the current toolbar language");
+        }
         const auto modelOptions = modelSelect->options();
         require(modelOptions.size() == modelValues.size(), "toolbar exposes five OCR models");
         for (qsizetype row = 0; row < modelOptions.size(); ++row) {
@@ -9619,6 +9641,28 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                     "quick services preserve the shared catalog order, names and model groups");
         }
     }
+    using snow_shot::OcrCaseConversion;
+    QVector<OcrCaseConversion> conversions;
+    const auto conversionConnection =
+        QObject::connect(&palette, &ScreenshotToolPalette::textCaseConversionRequested,
+                         [&conversions](OcrCaseConversion value) { conversions.append(value); });
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        formattingSelect->showPopup();
+        auto* view = formattingSelect->view();
+        require(view && view->model()->rowCount() == 8,
+                "Formatting shows four choices, a heading and three quick conversions");
+        const auto heading = view->model()->index(4, 0);
+        require(heading.data() == QStringLiteral("Quick conversion") &&
+                    !heading.flags().testFlag(Qt::ItemIsSelectable),
+                "Quick conversion is a non-selectable heading after the formatting choices");
+        view->clicked(view->model()->index(6, 0));
+        require(!formattingSelect->popupVisible(), "a conversion closes the dropdown");
+    }
+    QObject::disconnect(conversionConnection);
+    require(conversions == QVector{OcrCaseConversion::Uppercase, OcrCaseConversion::Uppercase} &&
+                formattingSelect->currentValue() == QStringLiteral("smart") &&
+                punctuationSelect->currentValue() == QStringLiteral("full"),
+            "a repeatable case command does not replace the selected formatting or punctuation");
     formattingSelect->setCurrentValue(QStringLiteral("remove"));
     punctuationSelect->setCurrentValue(QStringLiteral("full"));
     require(formattingSelect->currentValue().toString() == QStringLiteral("remove") &&

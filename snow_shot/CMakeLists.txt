@@ -2049,7 +2049,9 @@ set(PROJECT_HEADERS
     include/snow_shot/presentation/screenshotmessageservice.h
     include/snow_shot/presentation/screenshotocrpresentation.h
     include/snow_shot/ocrtextoptions.h
+    include/snow_shot/presentation/screenshotocrtextedit.h
     include/snow_shot/presentation/screenshotocrtexteditingsession.h
+    include/snow_shot/presentation/screenshotocrtexttransform.h
     include/snow_shot/presentation/screenshotocrvisuals.h
     include/snow_shot/presentation/screenshotocrtextlayer.h
     include/snow_shot/presentation/screenshotrecognitionwindow.h
@@ -2235,6 +2237,12 @@ set(SNOW_RADIAL_MENU_SOURCES
     src/presentation/radialmenu/radialmenupopup.h
     src/presentation/radialmenu/radialmenupopup.cpp)
 
+set(SNOW_SHOT_OCR_TEXT_EDITING_SOURCES
+    src/presentation/ocr/screenshotocrtexteditingsession.cpp
+    src/presentation/ocr/screenshotocrtextprojection.cpp
+    src/presentation/ocr/screenshotocrtexttransform.cpp
+)
+
 set(PROJECT_CXX_SOURCES
     include/snow_shot/presentation/windowalwaysontop.h
     src/presentation/windowalwaysontop.cpp
@@ -2330,7 +2338,6 @@ set(PROJECT_CXX_SOURCES
     src/presentation/ocr/screenshotrecognitionwindow.cpp
     src/presentation/ocr/screenshottabledocument.cpp
     src/presentation/ocr/screenshottableeditor.cpp
-    src/presentation/ocr/screenshotocrtexttransform.cpp
     src/presentation/ocr/screenshotocrrecognitionservice.cpp
     src/presentation/ocr/screenshotocrlinegeometry.cpp
     src/presentation/ocr/screenshotocrassets.cpp
@@ -2338,7 +2345,7 @@ set(PROJECT_CXX_SOURCES
     include/snow_shot/presentation/screenshotqrcontroller.h
     src/presentation/ocr/screenshotqrrecognitionservice.cpp
     src/presentation/ocr/screenshotocrvisuals.cpp
-    src/presentation/ocr/screenshotocrtexteditingsession.cpp
+    ${SNOW_SHOT_OCR_TEXT_EDITING_SOURCES}
     src/presentation/pinned/screenshotpinnednativegeometrycontroller.h
     src/presentation/pinned/screenshotpinnedclickthroughgeometry.cpp
     src/presentation/pinned/screenshotpinnedclickthroughgeometry.h
@@ -5968,8 +5975,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/core/screenshotcanvastoolstyles.cpp
         src/presentation/core/screenshotstylebinding.cpp
         src/presentation/ocr/screenshotocrvisuals.cpp
-        src/presentation/ocr/screenshotocrtexteditingsession.cpp
-        src/presentation/ocr/screenshotocrtexttransform.cpp
+        ${SNOW_SHOT_OCR_TEXT_EDITING_SOURCES}
         src/presentation/ocr/screenshottableconversioncontroller.cpp
         include/snow_shot/presentation/screenshottableconversioncontroller.h
         src/presentation/ocr/screenshotrecognitionsessioncontroller.cpp
@@ -10190,9 +10196,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         include/snow_shot/presentation/screenshotsourceimagecomposer.h
         src/platform/windows/monitorgeometry.cpp
         src/presentation/core/screenshotgeometry.cpp
-        src/presentation/ocr/screenshotocrtexteditingsession.cpp
+        ${SNOW_SHOT_OCR_TEXT_EDITING_SOURCES}
         src/presentation/ocr/screenshottabledocument.cpp
-        src/presentation/ocr/screenshotocrtexttransform.cpp
         src/presentation/ocr/screenshotocrlayout.cpp
         src/presentation/services/screenshotsourceimagecomposer.cpp
     )
@@ -10372,8 +10377,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         include/snow_shot/presentation/screenshottableeditor.h
         src/platform/windows/monitorgeometry.cpp
         src/presentation/core/screenshotgeometry.cpp
-        src/presentation/ocr/screenshotocrtexteditingsession.cpp
-        src/presentation/ocr/screenshotocrtexttransform.cpp
+        ${SNOW_SHOT_OCR_TEXT_EDITING_SOURCES}
         src/presentation/ocr/screenshotocrvisuals.cpp
         src/presentation/ocr/screenshottableconversioncontroller.cpp
         include/snow_shot/presentation/screenshottableconversioncontroller.h
@@ -11199,6 +11203,19 @@ if(SNOW_SHOT_BUILD_BENCHMARKS)
         LABELS "benchmark" TIMEOUT 180
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
+    add_executable(snow-shot-ocr-case-performance-benchmark
+        tests/screenshot_ocr_case_performance_benchmark.cpp
+        ${SNOW_SHOT_OCR_TEXT_EDITING_SOURCES})
+    target_include_directories(snow-shot-ocr-case-performance-benchmark PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(snow-shot-ocr-case-performance-benchmark PRIVATE Qt6::Gui)
+    snow_shot_import_offscreen_platform(snow-shot-ocr-case-performance-benchmark)
+    add_test(NAME snow-shot-ocr-case-performance-benchmark
+        COMMAND snow-shot-ocr-case-performance-benchmark -platform offscreen)
+    set_tests_properties(snow-shot-ocr-case-performance-benchmark PROPERTIES
+        LABELS "benchmark" RUN_SERIAL TRUE TIMEOUT 120
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
     add_executable(snow-shot-ocr-text-layout-performance-benchmark
         tests/screenshot_ocr_text_layout_performance_benchmark.cpp)
     target_link_libraries(snow-shot-ocr-text-layout-performance-benchmark PRIVATE snow_shot_ocr_layout)
@@ -11658,8 +11675,7 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/core/screenshotcanvastoolstyles.cpp
         src/presentation/core/screenshotstylebinding.cpp
         src/presentation/ocr/screenshotocrvisuals.cpp
-        src/presentation/ocr/screenshotocrtexteditingsession.cpp
-        src/presentation/ocr/screenshotocrtexttransform.cpp
+        ${SNOW_SHOT_OCR_TEXT_EDITING_SOURCES}
         src/presentation/ocr/screenshottableconversioncontroller.cpp
         include/snow_shot/presentation/screenshottableconversioncontroller.h
         src/presentation/ocr/screenshotrecognitionsessioncontroller.cpp

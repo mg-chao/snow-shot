@@ -9,6 +9,10 @@
 [[nodiscard]] inline ScreenshotRecognitionSessionActions
 makeScreenshotRecognitionToolbarActions(auto toolbarPalette) {
     ScreenshotRecognitionSessionActions actions;
+    actions.ownsTextFormattingPopup = [toolbarPalette](QWidget* widget) {
+        const auto* palette = toolbarPalette();
+        return palette && palette->ownsTextFormattingPopup(widget);
+    };
     actions.setTableEditingState = [toolbarPalette](const ScreenshotRecognitionTableState& table) {
         if (auto* palette = toolbarPalette())
             palette->setTableEditingState(table);

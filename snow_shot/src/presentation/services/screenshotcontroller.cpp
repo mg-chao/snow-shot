@@ -710,6 +710,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void jumpToTranslationPage() override;
     void resetTextEditing() override;
     void openTextTranslationSettings() override;
+    void convertTextCase(snow_shot::OcrCaseConversion conversion) override;
     void applyTextFormatting(const QString& value) override;
     void applyTextPunctuation(const QString& value) override;
     void applyTextRecognitionModel(const QString& value, bool translate) override;
@@ -3432,6 +3433,11 @@ void ScreenshotController::Impl::openTextTranslationSettings() {
         m_ocrController->openTranslationSettings();
     }
 #endif
+}
+
+void ScreenshotController::Impl::convertTextCase(snow_shot::OcrCaseConversion conversion) {
+    if (m_ocrController)
+        m_ocrController->convertTextCase(conversion);
 }
 
 void ScreenshotController::Impl::applyTextFormatting(const QString& value) {

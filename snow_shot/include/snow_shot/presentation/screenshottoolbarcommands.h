@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLBARCOMMANDS_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLBARCOMMANDS_H
 
+#include "snow_shot/presentation/screenshotocrtextedit.h"
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/screenshotselectionaspectratio.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
@@ -94,6 +95,7 @@ class ScreenshotToolbarCommandSink {
     virtual void jumpToTranslationPage() {}
     virtual void resetTextEditing() {}
     virtual void openTextTranslationSettings() {}
+    virtual void convertTextCase(snow_shot::OcrCaseConversion) {}
     virtual void applyTextFormatting(const QString&) {}
     virtual void applyTextPunctuation(const QString&) {}
     virtual void applyTextRecognitionModel(const QString&, bool) {}

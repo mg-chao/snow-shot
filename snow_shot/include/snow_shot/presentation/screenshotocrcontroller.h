@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTOCRCONTROLLER_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTOCRCONTROLLER_H
 
+#include "snow_shot/presentation/screenshotocrtextedit.h"
 #include "snow_shot/presentation/screenshotrecognitioncopy.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
@@ -115,6 +116,7 @@ class ScreenshotOcrController final : public QObject {
     void endTextTranslation();
     void openTranslationSettings();
     void resetTextEditing();
+    void convertTextCase(snow_shot::OcrCaseConversion conversion);
     void applyTextFormatting(const QString& value);
     void applyTextPunctuation(const QString& value);
     bool applyTextRecognitionModel(const QString& value, bool translate);

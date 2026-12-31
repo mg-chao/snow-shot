@@ -643,6 +643,228 @@ void textTransformsUseOriginalPunctuationAndLineRules() {
             "half-width conversion should reverse the paired punctuation map");
 }
 
+void quickConversionsPreserveWordBoundariesAndUnicode() {
+    using snow_shot::OcrCaseConversion;
+    using snow_shot::presentation::convertOcrTextCase;
+    const auto text = QStringLiteral("  tHE ART of SNOW\tAND ICE!\nÉCOLE, мир  42 \u65E5");
+    require(convertOcrTextCase(text, OcrCaseConversion::Lowercase).text ==
+                QStringLiteral("  the art of snow\tand ice!\nécole, мир  42 \u65E5"),
+            "lowercase preserves whitespace, punctuation and uncased characters");
+    require(convertOcrTextCase(text, OcrCaseConversion::Uppercase).text ==
+                QStringLiteral("  THE ART OF SNOW\tAND ICE!\nÉCOLE, МИР  42 \u65E5"),
+            "uppercase handles non-ASCII letters on every line");
+    require(convertOcrTextCase(text, OcrCaseConversion::TitleCase).text ==
+                QStringLiteral("  The Art Of Snow\tAnd Ice!\nÉcole, Мир  42 \u65E5"),
+            "Title Case capitalizes short words and lowercases the rest of each word");
+    require(convertOcrTextCase(QStringLiteral("DON'T STOP-START e\u0301LAN \U00010428ABC"),
+                               OcrCaseConversion::TitleCase)
+                    .text == QStringLiteral("Don't Stop-Start E\u0301lan \U00010400abc"),
+            "word boundaries respect apostrophes, hyphens, combining marks and surrogate pairs");
+    const auto titled =
+        convertOcrTextCase(QStringLiteral("ßETA ǆURO ﬂOW ŉABC"), OcrCaseConversion::TitleCase);
+    require(titled.text == QStringLiteral("Sseta ǅuro Flow ʼNabc") &&
+                convertOcrTextCase(titled.text, OcrCaseConversion::TitleCase).text == titled.text,
+            "titlecase uses Unicode digraphs and stable multi-letter initials");
+    const auto longWord =
+        QString(511, u'a') + QStringLiteral("\U00010428ßİﬃ") + QString(2048, u'ß');
+    const auto upper = convertOcrTextCase(longWord, OcrCaseConversion::Uppercase);
+    require(upper.text == longWord.toUpper() && upper.expansions.mapPosition(513) == 513 &&
+                upper.expansions.mapPosition(514) == 515 &&
+                convertOcrTextCase(longWord, OcrCaseConversion::Lowercase).text ==
+                    longWord.toLower(),
+            "long conversions preserve UTF-16 pairs and Qt full mappings across blocks");
+    require(convertOcrTextCase({}, OcrCaseConversion::TitleCase).text.isEmpty(),
+            "title casing an empty draft is a no-op");
+}
+
+void greekCaseUsesTheOriginalWordContext() {
+    using snow_shot::OcrCaseConversion;
+    using snow_shot::presentation::convertOcrTextCase;
+    const auto words = QStringLiteral("ΟΔΟΣ Σ ΣΣΣ ΑΣΑ Α\u0301Σ ΑΣ\u0301Α ΑΣ\u0345 \u0345Σ");
+    require(convertOcrTextCase(words, OcrCaseConversion::Lowercase).text ==
+                u"οδος σ σσς ασα α\u0301ς ασ\u0301α ας\u0345 \u0345σ",
+            "final sigma requires a preceding cased letter and skips case-ignorable characters");
+    require(convertOcrTextCase(QStringLiteral("ΟΔΟΣ ΣΟΣ"), OcrCaseConversion::TitleCase).text ==
+                u"Οδος Σος",
+            "title case uses contextual lowercase inside Greek words");
+
+    const auto padding = QString(510, u' ');
+    const auto acrossBlocks =
+        padding + QStringLiteral("ΑΣΑ") + QString(510, u' ') + QStringLiteral("ΑΣ");
+    require(convertOcrTextCase(acrossBlocks, OcrCaseConversion::Lowercase).text ==
+                padding + QStringLiteral("ασα") + QString(510, u' ') + QStringLiteral("ας"),
+            "both preceding and following context can be in a different conversion block");
+
+    ScreenshotOcrTextEditingSession session(QStringLiteral("İ ΑΣΑ ΑΣ ΑΣ"));
+    const auto result =
+        session.convertCase(OcrCaseConversion::Lowercase, {{{0, 1}, {3, 1}, {7, 1}}});
+    require(result && session.text() == u"i\u0307 ΑσΑ Ας ΑΣ" && result->ranges.at(1).start == 4 &&
+                result->ranges.at(2).start == 8,
+            "unselected letters provide context without changing, even after an expansion");
+}
+
+void appendOnNextChange(QTextDocument* document, const QString& suffix) {
+    QObject::connect(
+        document, &QTextDocument::contentsChanged, document,
+        [document, suffix] {
+            QTextCursor cursor(document);
+            cursor.movePosition(QTextCursor::End);
+            cursor.insertText(suffix);
+        },
+        Qt::SingleShotConnection);
+}
+
+void nestedDocumentEditsSupersedeCaseSelection() {
+    using snow_shot::OcrCaseConversion;
+    ScreenshotOcrTextEditingSession session(QStringLiteral("aßcd"));
+    auto* document = session.document();
+    appendOnNextChange(document, QStringLiteral(" plus"));
+    const auto revision = session.revision();
+    const auto selection = session.convertCase(OcrCaseConversion::Uppercase, {{{1, 1}}});
+    require(!selection && session.text() == u"aSScd plus" &&
+                session.text() == document->toPlainText() && session.revision() == revision + 2 &&
+                !session.canMapSource(),
+            "a nested cursor edit invalidates the converted selection and updates the draft");
+    require(session.convertCase(OcrCaseConversion::Uppercase, {}) &&
+                session.text() == u"ASSCD PLUS",
+            "the next command includes the observer's edit");
+    session.undo();
+    require(session.text() == u"aSScd plus", "undo retains the nested edit");
+    session.undo();
+    require(session.text() == u"aSScd" && session.canMapSource(),
+            "undoing just the nested edit restores case expansion mapping");
+    session.undo();
+    require(session.text() == u"aßcd" && !session.canUndo(),
+            "the original case change remains a single history step");
+}
+
+void nestedDocumentEditsPreserveRawLineEndings() {
+    for (const bool withLayout : {false, true}) {
+        ScreenshotOcrTextEditingSession session(QStringLiteral("first\r\nold"), true);
+        auto* document = session.document();
+        if (withLayout)
+            static_cast<void>(document->documentLayout());
+        appendOnNextChange(document, QStringLiteral("!"));
+        const auto replacement = QStringLiteral("header\r\nfirst\r\nnext\u00a0line");
+        require(session.replaceText(replacement) && session.text() == replacement + u'!' &&
+                    document->toPlainText() == u"header\nfirst\nnext line!",
+                "nested edits use the replacement's offsets and retain exact source characters");
+        session.undo();
+        require(session.text() == replacement, "undo removes only the nested insertion");
+        session.redo();
+        require(session.text() == replacement + u'!', "redo retains raw line endings");
+    }
+}
+
+void caseEditsPreserveFormattingAndSourceCoordinates() {
+    using snow_shot::OcrCaseConversion;
+    const auto source = QStringLiteral("straße,\nﬂow!");
+    ScreenshotOcrTextEditingSession session(source);
+    require(session.setTransforms(QStringLiteral("remove"), QStringLiteral("full")),
+            "apply both transformations as one step");
+    const auto selection =
+        session.convertCase(OcrCaseConversion::Uppercase, {{{0, 6}, {7, 3}}, true});
+    require(session.text() == u"STRASSE\uFF0CFLOW\uFF01" && selection && selection->reversed &&
+                selection->ranges.size() == 2 && selection->ranges[0].length == 7 &&
+                selection->ranges[1].start == 8 && selection->ranges[1].length == 4,
+            "map multiple expansions in one edit");
+    session.undo();
+    require(session.text() == u"straße\uFF0Cﬂow\uFF01" && session.formatting() == u"remove" &&
+                session.punctuation() == u"full",
+            "undo retains active formatting");
+    session.redo();
+    require(session.setFormatting(QStringLiteral("keep")) &&
+                session.setPunctuation(QStringLiteral("none")) &&
+                session.text() == u"STRASSE,\nFLOW!",
+            "unformat without losing case");
+    const auto mapped = session.mapSourceSelection({{{8, 3}}});
+    require(mapped && mapped->ranges.size() == 1 && mapped->ranges.first().start == 9 &&
+                mapped->ranges.first().length == 4,
+            "source mapping survives formatting changes");
+    session.undo();
+    session.undo();
+    session.undo();
+    session.undo();
+    require(session.text() == source && !session.canUndo(), "undo all steps to the exact source");
+
+    ScreenshotOcrTextEditingSession reordered(QStringLiteral("two\nßeta\none"));
+    const QVector<ScreenshotOcrTextSlice> layout{{9, 3, {}}, {0, 3, u' '}, {4, 4, u'\n'}};
+    require(reordered.setFormatting(QStringLiteral("smart"), layout) &&
+                reordered.text() == u"one two\nßeta",
+            "render reordered source spans");
+    static_cast<void>(reordered.convertCase(OcrCaseConversion::TitleCase, {}));
+    require(reordered.text() == u"One Two\nSseta" &&
+                reordered.setFormatting(QStringLiteral("keep")) &&
+                reordered.text() == u"Two\nSseta\nOne",
+            "return case edits to their original lines after spatial reordering");
+}
+
+void caseSelectionTracksDocumentCoordinates() {
+    using snow_shot::OcrCaseConversion;
+    ScreenshotOcrTextEditingSession session(QStringLiteral("start"));
+    session.appendStreamedText(QStringLiteral("A\r"));
+    session.appendStreamedText(QStringLiteral("A\r\nstraße\u00a0\U00010428"));
+    const auto plain = session.document()->toPlainText();
+    require(session.text() == plain && plain == u"A\nstraße \U00010428",
+            "streaming and Qt agree on line endings and nonbreaking spaces");
+    session.establishHistory(QStringLiteral("A\r\nstraße\u00a0\U00010428"));
+    const auto revision = session.revision();
+    require(!session.convertCase(OcrCaseConversion::Uppercase, {{{9, 1}}}) &&
+                !session.convertCase(OcrCaseConversion::Uppercase, {{{3, 2}, {4, 3}}}) &&
+                !session.convertCase(OcrCaseConversion::Uppercase, {{{2, 99}}}) &&
+                session.revision() == revision && !session.canUndo(),
+            "invalid offsets, overlaps and split surrogate pairs leave the draft alone");
+    const auto result = session.convertCase(OcrCaseConversion::Uppercase, {{{2, 6}}});
+    require(result && result->ranges.first().length == 7 &&
+                session.text() == u"A\nSTRASSE \U00010428",
+            "a selection after CRLF targets exactly the requested word");
+    session.undo();
+    require(session.text() == plain, "undo uses normalized document coordinates");
+
+    ScreenshotOcrTextEditingSession mixed(QStringLiteral("İß ﬃle ßeta"));
+    const auto titled = mixed.convertCase(OcrCaseConversion::TitleCase, {});
+    const auto last = mixed.mapSourceSelection({{{7, 4}}});
+    require(titled && mixed.text() == u"I\u0307ß Ffile Sseta" && last &&
+                last->ranges.first().start == 10 && last->ranges.first().length == 5,
+            "compose lower- and title-case expansions in source coordinates");
+    require(mixed.convertCase(OcrCaseConversion::Uppercase, {}).has_value(),
+            "convert the expanded title");
+    const auto remapped = mixed.mapSourceSelection({{{7, 4}}});
+    require(remapped && remapped->ranges.first().start == 11 &&
+                remapped->ranges.first().length == 5,
+            "a later expansion moves downstream source selections exactly once");
+}
+
+void normalizedSourceMappingSurvivesRefreshAndHistory() {
+    ScreenshotOcrTextEditingSession session(QStringLiteral("a\u00a0b\r\ncc\r\ndd"));
+    const auto mapped = session.mapSourceSelection({{{5, 2}, {9, 2}}, true});
+    require(session.text() == session.document()->toPlainText() && mapped && mapped->reversed &&
+                mapped->ranges.size() == 2 && mapped->ranges[0].start == 4 &&
+                mapped->ranges[1].start == 7,
+            "each preview range accounts for preceding CRLF pairs");
+    require(!session.mapSourceSelection({{{3, 1}}}),
+            "a folded-only range must not turn into a whole-draft command");
+
+    session.refreshOriginalText(QStringLiteral("ß\r\nnext"));
+    require(session.text() == u"ß\nnext" && session.canMapSource() && !session.canUndo(),
+            "refresh replaces an unedited normalized draft without creating history");
+    session.setFormatting(QStringLiteral("smart"), {{0, 1, {}}, {3, 4, u' '}});
+    require(session.convertCase(snow_shot::OcrCaseConversion::Uppercase, {}).has_value() &&
+                session.text() == u"SS NEXT",
+            "smart formatting uses the refreshed source offsets");
+    session.refreshOriginalText(QStringLiteral("new\u00a0source\r\nx"));
+    require(!session.canMapSource() && session.text() == u"SS NEXT",
+            "a refreshed source cannot supply offsets for an edited draft");
+    session.reset();
+    session.undo();
+    require(!session.canMapSource() && session.text() == u"SS NEXT",
+            "undo renders the old layout with its original normalization and expansions");
+    session.redo();
+    const auto last = session.mapSourceSelection({{{12, 1}}});
+    require(session.text() == u"new source\nx" && last && last->ranges.first().start == 11,
+            "redo restores the normalized reset baseline and the new source mapping");
+}
+
 void textEditingHistoryPreservesNativeEditsAndAtomicTransforms() {
     ScreenshotOcrTextEditingSession session(QStringLiteral("recognized text"));
     QTextDocument* const document = session.document();
@@ -837,6 +1059,13 @@ void streamingTextUpdatesPreserveUnchangedBlocksAndCursorAnchors() {
     session.undo();
     require(session.text() == prefix + QStringLiteral(" corrected"),
             "native edits remain independently undoable after incremental streaming");
+
+    ScreenshotOcrTextEditingSession stream(QStringLiteral("start"));
+    stream.appendStreamedText(QStringLiteral("first"));
+    appendOnNextChange(stream.document(), QStringLiteral("!"));
+    stream.appendStreamedText(QStringLiteral("first chunk"));
+    require(stream.text() == u"first chunk!" && stream.text() == stream.document()->toPlainText(),
+            "a streamed append suppresses only its own notification, retaining nested edits");
 }
 
 void replacementTextMatchesQtNewlineAndUnicodeSemantics() {
@@ -1189,6 +1418,13 @@ int main(int argc, char** argv) {
     committedSelectionTransferExcludesActivePreview();
     sourceComposerUsesOnlyCapturedDisplayPixels();
     textTransformsUseOriginalPunctuationAndLineRules();
+    quickConversionsPreserveWordBoundariesAndUnicode();
+    greekCaseUsesTheOriginalWordContext();
+    nestedDocumentEditsSupersedeCaseSelection();
+    nestedDocumentEditsPreserveRawLineEndings();
+    caseEditsPreserveFormattingAndSourceCoordinates();
+    caseSelectionTracksDocumentCoordinates();
+    normalizedSourceMappingSurvivesRefreshAndHistory();
     textEditingHistoryPreservesNativeEditsAndAtomicTransforms();
     textEditingTransformsAccumulateAndManualEditsClearTheirState();
     textEditingHistoryInvalidatesRedoBranchesAndSurvivesReentry();

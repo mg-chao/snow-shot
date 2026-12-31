@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTE_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTE_H
 
+#include "snow_shot/presentation/screenshotocrtextedit.h"
 #include "snow_shot/presentation/recordingkeyboardoptions.h"
 #include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
@@ -526,6 +527,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setTableEditingState(const ScreenshotRecognitionTableState& state);
     void setShowOriginalImage(bool show);
     void setOriginalImageToggleEnabled(bool enabled);
+    [[nodiscard]] bool ownsTextFormattingPopup(QWidget* widget) const;
     void setRecognitionTextState(const ScreenshotRecognitionTextState& state);
     void setCopyAfterRecognitionState(Qt::CheckState state);
     void setJumpToTranslationPageVisible(bool visible);
@@ -632,6 +634,7 @@ class ScreenshotToolPalette final : public QWidget,
     void copyAfterRecognitionClicked(bool checked);
     void textResetRequested();
     void textSettingsRequested();
+    void textCaseConversionRequested(snow_shot::OcrCaseConversion conversion);
     void textFormattingRequested(const QString& value);
     void textPunctuationRequested(const QString& value);
     void textRecognitionModelRequested(const QString& value, bool translate);

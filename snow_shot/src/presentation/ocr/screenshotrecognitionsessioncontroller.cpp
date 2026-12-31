@@ -70,6 +70,7 @@
 #endif
 
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace {
@@ -2453,6 +2454,24 @@ void ScreenshotRecognitionSessionController::redoTableEdit() {
 #endif
 }
 
+template <typename Command>
+bool ScreenshotRecognitionSessionController::runEditorCommand(
+    std::shared_ptr<ScreenshotOcrTextEditingSession> editor, Command command) {
+    const auto transition = m_transitionGeneration;
+    const auto revision = editor->revision();
+    if (!notifyCallback(std::move(command), std::ref(*editor)) ||
+        transition != m_transitionGeneration)
+        return false;
+    // Text changes publish synchronously through contentsChanged. A command can
+    // also change history, formatting or a pending choice without touching Qt's
+    // document. Publish that state without manufacturing a text edit.
+    if (editor->revision() != revision)
+        return true;
+    // A state observer can replace the draft before the caller restores selection.
+    return updateTextState() && transition == m_transitionGeneration &&
+           editor->revision() == revision;
+}
+
 void ScreenshotRecognitionSessionController::undoTextEdit() {
 #if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
     if (m_active && m_mode == Mode::Latex) {
@@ -2462,19 +2481,11 @@ void ScreenshotRecognitionSessionController::undoTextEdit() {
         return;
     }
 #endif
-    if (!m_active || (!m_editing && !m_translating) || m_textDocument == nullptr) {
+    if (!editing())
         return;
-    }
-    const auto entry = m_textCache.value(m_editingKey);
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    if (m_translating &&
-        entry.translationResultStatus() == TextCacheEntry::TranslationStatus::Streaming)
-        return;
-#endif
-    const auto session = currentEditingSession(entry);
-    if (session != nullptr) {
-        if (!invokeOwned(session, &ScreenshotOcrTextEditingSession::undo))
-            return;
+    if (const auto session = editableTextSession(); session && session->canUndo()) {
+        m_pendingFormatting.reset();
+        runEditorCommand(session, &ScreenshotOcrTextEditingSession::undo);
     }
 }
 
@@ -2487,19 +2498,11 @@ void ScreenshotRecognitionSessionController::redoTextEdit() {
         return;
     }
 #endif
-    if (!m_active || (!m_editing && !m_translating) || m_textDocument == nullptr) {
+    if (!editing())
         return;
-    }
-    const auto entry = m_textCache.value(m_editingKey);
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    if (m_translating &&
-        entry.translationResultStatus() == TextCacheEntry::TranslationStatus::Streaming)
-        return;
-#endif
-    const auto session = currentEditingSession(entry);
-    if (session != nullptr) {
-        if (!invokeOwned(session, &ScreenshotOcrTextEditingSession::redo))
-            return;
+    if (const auto session = editableTextSession(); session && session->canRedo()) {
+        m_pendingFormatting.reset();
+        runEditorCommand(session, &ScreenshotOcrTextEditingSession::redo);
     }
 }
 
@@ -2579,10 +2582,10 @@ void ScreenshotRecognitionSessionController::finishParagraphPreparation(
         return;
     }
     state->token = 0;
-    const auto lines =
-        result && result->error.isEmpty()
-            ? snow_shot::presentation::mergeOcrParagraphs(state->source->lines, result->groups)
-            : std::nullopt;
+    const auto lines = result && result->error.isEmpty()
+                           ? snow_shot::presentation::mergeOcrParagraphs(
+                                 state->source->lines, result->groups, nullptr, &state->textSlices)
+                           : std::nullopt;
     const QPointer<ScreenshotRecognitionSessionController> guard(this);
     auto output = state->source;
     if (lines) {
@@ -2636,33 +2639,40 @@ bool ScreenshotRecognitionSessionController::prepareSmartClipboard(
     return true;
 }
 
+bool ScreenshotRecognitionSessionController::PendingFormatting::matches(
+    const std::shared_ptr<ScreenshotOcrTextEditingSession>& session) const {
+    return session && editor.lock() == session && baselineRevision == session->baselineRevision();
+}
+
 void ScreenshotRecognitionSessionController::formatEditorParagraphs(
     const std::shared_ptr<ScreenshotOcrTextEditingSession>& editor,
     std::optional<QString> initialPunctuation) {
     const auto key = m_editingKey;
     const auto generation = ++m_formattingGeneration;
-    m_pendingFormatting = PendingFormatting{generation, editor->document()->revision(), editor};
-    prepareParagraphs(key, [this, key, editor, generation,
-                            punctuation = std::move(initialPunctuation)](const auto& grouped) {
+    m_pendingFormatting = PendingFormatting{generation, editor->baselineRevision(), editor,
+                                            std::move(initialPunctuation)};
+    prepareParagraphs(key, [this, key, editor, generation](const auto& grouped) {
         if (!m_pendingFormatting || m_pendingFormatting->generation != generation)
             return;
         const auto pending = std::exchange(m_pendingFormatting, std::nullopt);
-        if (!m_editing || m_translating || key != m_editingKey ||
-            editor->document()->revision() != pending->revision)
+        if (!m_editing || m_translating || key != m_editingKey || !pending->matches(editor))
             return;
-        const auto text = snow_shot::presentation::originalOcrText(*grouped);
-        const bool alive =
-            punctuation
-                ? invokeOwned(editor, &ScreenshotOcrTextEditingSession::applyInitialTransforms,
-                              QStringLiteral("smart"), *punctuation, text)
-                : invokeOwned(editor, &ScreenshotOcrTextEditingSession::setFormatting,
-                              QStringLiteral("smart"), text);
-        if (alive)
-            updateTextState();
+        const auto prepared = m_paragraphPreparations.value(key);
+        const auto layout = prepared && prepared->result == grouped
+                                ? prepared->textSlices
+                                : QVector<ScreenshotOcrTextSlice>{};
+        runEditorCommand(editor, [&](auto& draft) {
+            draft.setTransforms(QStringLiteral("smart"),
+                                pending->initialPunctuation.value_or(draft.punctuation()), layout);
+        });
     });
 }
 
 void ScreenshotRecognitionSessionController::beginTextEditing() {
+    openTextEditor(EditEntry::ApplyDefaults);
+}
+
+void ScreenshotRecognitionSessionController::openTextEditor(EditEntry entry) {
     const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
     if (!m_active || m_mode != Mode::Text || !hasTextResult()) {
         return;
@@ -2677,19 +2687,20 @@ void ScreenshotRecognitionSessionController::beginTextEditing() {
     std::shared_ptr<QTextDocument> documentOwner;
     if (it != m_textCache.end()) {
         it->editing = true;
-        if (!it->formatted && !it->defaultTransformsApplied && it->editingSession != nullptr) {
-            it->defaultTransformsApplied = true;
+        const bool firstEntry = !std::exchange(it->defaultTransformsApplied, true);
+        if (firstEntry && entry == EditEntry::ApplyDefaults && !it->formatted &&
+            it->editingSession) {
             const snow_shot::storage::TextRecognitionSettings settings;
             const QString formatting = settings.defaultFormatting();
             const auto session = it->editingSession;
-            if (!invokeOwned(session, &ScreenshotOcrTextEditingSession::applyInitialTransforms,
+            if (!invokeOwned(session, &ScreenshotOcrTextEditingSession::setTransforms,
                              formatting == QStringLiteral("smart") ? QStringLiteral("keep")
                                                                    : formatting,
                              formatting == QStringLiteral("smart") ? QString{}
                                                                    : settings.defaultPunctuation(),
-                             QString{}))
+                             QVector<ScreenshotOcrTextSlice>{}))
                 return;
-            if (formatting == QStringLiteral("smart") && it->presentation) {
+            if (formatting == QStringLiteral("smart") && canTypesetText()) {
                 formatEditorParagraphs(session, settings.defaultPunctuation());
                 if (!lifetime)
                     return;
@@ -2949,36 +2960,20 @@ void ScreenshotRecognitionSessionController::restoreSourceTextPresentation() {
 }
 
 void ScreenshotRecognitionSessionController::resetTextEditing() {
-    if (originalImageTranslationActive()) {
+    if (!editing())
         return;
-    }
+    const auto session = editableTextSession();
+    if (!session)
+        return;
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     if (m_translating) {
-        auto it = m_textCache.find(m_editingKey);
-        if (it != m_textCache.end() && it->translationSession != nullptr &&
-            it->hasSuccessfulTranslation &&
-            it->translationResultStatus() != TextCacheEntry::TranslationStatus::Streaming) {
-            it->translationSession->clearTransforms();
-            if (!invokeOwned(it->translationSession, &ScreenshotOcrTextEditingSession::replaceText,
-                             it->successfulTranslation))
-                return;
-        }
-        if (!updateTextState())
+        const auto entry = m_textCache.constFind(m_editingKey);
+        if (entry == m_textCache.cend() || !entry->hasSuccessfulTranslation)
             return;
-        return;
     }
 #endif
-    if (m_editing) {
-        auto it = m_textCache.find(m_editingKey);
-        if (it != m_textCache.end() && it->editingSession != nullptr) {
-            it->editingSession->clearTransforms();
-            if (!invokeOwned(it->editingSession, &ScreenshotOcrTextEditingSession::replaceText,
-                             it->editingSession->originalText()))
-                return;
-        }
-    }
-    if (!updateTextState())
-        return;
+    m_pendingFormatting.reset();
+    runEditorCommand(session, &ScreenshotOcrTextEditingSession::reset);
 }
 
 void ScreenshotRecognitionSessionController::applyTextTargetLanguage(const QString& language) {
@@ -3817,58 +3812,111 @@ void ScreenshotRecognitionSessionController::invalidateCurrentTranslation(bool r
 #endif
 }
 
-void ScreenshotRecognitionSessionController::applyTextFormatting(const QString& value) {
-    if (originalImageTranslationActive()) {
+std::shared_ptr<ScreenshotOcrTextEditingSession>
+ScreenshotRecognitionSessionController::editableTextSession() const {
+    if (!m_active || m_mode != Mode::Text || originalImageTranslationActive())
+        return {};
+    const auto key =
+        editing() ? m_editingKey : (m_textCacheKey.isEmpty() ? m_target.key : m_textCacheKey);
+    const auto entry = m_textCache.constFind(key);
+    if (entry == m_textCache.cend())
+        return {};
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    if (m_translating &&
+        entry->translationResultStatus() == TextCacheEntry::TranslationStatus::Streaming)
+        return {};
+#endif
+    const auto session = currentEditingSession(*entry);
+    if (editing() && (!session || m_textDocument != session->document()))
+        return {};
+    return session;
+}
+
+void ScreenshotRecognitionSessionController::convertTextCase(
+    snow_shot::OcrCaseConversion conversion) {
+    const auto session = editableTextSession();
+    if (!session)
+        return;
+    const auto revision = session->revision();
+    const auto transition = m_transitionGeneration;
+    const auto coordinates = m_target.hasFormattedText()
+                                 ? snow_shot::OcrSourceCoordinates::PlainText
+                                 : snow_shot::OcrSourceCoordinates::Original;
+    std::optional<ScreenshotOcrTextSelection> selection(std::in_place);
+    if (const auto* view = content())
+        selection = view->textSelectionForEdit(editing() ? session->document() : nullptr,
+                                               session->originalText(coordinates));
+    if (!editing()) {
+        if (selection)
+            selection = session->mapSourceSelection(*selection, coordinates);
+        if (!notify(&ScreenshotRecognitionSessionController::openTextEditor,
+                    EditEntry::PreserveDraft))
+            return;
+    }
+    const auto stillEditing = [&] {
+        return transition == m_transitionGeneration && editing() &&
+               editableTextSession() == session;
+    };
+    if (!stillEditing())
+        return;
+    if (m_showOriginalImage &&
+        (!notify(&ScreenshotRecognitionSessionController::setShowOriginalImage, false) ||
+         !stillEditing()))
+        return;
+    if (!selection || session->revision() != revision) {
+        showStatus(tr("Select the text again in the editor to change its case"), false);
         return;
     }
-    if (!m_editing && !m_translating) {
-        if (!notify(&ScreenshotRecognitionSessionController::beginTextEditing))
-            return;
+
+    m_pendingFormatting.reset();
+    std::optional<ScreenshotOcrTextSelection> updated;
+    const bool current = runEditorCommand(session, [&](auto& draft) {
+        updated = draft.convertCase(conversion, std::move(*selection));
+    });
+    if (!current || !stillEditing())
+        return;
+    if (!updated) {
+        showStatus(tr("Select the text again in the editor to change its case"), false);
+        return;
     }
-    const auto entry = m_textCache.value(m_editingKey);
-    const auto session = currentEditingSession(entry);
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    const bool streaming = m_translating && entry.translationResultStatus() ==
-                                                TextCacheEntry::TranslationStatus::Streaming;
-#else
-    constexpr bool streaming = false;
-#endif
-    if (session != nullptr && !streaming) {
-        if (value == QStringLiteral("smart") && entry.presentation && !m_translating) {
+    if (auto* view = content())
+        view->selectEditorText(session->document(), *updated);
+}
+
+bool ScreenshotRecognitionSessionController::canTypesetText() const {
+    if (!m_active || m_mode != Mode::Text || m_translating)
+        return false;
+    const auto source =
+        m_textCache.constFind(m_textCacheKey.isEmpty() ? m_target.key : m_textCacheKey);
+    return source != m_textCache.cend() && source->presentation && source->editingSession &&
+           source->editingSession->canMapSource();
+}
+
+void ScreenshotRecognitionSessionController::applyTextFormatting(const QString& value) {
+    if (!editing() && !originalImageTranslationActive() &&
+        !notify(&ScreenshotRecognitionSessionController::beginTextEditing))
+        return;
+    const auto session = editableTextSession();
+    if (!session)
+        return;
+    if (value == u"smart") {
+        if (canTypesetText())
             formatEditorParagraphs(session, std::nullopt);
-            return;
-        }
-        ++m_formattingGeneration;
-        m_pendingFormatting.reset();
-        if (!invokeOwned(session, &ScreenshotOcrTextEditingSession::setFormatting, value,
-                         session->text()))
-            return;
-        if (!updateTextState())
-            return;
+        return;
     }
+    m_pendingFormatting.reset();
+    runEditorCommand(session, [&](auto& draft) { draft.setFormatting(value); });
 }
 
 void ScreenshotRecognitionSessionController::applyTextPunctuation(const QString& value) {
-    if (originalImageTranslationActive()) {
+    if (!editing() && !originalImageTranslationActive() &&
+        !notify(&ScreenshotRecognitionSessionController::beginTextEditing))
         return;
-    }
-    if (!m_editing && !m_translating) {
-        if (!notify(&ScreenshotRecognitionSessionController::beginTextEditing))
-            return;
-    }
-    const auto entry = m_textCache.value(m_editingKey);
-    const auto session = currentEditingSession(entry);
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    const bool streaming = m_translating && entry.translationResultStatus() ==
-                                                TextCacheEntry::TranslationStatus::Streaming;
-#else
-    constexpr bool streaming = false;
-#endif
-    if (session != nullptr && !streaming) {
-        if (!invokeOwned(session, &ScreenshotOcrTextEditingSession::setPunctuation, value))
-            return;
-        if (!updateTextState())
-            return;
+    if (const auto session = editableTextSession()) {
+        // Even selecting None or a width already on screen supersedes the default.
+        if (m_pendingFormatting && m_pendingFormatting->matches(session))
+            m_pendingFormatting->initialPunctuation.reset();
+        runEditorCommand(session, [&](auto& draft) { draft.setPunctuation(value); });
     }
 }
 
@@ -5636,9 +5684,15 @@ void ScreenshotRecognitionSessionController::attachContent() {
              [session](const QColor& previous, const QColor& current) {
                  if (session && session->ownsContentAttachment())
                      session->overlayTextColorChanged(previous, current);
-             }
+             },
+#else
+             {},
 #endif
-            });
+             [session](QWidget* widget) {
+                 return session && session->ownsContentAttachment() &&
+                        session->m_actions.ownsTextFormattingPopup &&
+                        session->m_actions.ownsTextFormattingPopup(widget);
+             }});
         if (!session || !view || generation != session->m_transitionGeneration ||
             !view->ownsAttachment(session, token))
             return;
@@ -5778,7 +5832,6 @@ void ScreenshotRecognitionSessionController::handleTextDocumentChanged(const QSt
         return;
     }
     const auto session = it->editingSession;
-    session->recordCurrentText();
     if (key == (m_editingKey.isEmpty() ? m_textCacheKey : m_editingKey)) {
         if (!notify(&ScreenshotRecognitionSessionController::textDraftChanged, session->text()))
             return;
@@ -5868,9 +5921,6 @@ void ScreenshotRecognitionSessionController::handleTranslationDocumentChanged(co
     if (it == m_textCache.end() || it->translationSession == nullptr) {
         return;
     }
-    if (it->translationResultStatus() != TextCacheEntry::TranslationStatus::Streaming) {
-        it->translationSession->recordCurrentText();
-    }
     if (m_translating && m_translationEditorOpen && key == m_editingKey) {
         if (!notify(&ScreenshotRecognitionSessionController::textDraftChanged,
                     it->translationSession->text()))
@@ -5959,6 +6009,7 @@ bool ScreenshotRecognitionSessionController::updateTextState() const {
         using TextMode = ScreenshotRecognitionTextState::Mode;
         text.available = hasTextResult() && m_active && m_mode == Mode::Text;
         text.canChangeModel = canChangeTextRecognitionModel();
+        text.canTypeset = canTypesetText();
         if (text.available && editing())
             text.mode = TextMode::Editing;
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
@@ -6500,7 +6551,7 @@ bool ScreenshotRecognitionSessionController::editWorkflow(const QJsonObject& par
                                   QStringLiteral("remove"), QStringLiteral("smart")}
                     : QStringList{QStringLiteral("none"), QStringLiteral("half"),
                                   QStringLiteral("full")};
-            if (!allowed.contains(value))
+            if (!allowed.contains(value) || (value == u"smart" && !canTypesetText()))
                 return false;
             if (!notify(&ScreenshotRecognitionSessionController::beginTextEditing))
                 return false;

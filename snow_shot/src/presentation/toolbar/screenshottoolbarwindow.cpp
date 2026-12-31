@@ -299,6 +299,10 @@ void ScreenshotToolbarWindow::connectToolCommands(ScreenshotToolPalette& toolPal
     connect(&toolPalette, &ScreenshotToolPalette::textSettingsRequested, this,
             [this]() { m_commands.openTextTranslationSettings(); });
 #endif
+    connect(&toolPalette, &ScreenshotToolPalette::textCaseConversionRequested, this,
+            [this](snow_shot::OcrCaseConversion conversion) {
+                m_commands.convertTextCase(conversion);
+            });
     connect(&toolPalette, &ScreenshotToolPalette::textFormattingRequested, this,
             [this](const QString& value) { m_commands.applyTextFormatting(value); });
     connect(&toolPalette, &ScreenshotToolPalette::textPunctuationRequested, this,

@@ -781,6 +781,48 @@ ScreenshotOcrTextRange ScreenshotOcrPresentation::textSelectionForLine(int lineI
     return ScreenshotOcrTextRange{start, std::max(0, end - start)};
 }
 
+std::optional<ScreenshotOcrTextSelection>
+ScreenshotOcrPresentation::textSelectionIn(QStringView source) const {
+    ScreenshotOcrTextSelection result;
+    if (!hasTextSelection())
+        return result;
+    result.reversed = positionBefore(m_selectionFocus, m_selectionAnchor);
+    int offset = 0;
+    for (int i = 0; i < lines.size(); ++i) {
+        const auto& text = lines.at(i).text;
+        if (i != 0) {
+            if (offset >= source.size() || source.at(offset) != u'\n')
+                return std::nullopt;
+            ++offset;
+        }
+        if (!source.sliced(offset).startsWith(text))
+            return std::nullopt;
+        if (m_sparseSelectionActive) {
+            const auto range = textSelectionForLine(i);
+            if (!range.empty()) {
+                auto& ranges = result.ranges;
+                if (!ranges.isEmpty() && range.start == 0 &&
+                    ranges.last().start + ranges.last().length + 1 == offset)
+                    ranges.last().length += 1 + range.length;
+                else
+                    ranges.append({offset + range.start, range.length});
+            }
+        } else {
+            const auto& first = result.reversed ? m_selectionFocus : m_selectionAnchor;
+            const auto& last = result.reversed ? m_selectionAnchor : m_selectionFocus;
+            if (i == first.lineIndex)
+                result.ranges.append({offset + first.characterIndex, 0});
+            if (i == last.lineIndex && !result.ranges.isEmpty())
+                result.ranges.last().length =
+                    offset + last.characterIndex - result.ranges.last().start;
+        }
+        offset += static_cast<int>(text.size());
+    }
+    if (result.ranges.isEmpty() || offset != source.size() || !result.validFor(source))
+        return std::nullopt;
+    return result;
+}
+
 QString ScreenshotOcrPresentation::selectedText() const {
     if (!hasTextSelection()) {
         return {};

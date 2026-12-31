@@ -8,6 +8,9 @@
 #include "snow_shot/presentation/screenshotocrtexttransform.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include <QTextEdit>
+#include <QTextTable>
+#include <QGraphicsView>
+#include <QGraphicsTextItem>
 #include <QMimeData>
 #include <QJsonArray>
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
@@ -1341,6 +1344,469 @@ std::shared_ptr<ScreenshotOcrPresentation> splitWordPresentation() {
     return presentation;
 }
 
+void pendingTypesettingUsesExplicitPunctuation() {
+    const snow_shot::storage::TextRecognitionSettings settings;
+    const auto formatting = settings.defaultFormatting();
+    const auto punctuation = settings.defaultPunctuation();
+    const auto restore = qScopeGuard([&] {
+        settings.setDefaultFormatting(formatting);
+        settings.setDefaultPunctuation(punctuation);
+    });
+    require(settings.setDefaultFormatting(QStringLiteral("smart")) &&
+                settings.setDefaultPunctuation(QStringLiteral("full")),
+            "use smart formatting with a deferred punctuation default");
+    for (const auto& choice : {QStringLiteral("half"), QStringLiteral("none"), QString{}}) {
+        ControllableOcrRecognition recognition;
+        recognition.holdParagraphs = true;
+        ScreenshotRecognitionWindow window({});
+        ScreenshotRecognitionTextState state;
+        ScreenshotRecognitionSessionActions actions;
+        actions.ensureContent = [&] { return &window; };
+        actions.setRecognitionTextState = [&](const auto& current) { state = current; };
+        using Session = ScreenshotRecognitionSessionController;
+        Session session(&recognition, nullptr, nullptr, std::move(actions));
+        QImage image(64, 64, QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        session.setTarget({QStringLiteral("punctuation"), image, QRectF(image.rect())});
+        session.activate(Session::Mode::Text);
+        auto preview = splitWordPresentation();
+        preview->setLineText(1, QStringLiteral("nition!"));
+        recognition.takeCompletion()({preview});
+        session.beginTextEditing();
+        require(bool(recognition.pendingParagraph), "hold default grouping until after a choice");
+        if (choice.isEmpty()) {
+            session.applyTextPunctuation(QStringLiteral("full"));
+            require(session.textDraft() == u"Text recog\uFF0D\nnition\uFF01",
+                    "a punctuation edit is immediately visible while grouping is pending");
+        }
+        session.applyTextPunctuation(choice);
+        require(session.textDraft() == u"Text recog-\nnition!", "apply the latest choice");
+        recognition.pendingParagraph({{{0, 1}}, {}});
+        require(session.textDraft() == u"Text recognition!" && state.formatting == u"smart" &&
+                    state.punctuation == (choice == u"half" ? choice : QString{}) &&
+                    recognition.paragraphRequests == 1,
+                "group once with the latest explicit punctuation, including a no-op or clear");
+        session.undoTextEdit();
+        require(session.textDraft() == u"Text recog-\nnition!" && state.canUndo == choice.isEmpty(),
+                "only visible punctuation changes add separate undo steps");
+    }
+}
+
+void workflowRejectsUnavailableTypesetting() {
+    using Session = ScreenshotRecognitionSessionController;
+    ControllableOcrRecognition recognition;
+    recognition.holdParagraphs = true;
+    PromptRecorder recorder;
+    auto session = makeTextSession(recognition, recorder);
+    session->activate(Session::Mode::Text);
+    recognition.takeCompletion()({splitWordPresentation()});
+    const QJsonObject typeset{{QStringLiteral("action"), QStringLiteral("format")},
+                              {QStringLiteral("value"), QStringLiteral("smart")}};
+    require(session->editWorkflow({{QStringLiteral("action"), QStringLiteral("set_text")},
+                                   {QStringLiteral("text"), QStringLiteral("Manual\nedit")}}),
+            "replace the recognized draft through the workflow");
+    require(!session->editWorkflow(typeset) && session->textDraft() == u"Manual\nedit" &&
+                recognition.paragraphRequests == 0,
+            "a workflow cannot accept smart layout for a manually replaced draft");
+    session->endTextEditing();
+    require(!session->editWorkflow(typeset) && !session->editing(),
+            "a rejected workflow command leaves the preview open");
+    session->beginTextEditing();
+    session->undoTextEdit();
+    require(session->editWorkflow(typeset) && recognition.paragraphRequests == 1 &&
+                recognition.pendingParagraph,
+            "undo restores the source mapping and allows asynchronous smart layout");
+    recognition.pendingParagraph({{{0, 1}}, {}});
+    require(session->textDraft() == u"Text recognition", "apply the accepted workflow command");
+}
+
+void quickConversionUsesPreviewSelection() {
+    const snow_shot::storage::TextRecognitionSettings settings;
+    const auto formatting = settings.defaultFormatting();
+    const auto punctuation = settings.defaultPunctuation();
+    const auto restore = qScopeGuard([&] {
+        settings.setDefaultFormatting(formatting);
+        settings.setDefaultPunctuation(punctuation);
+    });
+    require(settings.setDefaultFormatting(QStringLiteral("remove")) &&
+                settings.setDefaultPunctuation(QStringLiteral("full")),
+            "configure defaults that would move a preview selection");
+    ControllableOcrRecognition recognition;
+    PromptRecorder recorder;
+    ScreenshotRecognitionWindow window({});
+    auto session = makeTextSession(recognition, recorder, &window);
+    auto preview = std::make_shared<ScreenshotOcrPresentation>();
+    preview->selection = QRect(0, 0, 64, 64);
+    preview->lines = {
+        {QStringLiteral("snow snow!"), 1, {{0, 0}, {60, 0}, {60, 10}, {0, 10}}},
+        {QStringLiteral("middle"), 1, {{0, 20}, {60, 20}, {60, 30}, {0, 30}}},
+        {QStringLiteral("ice"), 1, {{0, 40}, {60, 40}, {60, 50}, {0, 50}}},
+    };
+    preview->prepareForRendering();
+    ScreenshotRecognitionResults cached;
+    cached.key = QStringLiteral("session");
+    cached.text = ScreenshotOcrRecognitionResult{preview};
+    session->seedRecognitionResults(cached);
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    const auto original = session->originalText();
+    const auto selectSecondWord = [&] {
+        preview->beginTextSelection(ScreenshotOcrTextPosition{0, 5});
+        preview->updateTextSelection(ScreenshotOcrTextPosition{0, 9});
+        preview->finishTextSelection();
+    };
+    selectSecondWord();
+    session->setShowOriginalImage(true);
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->editing() && !session->showOriginalImage() &&
+                session->textDraft() == u"snow SNOW!\nmiddle\nice" &&
+                session->originalText() == original,
+            "convert the second occurrence and leave unselected punctuation and lines intact");
+    session->undoTextEdit();
+    require(session->textDraft() == original, "one undo restores the exact preview text");
+
+    session->endTextEditing();
+    preview->beginTextSelection(ScreenshotOcrTextPosition{0, 5});
+    preview->updateTextSelection(ScreenshotOcrTextPosition{1, 6});
+    preview->finishTextSelection();
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"snow SNOW!\nMIDDLE\nice",
+            "convert a continuous preview selection across lines");
+    session->convertTextCase(snow_shot::OcrCaseConversion::TitleCase);
+    require(session->textDraft() == u"snow Snow!\nMiddle\nice",
+            "the next conversion keeps the same multiline selection in the editor");
+    session->convertTextCase(snow_shot::OcrCaseConversion::Lowercase);
+    require(session->textDraft() == original, "lowercase respects the transferred selection");
+
+    session->endTextEditing();
+    preview->clearTextSelection();
+    for (const int top : {0, 40}) {
+        preview->beginLineBoxSelection(QPointF(-1, top - 1));
+        preview->updateLineBoxSelection(QRectF(-1, top - 1, 62, 12));
+        preview->finishLineBoxSelection();
+    }
+    session->convertTextCase(snow_shot::OcrCaseConversion::TitleCase);
+    require(session->textDraft() == u"Snow Snow!\nmiddle\nIce",
+            "a box selection converts disjoint lines without touching skipped words");
+    const auto selected = window.textSelectionClipboardMimeData();
+    require(selected && selected->text() == u"Snow Snow!\nIce",
+            "Copy follows the visible disjoint ranges");
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"SNOW SNOW!\nmiddle\nICE",
+            "a second conversion still excludes the middle line");
+    session->undoTextEdit();
+    require(session->textDraft() == u"Snow Snow!\nmiddle\nIce",
+            "repeated conversion remains independently undoable");
+    session->undoTextEdit();
+    require(session->textDraft() == original, "undo restores both ranges in one step");
+    session->applyTextFormatting(QStringLiteral("remove"));
+    session->endTextEditing();
+    preview->beginTextSelection(ScreenshotOcrTextPosition{2, 0});
+    preview->updateTextSelection(ScreenshotOcrTextPosition{2, 3});
+    preview->finishTextSelection();
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"snow snow!middleICE",
+            "map preview positions across removed line breaks");
+
+    const auto changed = QStringLiteral("snow snow snow!");
+    session->setTextDraft(changed);
+    session->endTextEditing();
+    selectSecondWord();
+    recorder.statuses.clear();
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->editing() && session->textDraft() == changed &&
+                recorder.statuses.size() == 1 && !recorder.statuses.front().isEmpty(),
+            "an ambiguous selection prompts for reselection without changing the draft");
+    session->undoTextEdit();
+    require(session->textDraft() == u"snow snow!middleICE",
+            "the prompt leaves the previous edit at the top of history");
+}
+
+void quickConversionEditsTheCurrentDraft() {
+    ControllableOcrRecognition recognition;
+    PromptRecorder recorder;
+    ScreenshotRecognitionWindow window({});
+    auto session = makeTextSession(recognition, recorder, &window);
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    recognition.takeCompletion()({splitWordPresentation()});
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->editing() && session->textDraft() == u"TEXT RECOG-\nNITION",
+            "a preview without a selection converts all recognized text");
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+    require(editor, "quick conversion opens the editable draft");
+    const auto edited = QStringLiteral("Keep straße Mixed");
+    session->setTextDraft(edited);
+    auto cursor = editor->textCursor();
+    cursor.setPosition(11);
+    cursor.setPosition(5, QTextCursor::KeepAnchor);
+    editor->setTextCursor(cursor);
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"Keep STRASSE Mixed" &&
+                editor->textCursor().selectedText() == u"STRASSE" &&
+                editor->textCursor().anchor() == 12 && editor->textCursor().position() == 5,
+            "a reversed selection tracks an uppercase expansion");
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    session->undoTextEdit();
+    require(session->textDraft() == edited,
+            "an unchanged command adds no history and one undo retains earlier edits");
+    session->redoTextEdit();
+    require(session->textDraft() == u"Keep STRASSE Mixed", "redo restores the entire conversion");
+    session->setTextDraft(QStringLiteral("THE ART\nOF SNOW!"));
+    session->applyTextFormatting(QStringLiteral("keep"));
+    session->applyTextPunctuation(QStringLiteral("full"));
+    editor->moveCursor(QTextCursor::Start);
+    session->convertTextCase(snow_shot::OcrCaseConversion::TitleCase);
+    session->applyTextPunctuation(QStringLiteral("half"));
+    require(session->textDraft() == u"The Art\nOf Snow!",
+            "later punctuation changes retain the converted capitalization");
+    session->convertTextCase(snow_shot::OcrCaseConversion::Lowercase);
+    require(session->textDraft() == u"the art\nof snow!", "lowercase applies to the whole draft");
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    session->undoTextEdit();
+    session->convertTextCase(snow_shot::OcrCaseConversion::Lowercase);
+    session->redoTextEdit();
+    require(session->textDraft() == u"THE ART\nOF SNOW!", "unchanged conversion preserves redo");
+}
+
+void quickConversionCancelsPendingTypesetting() {
+    const snow_shot::storage::TextRecognitionSettings settings;
+    const auto saved = settings.defaultFormatting();
+    const auto restore = qScopeGuard([&] { settings.setDefaultFormatting(saved); });
+    require(settings.setDefaultFormatting(QStringLiteral("smart")), "enable smart formatting");
+    for (const bool noChange : {false, true}) {
+        ControllableOcrRecognition recognition;
+        recognition.holdParagraphs = true;
+        PromptRecorder recorder;
+        auto session = makeTextSession(recognition, recorder);
+        session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+        auto preview = splitWordPresentation();
+        if (noChange) {
+            preview->setLineText(0, QStringLiteral("TEXT RECOG-"));
+            preview->setLineText(1, QStringLiteral("NITION"));
+        }
+        recognition.takeCompletion()({preview});
+        session->beginTextEditing();
+        require(bool(recognition.pendingParagraph), "hold the smart typesetting result");
+        session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+        recognition.pendingParagraph({{{0, 1}}, {}});
+        QCoreApplication::processEvents();
+        require(session->textDraft() == u"TEXT RECOG-\nNITION",
+                "delayed Smart Typesetting cannot overwrite a case conversion");
+    }
+}
+
+void caseConversionRespectsEditsDuringToolbarRefresh() {
+    using Session = ScreenshotRecognitionSessionController;
+    ControllableOcrRecognition recognition;
+    recognition.holdParagraphs = true;
+    PromptRecorder recorder;
+    ScreenshotRecognitionWindow window({});
+    auto session = makeTextSession(recognition, recorder, &window);
+    session->activate(Session::Mode::Text);
+    recognition.takeCompletion()({splitWordPresentation()});
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+    require(editor, "case conversion opens the editor");
+    editor->selectAll();
+    session->applyTextFormatting(QStringLiteral("smart"));
+    require(bool(recognition.pendingParagraph), "wait for smart formatting");
+    QObject::connect(
+        session.get(), &Session::workflowStateChanged, editor,
+        [&] {
+            session->setTextDraft(QStringLiteral("Replacement by a state observer"));
+            editor->moveCursor(QTextCursor::Start);
+        },
+        Qt::SingleShotConnection);
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"Replacement by a state observer" &&
+                !editor->textCursor().hasSelection() && editor->textCursor().position() == 0,
+            "canceling pending formatting must not reapply old ranges to a replacement draft");
+}
+
+void quickConversionComposesWithParagraphs() {
+    using snow_shot::OcrCaseConversion;
+    ControllableOcrRecognition recognition;
+    recognition.paragraphResult.groups = {{0, 1}};
+    PromptRecorder recorder;
+    ScreenshotRecognitionWindow window({});
+    auto session = makeTextSession(recognition, recorder, &window);
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    auto preview = splitWordPresentation();
+    preview->lines[0].text = QStringLiteral("straße recog-");
+    preview->lines[1].text = QStringLiteral("nition!");
+    preview->prepareForRendering();
+    recognition.takeCompletion()({preview});
+    session->convertTextCase(OcrCaseConversion::Uppercase);
+    session->applyTextFormatting(QStringLiteral("smart"));
+    QCoreApplication::processEvents();
+    require(session->textDraft() == u"STRASSE RECOGNITION!",
+            "smart uses the original join decision and current case after an expansion");
+    session->applyTextPunctuation(QStringLiteral("full"));
+    session->endTextEditing();
+    preview->beginTextSelection(ScreenshotOcrTextPosition{0, 7});
+    preview->updateTextSelection(ScreenshotOcrTextPosition{1, 6});
+    preview->finishTextSelection();
+    session->convertTextCase(OcrCaseConversion::TitleCase);
+    require(session->textDraft() == u"STRASSE Recognition\uFF01",
+            "source positions follow expansions, dehyphenation and punctuation");
+    session->applyTextFormatting(QStringLiteral("keep"));
+    session->applyTextPunctuation(QStringLiteral("none"));
+    require(session->textDraft() == u"STRASSE Recog-\nnition!",
+            "unformatting restores hidden characters while retaining the new capitalization");
+    session->applyTextFormatting(QStringLiteral("smart"));
+    require(session->textDraft() == u"STRASSE Recognition!" && recognition.paragraphRequests == 1,
+            "cached paragraph layout projects the latest draft");
+    session->setTextDraft(QStringLiteral("Manual\ncorrection"));
+    session->applyTextFormatting(QStringLiteral("remove"));
+    session->applyTextFormatting(QStringLiteral("smart"));
+    require(session->textDraft() == u"Manualcorrection",
+            "stale source layout must not replace manual edits");
+}
+
+void normalizedPreviewRetainsOcrCoordinates() {
+    const snow_shot::storage::TextRecognitionSettings settings;
+    const auto formatting = settings.defaultFormatting();
+    const auto punctuation = settings.defaultPunctuation();
+    const auto restore = qScopeGuard([&] {
+        settings.setDefaultFormatting(formatting);
+        settings.setDefaultPunctuation(punctuation);
+    });
+    require(settings.setDefaultFormatting(QStringLiteral("smart")) &&
+                settings.setDefaultPunctuation(QStringLiteral("full")),
+            "enable smart grouping and punctuation");
+    ControllableOcrRecognition recognition;
+    recognition.paragraphResult.groups = {{0, 1}};
+    PromptRecorder recorder;
+    ScreenshotRecognitionWindow window({});
+    auto session = makeTextSession(recognition, recorder, &window);
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    auto preview = splitWordPresentation();
+    preview->lines[0].text = QStringLiteral("a\u00a0b!\r\nstraße recog-");
+    preview->prepareForRendering();
+    recognition.takeCompletion()({preview});
+    session->beginTextEditing();
+    QCoreApplication::processEvents();
+    require(session->textDraft() == u"a b\uFF01\nstraße recognition",
+            "Qt normalization preserves default grouping, dehyphenation and punctuation");
+
+    const auto convert = [&](int line, int start, int end) {
+        session->endTextEditing();
+        preview->beginTextSelection(ScreenshotOcrTextPosition{line, start});
+        preview->updateTextSelection(ScreenshotOcrTextPosition{line, end});
+        preview->finishTextSelection();
+        session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    };
+    convert(0, 6, 12);
+    convert(1, 0, 6);
+    require(session->textDraft() == u"a b\uFF01\nSTRASSE recogNITION" &&
+                recorder.statuses.isEmpty(),
+            "preview offsets compose CRLF folding with case expansion across grouped lines");
+    session->applyTextFormatting(QStringLiteral("keep"));
+    require(session->textDraft() == u"a b\uFF01\nSTRASSE recog\uFF0D\nNITION" &&
+                session->originalText() == u"a\u00a0b!\r\nstraße recog-\nnition",
+            "restoring line breaks retains the exact recognition source and the edited draft");
+}
+
+void historyPublishesFormattingWithoutTextChanges() {
+    ControllableOcrRecognition recognition;
+    int changes = 0;
+    ScreenshotRecognitionTextState state;
+    ScreenshotRecognitionSessionActions actions;
+    actions.setRecognitionTextState = [&](const auto& current) { state = current; };
+    using Session = ScreenshotRecognitionSessionController;
+    Session session(&recognition, nullptr, nullptr, std::move(actions));
+    QImage image(64, 64, QImage::Format_ARGB32);
+    image.fill(Qt::white);
+    session.setTarget({QStringLiteral("history"), image, QRectF(image.rect())});
+    session.activate(Session::Mode::Text);
+    recognition.completeWithText(QStringLiteral("text"));
+    session.beginTextEditing();
+    session.setTextDraft(QStringLiteral("te\nxt"));
+    session.applyTextFormatting(QStringLiteral("remove"));
+    require(session.textDraft() == u"text" && !state.canTypeset, "hide the manually added break");
+    QObject::connect(&session, &Session::textDraftChanged, &session, [&] { ++changes; });
+    session.resetTextEditing();
+    require(state.formatting.isEmpty() && state.canTypeset && !state.canRedo,
+            "reset source mapping");
+    session.undoTextEdit();
+    require(state.formatting == u"remove" && !state.canTypeset && state.canRedo,
+            "undo restores formatting and enables Redo without changing the draft");
+    session.redoTextEdit();
+    require(state.formatting.isEmpty() && state.canTypeset && !state.canRedo && changes == 0,
+            "redo restores source mapping without emitting a spurious text change");
+}
+
+void verifySelectedTableCells(ScreenshotRecognitionWindow::PresentationMode mode) {
+    using snow_shot::OcrCaseConversion;
+    QWidget host;
+    host.resize(360, 160);
+    host.show();
+    int resultsCopied = 0;
+    ScreenshotRecognitionWindowActions actions;
+    actions.resultCopied = [&] { ++resultsCopied; };
+    ScreenshotRecognitionWindow window(std::move(actions), &host, mode);
+    window.setOriginalImagePreviewSuppressed(true);
+    require(window.present({QGuiApplication::primaryScreen(), &host, host.rect(),
+                            QRectF(host.rect()), mode, 1.0}),
+            "present the formatted preview");
+    ControllableOcrRecognition recognition;
+    PromptRecorder recorder;
+    auto session = makeTextSession(recognition, recorder, &window);
+    auto doc = std::make_shared<QTextDocument>();
+    doc->setHtml(QStringLiteral("<table><tr><td>aa</td><td>bb</td></tr>"
+                                "<tr><td>cc</td><td>dd</td></tr></table>"));
+    QImage image(host.size(), QImage::Format_ARGB32);
+    image.fill(Qt::white);
+    auto source = doc->toPlainText();
+    if (mode == ScreenshotRecognitionWindow::PresentationMode::EmbeddedChild)
+        source.replace(u'\n', QStringLiteral("\r\n"));
+    session->setTarget({QStringLiteral("table"), image, QRectF(host.rect()), doc, source});
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    auto* view = window.findChild<QGraphicsView*>(QStringLiteral("screenshotClipboardText"));
+    require(view && !view->scene()->items().isEmpty(), "formatted preview has a text item");
+    auto* item = qgraphicsitem_cast<QGraphicsTextItem*>(view->scene()->items().first());
+    require(item && item->document() == doc.get(), "formatted document is active");
+    auto cursor = doc->find(QStringLiteral("aa"));
+    const auto* table = cursor.currentTable();
+    require(table, "formatted cells form a table");
+    cursor.setPosition(table->cellAt(0, 0).firstPosition());
+    cursor.setPosition(table->cellAt(1, 0).lastPosition(), QTextCursor::KeepAnchor);
+    require(cursor.hasComplexSelection(), "first column is a complex selection");
+    item->setTextCursor(cursor);
+    session->convertTextCase(OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"\nAA\nbb\nCC\ndd\n" && session->originalText() == source,
+            "only the first column changes, preserving the imported source line endings");
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+    require(editor && editor->extraSelections().size() == 2,
+            "both selected cells remain highlighted");
+    window.window()->activateWindow();
+    editor->setFocus();
+    QApplication::processEvents();
+    require(editor->hasFocus(), "the OCR editor receives keyboard Copy");
+    auto* clipboard = QApplication::clipboard();
+    clipboard->setText(QStringLiteral("previous"));
+    for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        PhysicalKeyEvent copy(type, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(editor, &copy);
+    }
+    translation_tests::waitUntil([&] { return clipboard->text() == u"AA\nCC"; },
+                                 "keyboard Copy uses only the highlighted cells");
+    require(resultsCopied == 0 && editor->extraSelections().size() == 2,
+            "copying the disjoint selection stays local and preserves the editor");
+    auto next = editor->textCursor();
+    next.setPosition(4);
+    next.setPosition(6, QTextCursor::KeepAnchor);
+    editor->setTextCursor(next);
+    session->convertTextCase(OcrCaseConversion::Uppercase);
+    require(editor->extraSelections().isEmpty() && session->textDraft() == u"\nAA\nBB\nCC\ndd\n",
+            "a native selection replaces the previous box ranges");
+}
+
+void quickConversionUsesSelectedTableCells() {
+    using Mode = ScreenshotRecognitionWindow::PresentationMode;
+    verifySelectedTableCells(Mode::TopLevelWindow);
+    verifySelectedTableCells(Mode::EmbeddedChild);
+}
+
 void freshCopyChecksReservationBeforeRendering() {
     for (const bool superseded : {true, false}) {
         ControllableOcrRecognition recognition;
@@ -1376,25 +1842,36 @@ void backgroundCopyObservesDraftRevision() {
     const auto saved = settings.defaultFormatting();
     const auto restore = qScopeGuard([&] { settings.setDefaultFormatting(saved); });
     require(settings.setDefaultFormatting(QStringLiteral("smart")), "enable smart formatting");
-    for (bool edited : {true, false}) {
+    enum class Change { None, Punctuation, Text };
+    for (const auto change : {Change::None, Change::Punctuation, Change::Text}) {
         ControllableOcrRecognition recognition;
         recognition.holdParagraphs = true;
         PromptRecorder recorder;
         BackgroundCopyResult copy;
         auto session = makeTextSession(recognition, recorder);
         session->activate(ScreenshotRecognitionSessionController::Mode::Text);
-        recognition.takeCompletion()({splitWordPresentation()});
+        auto preview = splitWordPresentation();
+        if (change == Change::Punctuation)
+            preview->setLineText(1, QStringLiteral("nition!"));
+        recognition.takeCompletion()({preview});
         session->beginTextEditing();
         require(bool(recognition.pendingParagraph), "hold the initial editor formatting");
-        if (edited)
-            session->setTextDraft(QStringLiteral("User edit"));
+        auto expected = QStringLiteral("Text recognition");
+        if (change == Change::Text) {
+            expected = QStringLiteral("User edit");
+            session->setTextDraft(expected);
+        } else if (change == Change::Punctuation) {
+            session->applyTextPunctuation(QStringLiteral("full"));
+            expected += u'\uFF01';
+        }
         copy.start(*session);
         translation_tests::flushEvents();
-        require(copy.ready == edited, "only the current draft revision can wait on formatting");
+        require(copy.ready == (change == Change::Text),
+                "copy waits for grouping across punctuation changes but not manual edits");
         recognition.pendingParagraph({{{0, 1}}, {}});
         translation_tests::waitUntil([&] { return copy.ready; }, "resolve the current draft");
-        require(copy.mime && copy.mime->text() == (edited ? u"User edit" : u"Text recognition"),
-                "retain edits and apply outstanding formatting to an untouched draft");
+        require(copy.mime && copy.mime->text() == expected,
+                "copy retains edits and combines grouping with the selected punctuation");
     }
 }
 
@@ -1420,6 +1897,48 @@ void translationDocumentHonorsRasterBudget() {
     });
     require(oversized.isNull() && !admitted,
             "reject oversized translations before requesting worker memory");
+}
+
+void caseCommandsRespectTranslationState() {
+    const snow_shot::storage::ScreenshotTranslationSettings settings;
+    const auto saved = settings.configuration();
+    const auto overlay = settings.originalImageTranslationEnabled();
+    const auto restore = qScopeGuard([&] {
+        settings.setConfiguration(saved);
+        settings.setOriginalImageTranslationEnabled(overlay);
+    });
+    require(settings.setOriginalImageTranslationEnabled(false) &&
+                settings.setConfiguration({QStringLiteral("en"), QStringLiteral("fr"),
+                                           QStringLiteral("general"), QStringLiteral("original")}),
+            "configure an editable French translation");
+    translation_tests::Server server;
+    SnowShotApiClient client(server.url());
+    ControllableOcrRecognition recognition;
+    recognition.m_ready = true;
+    PromptRecorder recorder;
+    ScreenshotRecognitionWindow window({});
+    auto session = makeTextSession(recognition, recorder, &window);
+    session->setProviders(&recognition, nullptr, &client);
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    recognition.completeWithText(QStringLiteral("Source"));
+    session->beginTextTranslation();
+    translation_tests::waitUntil([&] { return server.streams.size() == 1; }, "start translation");
+    server.delta(0, QStringLiteral("Bonjour"));
+    translation_tests::waitUntil([&] { return session->textDraft() == u"Bonjour"; },
+                                 "show partial translation");
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"Bonjour", "streaming text is read-only");
+    server.finish(0);
+    translation_tests::waitUntil(
+        [&] { return session->cachedCompletedTranslationText() == u"Bonjour"; },
+        "finish translation");
+    session->convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session->textDraft() == u"BONJOUR" && session->sourceTextDraft() == u"Source",
+            "completed translations have independent case edits");
+    session->resetTextEditing();
+    require(session->textDraft() == u"Bonjour", "reset returns to the successful translation");
+    session->undoTextEdit();
+    require(session->textDraft() == u"BONJOUR", "translation reset preserves case history");
 }
 
 void detachedTranslationCopyUsesEditorAndOutputSettings() {
@@ -2027,6 +2546,10 @@ void originalImagePreviewFollowsTextSessionLifecycle() {
             "select image translation fixture");
     session.beginTextTranslation();
     require(session.originalImageTranslationActive(), "image translation fixture is active");
+    const auto overlayText = session.textDraft();
+    session.convertTextCase(snow_shot::OcrCaseConversion::Uppercase);
+    require(session.originalImageTranslationActive() && session.textDraft() == overlayText,
+            "a case command cannot replace the translated image or switch to source editing");
     requirePreviewVisible("original-image translation retains the original input preview");
     session.endTextTranslation();
     require(translationSettings.setOriginalImageTranslationEnabled(false),
@@ -3199,10 +3722,21 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--ocr-defaults-only"))) {
+        pendingTypesettingUsesExplicitPunctuation();
+        workflowRejectsUnavailableTypesetting();
+        normalizedPreviewRetainsOcrCoordinates();
+        historyPublishesFormattingWithoutTextChanges();
+        quickConversionUsesPreviewSelection();
+        quickConversionEditsTheCurrentDraft();
+        quickConversionCancelsPendingTypesetting();
+        caseConversionRespectsEditsDuringToolbarRefresh();
+        quickConversionComposesWithParagraphs();
+        quickConversionUsesSelectedTableCells();
         freshCopyChecksReservationBeforeRendering();
         backgroundCopyObservesDraftRevision();
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
         translationDocumentHonorsRasterBudget();
+        caseCommandsRespectTranslationState();
         detachedTranslationCopyUsesEditorAndOutputSettings();
         detachedTranslationTracksProviderChanges();
         supersededCopyRetiresPendingTranslation();
@@ -3266,6 +3800,7 @@ int main(int argc, char** argv) {
     backgroundCopyObservesDraftRevision();
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     translationDocumentHonorsRasterBudget();
+    caseCommandsRespectTranslationState();
     detachedTranslationCopyUsesEditorAndOutputSettings();
     detachedTranslationTracksProviderChanges();
     supersededCopyRetiresPendingTranslation();
@@ -3277,6 +3812,16 @@ int main(int argc, char** argv) {
     backgroundCopyUsesSuccessfulTranslationRetry();
     changingRecognitionModelRetranslatesTheNewText();
 #endif
+    pendingTypesettingUsesExplicitPunctuation();
+    workflowRejectsUnavailableTypesetting();
+    normalizedPreviewRetainsOcrCoordinates();
+    historyPublishesFormattingWithoutTextChanges();
+    quickConversionUsesPreviewSelection();
+    quickConversionEditsTheCurrentDraft();
+    quickConversionCancelsPendingTypesetting();
+    caseConversionRespectsEditsDuringToolbarRefresh();
+    quickConversionComposesWithParagraphs();
+    quickConversionUsesSelectedTableCells();
     smartTypesettingUsesRecognizedLayout();
     headlessWorkflowResultsAndEdits();
     cachedTextResultAccess();

@@ -165,19 +165,22 @@ bool hyphenated(const QString& a, const QString& b) {
     return a.size() >= 2 && !b.isEmpty() && a.back() == QLatin1Char('-') &&
            latin(a[a.size() - 2]) && latin(b.front()) && b.front().isLower();
 }
-QString join(QString a, const QString& b, bool paragraph) {
-    if (a.isEmpty())
-        return b;
-    if (b.isEmpty())
-        return a;
+enum class TextJoin { Adjacent, Space, DropHyphen };
+
+TextJoin appendJoined(QString& a, const QString& b, bool paragraph) {
+    TextJoin join = TextJoin::Adjacent;
     if (paragraph && hyphenated(a, b)) {
         a.chop(1);
-    } else if (!a.back().isSpace() && !b.front().isSpace() && !cjk(a.back()) && !cjk(b.front()) &&
-               !a.back().isPunct() && !b.front().isPunct()) {
+        join = TextJoin::DropHyphen;
+    } else if (!a.isEmpty() && !b.isEmpty() && !a.back().isSpace() && !b.front().isSpace() &&
+               !cjk(a.back()) && !cjk(b.front()) && !a.back().isPunct() && !b.front().isPunct()) {
         a += QLatin1Char(' ');
+        join = TextJoin::Space;
     }
-    return a + b;
+    a += b;
+    return join;
 }
+
 int listNumber(const QString& text) {
     static const QRegularExpression pattern(QStringLiteral("^\\s*(\\d+)[.)\\x{3001}]\\s"));
     const auto match = pattern.match(text);
@@ -336,7 +339,7 @@ QVector<Segment> splitNumberedList(const Segment& item) {
         for (int j = start; j < end; ++j) {
             const QString row = lines[j].trimmed();
             if (!row.isEmpty()) {
-                part.line.text = join(part.line.text, row, true);
+                appendJoined(part.line.text, row, true);
                 ++textRows;
             }
         }
@@ -420,7 +423,7 @@ QVector<Segment> lineSegments(const QVector<Segment>& items) {
             segment.bounds = group.bounds;
             segment.peers = static_cast<int>(groups.size());
             for (int i = 1; i < group.lines.size(); ++i)
-                segment.line.text = join(segment.line.text, group.lines[i].line.text, false);
+                appendJoined(segment.line.text, group.lines[i].line.text, false);
             if (group.lines.size() > 1)
                 segment.line.quad = quad(group.bounds);
             result.push_back(segment);
@@ -649,7 +652,7 @@ QVector<ScreenshotOcrLine> paragraphs(const Group& region, qreal height,
         QVector<int> indices;
         for (int i = 0; i < group.lines.size(); ++i) {
             if (i > 0)
-                output.text = join(output.text, group.lines[i].line.text, true);
+                appendJoined(output.text, group.lines[i].line.text, true);
             output.sourceLineQuads += group.lines[i].line.sourceLineQuads;
             output.sourceLineTextColors += group.lines[i].line.sourceLineTextColors;
             appendSourceIndices(indices, group.lines[i].sourceIndices);
@@ -725,7 +728,8 @@ QVector<ScreenshotOcrLine> mergeOcrLayoutImpl(const QVector<ScreenshotOcrLine>& 
 
 std::optional<QVector<ScreenshotOcrLine>>
 mergeOcrParagraphs(const QVector<ScreenshotOcrLine>& lines, const QVector<QVector<int>>& groups,
-                   QVector<QVector<int>>* sourceIndices) {
+                   QVector<QVector<int>>* sourceIndices,
+                   QVector<ScreenshotOcrTextSlice>* textSlices) {
     QVector<bool> seen(lines.size(), false);
     for (const auto& group : groups) {
         if (group.isEmpty())
@@ -797,6 +801,17 @@ mergeOcrParagraphs(const QVector<ScreenshotOcrLine>& lines, const QVector<QVecto
         std::sort(group.begin(), group.end(), [&](int a, int b) { return rank[a] < rank[b]; });
     std::sort(ordered.begin(), ordered.end(),
               [&](const auto& a, const auto& b) { return rank[a.front()] < rank[b.front()]; });
+    QVector<int> starts;
+    if (textSlices) {
+        textSlices->clear();
+        textSlices->reserve(lines.size());
+        starts.reserve(lines.size());
+        int offset = 0;
+        for (const auto& line : lines) {
+            starts.append(offset);
+            offset += static_cast<int>(line.text.size()) + 1;
+        }
+    }
     QVector<ScreenshotOcrLine> result;
     for (const auto& group : ordered) {
         auto output = lines[group.front()];
@@ -808,8 +823,21 @@ mergeOcrParagraphs(const QVector<ScreenshotOcrLine>& lines, const QVector<QVecto
         Group sources;
         for (int i = 0; i < group.size(); ++i) {
             const auto& source = lines[group[i]];
-            if (i > 0)
-                output.text = join(output.text, source.text, true);
+            const auto join =
+                i == 0 ? TextJoin::Adjacent : appendJoined(output.text, source.text, true);
+            // Replay these exact joins on the editable text. In particular,
+            // uppercasing a continuation must not undo a dehyphenation.
+            if (textSlices && (i == 0 || !source.text.isEmpty())) {
+                if (join == TextJoin::DropHyphen)
+                    --textSlices->last().length;
+                QChar separator;
+                if (i == 0 && !result.isEmpty())
+                    separator = u'\n';
+                else if (join == TextJoin::Space)
+                    separator = u' ';
+                textSlices->append(
+                    {starts.at(group.at(i)), static_cast<int>(source.text.size()), separator});
+            }
             output.sourceLineQuads.push_back(source.quad);
             output.sourceLineTextColors.push_back(source.sourceTextColor);
             sources.add({source, source.quad.boundingRect(), 1, {group[i]}});

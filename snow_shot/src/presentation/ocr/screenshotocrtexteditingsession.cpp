@@ -1,10 +1,11 @@
 #include "snow_shot/presentation/screenshotocrtexteditingsession.h"
 
-#include "snow_shot/presentation/screenshotocrtexttransform.h"
+#include "screenshotocrtextprojection.h"
 
 #include <algorithm>
 #include <utility>
 #include <QCryptographicHash>
+#include <QScopedValueRollback>
 #include <QTextCursor>
 
 namespace {
@@ -38,20 +39,19 @@ TextDifference difference(const QString& before, const QString& after) {
 
 ScreenshotOcrTextEditingSession::ScreenshotOcrTextEditingSession(QString originalText,
                                                                  bool preserveSource)
-    : m_originalText(std::move(originalText)), m_preserveSource(preserveSource) {
+    : m_source(std::make_shared<Source>(std::move(originalText), preserveSource)) {
     m_document.setUndoRedoEnabled(false);
-    if (m_preserveSource)
-        m_preservedSource = m_originalText;
-    m_document.setPlainText(m_originalText);
-    if (m_preserveSource) {
-        updatePreservedSourceMapping();
+    m_document.setPlainText(m_source->original);
+    if (preserveSource) {
+        m_preservedSource = m_source->original;
+        updatePreservedSourceMapping(m_document.toRawText());
         m_sourceChangeConnection =
             QObject::connect(&m_document, &QTextDocument::contentsChange,
                              [this](int position, int removed, int added) {
                                  synchronizePreservedSource(position, removed, added);
                              });
     }
-    m_historyText = m_originalText;
+    m_baseline = m_draft = m_source->normalized;
     m_documentChangeConnection = QObject::connect(&m_document, &QTextDocument::contentsChanged,
                                                   [this]() { recordCurrentText(); });
 }
@@ -63,21 +63,23 @@ ScreenshotOcrTextEditingSession::~ScreenshotOcrTextEditingSession() {
     QObject::disconnect(m_documentChangeConnection);
 }
 
-const QString& ScreenshotOcrTextEditingSession::originalText() const {
-    return m_originalText;
+const QString&
+ScreenshotOcrTextEditingSession::originalText(snow_shot::OcrSourceCoordinates coordinates) const {
+    return coordinates == snow_shot::OcrSourceCoordinates::Original ? m_source->original
+                                                                    : m_source->normalized;
 }
 
 void ScreenshotOcrTextEditingSession::refreshOriginalText(const QString& text) {
-    if (text == m_originalText)
+    if (text == originalText())
         return;
-    const bool unedited = !canUndo() && !canRedo() && this->text() == m_originalText;
-    m_originalText = text;
+    const bool unedited = !canUndo() && !canRedo() && m_draft == m_source->normalized;
+    m_source = std::make_shared<Source>(text, m_source->preserveSource);
     if (unedited)
-        establishHistory(text);
+        establishHistory(originalText());
 }
 
 QString ScreenshotOcrTextEditingSession::text() const {
-    return m_preserveSource ? m_preservedSource : m_document.toPlainText();
+    return m_draft;
 }
 
 QByteArray ScreenshotOcrTextEditingSession::contentCheckpoint() const {
@@ -91,119 +93,158 @@ QTextDocument* ScreenshotOcrTextEditingSession::document() {
 }
 
 bool ScreenshotOcrTextEditingSession::replaceText(const QString& text) {
-    if (text == this->text()) {
+    if (text == m_draft)
         return false;
-    }
-    appendHistory(text);
-    applyText(text);
+    const auto draft = m_source->editorText(text);
+    if (draft == m_draft)
+        return false;
+    appendHistory(draft, {});
+    applyText(draft);
     return true;
 }
 
 bool ScreenshotOcrTextEditingSession::reset() {
-    clearTransforms();
-    return replaceText(m_originalText);
-}
-
-bool ScreenshotOcrTextEditingSession::applyInitialTransforms(const QString& formatting,
-                                                             const QString& punctuation,
-                                                             const QString& smartText) {
-    m_formatting = formatting == QStringLiteral("keep") || formatting == QStringLiteral("remove") ||
-                           formatting == QStringLiteral("smart")
-                       ? formatting
-                       : QString{};
-    m_punctuation = punctuation == QStringLiteral("half") || punctuation == QStringLiteral("full")
-                        ? punctuation
-                        : QString{};
-    if (m_formatting.isEmpty() && m_punctuation.isEmpty()) {
-        m_transformBaseline.clear();
+    const auto original = m_source->normalized;
+    if (m_baseline == original && m_draft == original) {
+        m_transforms.reset();
         return false;
     }
-    m_transformBaseline = text();
-    m_smartText = smartText;
-    return replaceText(transformedText());
+    appendHistory(original, {});
+    applyText(original);
+    return true;
+}
+
+ScreenshotOcrTextEditingSession::Projection
+ScreenshotOcrTextEditingSession::currentTransforms() const {
+    if (m_transforms)
+        return *m_transforms;
+    Projection state;
+    if (m_baseline == m_source->normalized)
+        state.source = m_source;
+    return state;
+}
+
+bool ScreenshotOcrTextEditingSession::setTransforms(const QString& formatting,
+                                                    const QString& punctuation,
+                                                    const QVector<ScreenshotOcrTextSlice>& layout) {
+    auto state = currentTransforms();
+    state.formatting = formatting == u"keep" || formatting == u"remove" || formatting == u"smart"
+                           ? formatting
+                           : QString{};
+    state.punctuation = punctuation == u"half" || punctuation == u"full" ? punctuation : QString{};
+    // Never replay source geometry over a manual edit or a replaced source.
+    if (state.formatting == u"smart" && !canMapSource())
+        return false;
+    state.paragraphs = state.formatting == u"smart" ? layout : QVector<ScreenshotOcrTextSlice>{};
+    return commitFormatting(std::move(state));
 }
 
 bool ScreenshotOcrTextEditingSession::setFormatting(const QString& value,
-                                                    const QString& smartText) {
-    QString normalized;
-    if (value == QStringLiteral("keep") || value == QStringLiteral("remove") ||
-        value == QStringLiteral("smart")) {
-        normalized = value;
-    }
-    if (normalized == m_formatting &&
-        (normalized != QStringLiteral("smart") || smartText == m_smartText)) {
-        return false;
-    }
-    if (m_formatting.isEmpty() && m_punctuation.isEmpty()) {
-        m_transformBaseline = text();
-    }
-    m_formatting = normalized;
-    if (normalized == QStringLiteral("smart")) {
-        m_smartText = smartText;
-    }
-    const bool changed = replaceText(transformedText());
-    if (m_formatting.isEmpty() && m_punctuation.isEmpty()) {
-        m_transformBaseline.clear();
-    }
-    return changed;
+                                                    const QVector<ScreenshotOcrTextSlice>& layout) {
+    return setTransforms(value, punctuation(), layout);
 }
 
 bool ScreenshotOcrTextEditingSession::setPunctuation(const QString& value) {
-    QString normalized;
-    if (value == QStringLiteral("half") || value == QStringLiteral("full")) {
-        normalized = value;
-    }
-    if (normalized == m_punctuation) {
-        return false;
-    }
-    if (m_formatting.isEmpty() && m_punctuation.isEmpty()) {
-        m_transformBaseline = text();
-    }
-    m_punctuation = normalized;
-    const bool changed = replaceText(transformedText());
-    if (m_formatting.isEmpty() && m_punctuation.isEmpty()) {
-        m_transformBaseline.clear();
-    }
-    return changed;
+    auto state = currentTransforms();
+    state.punctuation = value == u"half" || value == u"full" ? value : QString{};
+    return commitFormatting(std::move(state));
 }
 
-void ScreenshotOcrTextEditingSession::clearTransforms() {
-    m_transformBaseline.clear();
-    m_smartText.clear();
-    m_formatting.clear();
-    m_punctuation.clear();
+bool ScreenshotOcrTextEditingSession::commitFormatting(Projection transforms) {
+    const auto draft = transforms.render(m_baseline);
+    auto state = std::make_shared<Projection>(std::move(transforms));
+    if (draft == m_draft) {
+        m_transforms = std::move(state);
+        return false;
+    }
+    appendHistory(std::nullopt, std::move(state));
+    applyText(draft);
+    return true;
 }
 
 const QString& ScreenshotOcrTextEditingSession::formatting() const {
-    return m_formatting;
+    static const QString empty;
+    return m_transforms ? m_transforms->formatting : empty;
 }
 
 const QString& ScreenshotOcrTextEditingSession::punctuation() const {
-    return m_punctuation;
+    static const QString empty;
+    return m_transforms ? m_transforms->punctuation : empty;
+}
+
+bool ScreenshotOcrTextEditingSession::canMapSource() const {
+    return m_transforms ? m_transforms->source == m_source : m_baseline == m_source->normalized;
+}
+
+std::optional<ScreenshotOcrTextSelection> ScreenshotOcrTextEditingSession::mapSourceSelection(
+    const ScreenshotOcrTextSelection& selection,
+    snow_shot::OcrSourceCoordinates coordinates) const {
+    if (selection.ranges.isEmpty())
+        return selection;
+    const auto& source = originalText(coordinates);
+    if (!canMapSource() || !selection.validFor(source))
+        return std::nullopt;
+    if (!m_transforms && source.size() == m_baseline.size())
+        return selection;
+    return currentTransforms().mapSelection(m_baseline, selection, coordinates);
+}
+
+std::optional<ScreenshotOcrTextSelection>
+ScreenshotOcrTextEditingSession::convertCase(snow_shot::OcrCaseConversion conversion,
+                                             ScreenshotOcrTextSelection selection) {
+    if (!selection.validFor(m_draft))
+        return std::nullopt;
+    const auto result =
+        snow_shot::presentation::convertOcrTextCase(m_draft, conversion, selection.ranges);
+    if (result.text == m_draft)
+        return selection;
+    for (auto& range : selection.ranges) {
+        const auto start = result.expansions.mapPosition(range.start);
+        range = {start, result.expansions.mapPosition(range.start + range.length) - start};
+    }
+    auto state = currentTransforms();
+    const auto baseline = state.applyCase(m_baseline, m_draft, result);
+    appendHistory(baseline, std::make_shared<Projection>(std::move(state)));
+    const auto expectedRevision = m_revision + 1;
+    applyText(result.text);
+    // A synchronous observer may edit the document, even back to the same text.
+    if (m_revision != expectedRevision)
+        return std::nullopt;
+    return selection;
 }
 
 void ScreenshotOcrTextEditingSession::establishBaseline(const QString& text) {
-    clearTransforms();
-    m_originalText = text;
-    establishHistory(text);
+    m_source = std::make_shared<Source>(text, m_source->preserveSource);
+    establishHistory(originalText());
 }
 
 void ScreenshotOcrTextEditingSession::establishHistory(const QString& text) {
-    clearTransforms();
+    ++m_baselineRevision;
+    m_transforms.reset();
     m_history.clear();
-    m_historyText = text;
     m_historyIndex = 0;
-    if (!m_streamedText || *m_streamedText != text)
-        applyText(text);
+    const bool alreadyDisplayed = m_streamedText && *m_streamedText == text;
+    m_streamedText.reset();
+    if (alreadyDisplayed) {
+        m_baseline = m_draft;
+        return;
+    }
+    m_baseline = text == originalText() ? m_source->normalized : m_source->editorText(text);
+    applyText(m_baseline);
 }
 
 void ScreenshotOcrTextEditingSession::replaceTextWithoutHistory(const QString& text) {
-    applyText(text);
+    m_streamedText = text;
+    const auto draft = m_source->editorText(text);
+    if (draft != m_draft)
+        ++m_revision;
+    m_draft = draft;
+    updateDocument(text);
 }
 
 void ScreenshotOcrTextEditingSession::appendStreamedText(const QString& text) {
-    if (m_preserveSource || !m_streamedText || !text.startsWith(*m_streamedText)) {
-        applyText(text);
+    if (m_source->preserveSource || !m_streamedText || !text.startsWith(*m_streamedText)) {
+        replaceTextWithoutHistory(text);
         return;
     }
     auto suffix = text.mid(m_streamedText->size());
@@ -212,51 +253,74 @@ void ScreenshotOcrTextEditingSession::appendStreamedText(const QString& text) {
     m_streamedText = text;
     if (suffix.isEmpty())
         return;
+    ++m_revision;
+    m_draft += m_source->editorText(suffix);
     normalizeParagraphSeparators(suffix);
-    m_applying = true;
     m_contentCheckpoint.clear();
     QTextCursor cursor(&m_document);
     cursor.movePosition(QTextCursor::End);
+    // Avoid reading the whole document for each streamed suffix. Our connection
+    // runs first and consumes only this append, before observers can edit again.
+    const QScopedValueRollback<bool> append(m_expectingStreamAppend, true);
     cursor.insertText(suffix);
-    m_applying = false;
 }
 
 void ScreenshotOcrTextEditingSession::recordCurrentText() {
-    if (m_applying) {
+    if (std::exchange(m_expectingStreamAppend, false))
         return;
-    }
-    if (m_preserveSource)
+    // Programmatic writes have already set m_draft. Compare each notification
+    // independently so nested cursor edits are recorded as their own steps.
+    if (m_source->preserveSource)
         synchronizePreservedSource();
-    m_streamedText.reset();
-    const QString current = text();
-    m_contentCheckpoint.clear();
-    if (current == m_historyText) {
+    const QString current = m_source->preserveSource ? m_preservedSource : m_document.toPlainText();
+    if (current == m_draft)
         return;
-    }
-    clearTransforms();
-    appendHistory(current);
+    m_streamedText.reset();
+    m_contentCheckpoint.clear();
+    ++m_revision;
+    m_draft = current;
+    appendHistory(current, {});
 }
 
-void ScreenshotOcrTextEditingSession::appendHistory(const QString& text) {
-    const auto change = difference(m_historyText, text);
+void ScreenshotOcrTextEditingSession::appendHistory(std::optional<QString> newBaseline,
+                                                    TransformState transforms) {
+    TextEdit edit{0, {}, {}, m_transforms, transforms};
+    if (newBaseline) {
+        const auto change = difference(m_baseline, *newBaseline);
+        edit.position = change.prefix;
+        edit.removed = m_baseline.mid(change.prefix, change.removed);
+        edit.inserted = newBaseline->mid(change.prefix, change.inserted);
+        ++m_baselineRevision;
+        m_baseline = std::move(*newBaseline);
+    }
     m_history.resize(m_historyIndex);
-    m_history.push_back({change.prefix, m_historyText.mid(change.prefix, change.removed),
-                         text.mid(change.prefix, change.inserted)});
-    m_historyText = text;
+    m_history.push_back(std::move(edit));
+    m_transforms = std::move(transforms);
     ++m_historyIndex;
 }
 
 void ScreenshotOcrTextEditingSession::applyText(const QString& text) {
-    m_applying = true;
+    m_streamedText.reset();
+    if (text == m_draft)
+        return;
+    ++m_revision;
+    m_draft = text;
+    updateDocument(text);
+}
+
+void ScreenshotOcrTextEditingSession::updateDocument(const QString& text) {
     m_contentCheckpoint.clear();
-    if (m_preserveSource)
-        m_preservedSource = text;
-    m_streamedText = text;
     // Qt normalizes line endings to one paragraph separator per document position.
     // Replace only the changed span so streamed appends retain existing layouts and cursors.
     QString normalized = text;
     normalizeParagraphSeparators(normalized);
     const auto change = difference(m_document.toRawText(), normalized);
+    if (m_source->preserveSource) {
+        // Publish the expected raw-to-source offsets before Qt emits signals.
+        // A nested edit must see the new CRLF mapping and keep its own changes.
+        m_preservedSource = text;
+        updatePreservedSourceMapping(normalized);
+    }
     if (change.removed || change.inserted) {
         QTextCursor cursor(&m_document);
         cursor.setPosition(static_cast<int>(change.prefix));
@@ -264,13 +328,10 @@ void ScreenshotOcrTextEditingSession::applyText(const QString& text) {
                            QTextCursor::KeepAnchor);
         cursor.insertText(normalized.mid(change.prefix, change.inserted));
     }
-    if (m_preserveSource)
-        updatePreservedSourceMapping();
-    m_applying = false;
 }
 
-void ScreenshotOcrTextEditingSession::updatePreservedSourceMapping() {
-    m_documentRawText = m_document.toRawText();
+void ScreenshotOcrTextEditingSession::updatePreservedSourceMapping(const QString& rawText) {
+    m_documentRawText = rawText;
     m_documentSourceOffsets.clear();
     m_documentSourceOffsets.reserve(m_documentRawText.size() + 1);
     m_documentSourceOffsets.push_back(0);
@@ -287,8 +348,6 @@ void ScreenshotOcrTextEditingSession::updatePreservedSourceMapping() {
 
 void ScreenshotOcrTextEditingSession::synchronizePreservedSource(int position, int charsRemoved,
                                                                  int charsAdded) {
-    if (m_applying)
-        return;
     const QString current = m_document.toRawText();
     if (current == m_documentRawText)
         return;
@@ -299,7 +358,7 @@ void ScreenshotOcrTextEditingSession::synchronizePreservedSource(int position, i
     QString inserted = current.mid(start, charsAdded);
     inserted.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
     m_preservedSource.replace(sourceStart, sourceEnd - sourceStart, inserted);
-    updatePreservedSourceMapping();
+    updatePreservedSourceMapping(current);
 }
 
 void ScreenshotOcrTextEditingSession::synchronizePreservedSource() {
@@ -323,32 +382,28 @@ void ScreenshotOcrTextEditingSession::synchronizePreservedSource() {
                                static_cast<int>(current.size() - prefix - suffix));
 }
 
-QString ScreenshotOcrTextEditingSession::transformedText() const {
-    return snow_shot::presentation::applyOcrTextTransforms(
-        m_formatting == QStringLiteral("smart") ? m_smartText : m_transformBaseline, m_formatting,
-        m_punctuation);
+void ScreenshotOcrTextEditingSession::renderHistory() {
+    ++m_baselineRevision;
+    const auto draft = m_transforms ? m_transforms->render(m_baseline) : m_baseline;
+    applyText(draft);
 }
 
 void ScreenshotOcrTextEditingSession::undo() {
-    if (!canUndo()) {
+    if (!canUndo())
         return;
-    }
-    --m_historyIndex;
-    clearTransforms();
-    const auto& edit = m_history.at(m_historyIndex);
-    m_historyText.replace(edit.position, edit.inserted.size(), edit.removed);
-    applyText(m_historyText);
+    const auto& edit = m_history.at(--m_historyIndex);
+    m_transforms = edit.before;
+    m_baseline.replace(edit.position, edit.inserted.size(), edit.removed);
+    renderHistory();
 }
 
 void ScreenshotOcrTextEditingSession::redo() {
-    if (!canRedo()) {
+    if (!canRedo())
         return;
-    }
-    clearTransforms();
-    const auto& edit = m_history.at(m_historyIndex);
-    m_historyText.replace(edit.position, edit.removed.size(), edit.inserted);
-    ++m_historyIndex;
-    applyText(m_historyText);
+    const auto& edit = m_history.at(m_historyIndex++);
+    m_transforms = edit.after;
+    m_baseline.replace(edit.position, edit.removed.size(), edit.inserted);
+    renderHistory();
 }
 
 bool ScreenshotOcrTextEditingSession::canUndo() const {

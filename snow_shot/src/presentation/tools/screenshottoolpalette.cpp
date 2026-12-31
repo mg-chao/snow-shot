@@ -99,6 +99,51 @@ using snow_shot::presentation::PaletteWheelBinding;
 using snow_shot::presentation::PaletteWheelRouter;
 using snow_shot::presentation::WheelStepPolicy;
 
+struct OcrQuickConversionOption {
+    QString value;
+    const char* label;
+    snow_shot::OcrCaseConversion conversion;
+};
+
+const std::array<OcrQuickConversionOption, 3> kCaseCommands{{
+    {QStringLiteral("lowercase"), QT_TRANSLATE_NOOP("OcrTextOptions", "Lowercase"),
+     snow_shot::OcrCaseConversion::Lowercase},
+    {QStringLiteral("uppercase"), QT_TRANSLATE_NOOP("OcrTextOptions", "Uppercase"),
+     snow_shot::OcrCaseConversion::Uppercase},
+    {QStringLiteral("titleCase"), QT_TRANSLATE_NOOP("OcrTextOptions", "Title case"),
+     snow_shot::OcrCaseConversion::TitleCase},
+}};
+
+void refreshOcrTransformOptions(adqt::widgets::AdSelect* formatting,
+                                adqt::widgets::AdSelect* punctuation, bool canTypeset) {
+    using Select = adqt::widgets::AdSelect;
+    const auto populate = [canTypeset](Select* select,
+                                       const QVector<snow_shot::OcrTextOption>& choices,
+                                       bool includeConversions) {
+        if (!select)
+            return;
+        const auto label = [](const char* source) {
+            return QCoreApplication::translate(snow_shot::kOcrTextOptionsTranslationContext,
+                                               source);
+        };
+        QVector<Select::Option> options;
+        for (const auto& choice : choices)
+            options.append(
+                {choice.value, label(choice.label), !canTypeset && choice.value == u"smart"});
+        if (includeConversions) {
+            const auto group = QCoreApplication::translate("OcrTextOptions", "Quick conversion");
+            for (const auto& command : kCaseCommands)
+                options.append({command.value, label(command.label), false, group});
+        }
+        const QSignalBlocker blocker(select);
+        const auto value = select->currentValue();
+        select->setOptions(options);
+        select->setCurrentValue(value);
+    };
+    populate(formatting, snow_shot::ocrFormattingOptions(), true);
+    populate(punctuation, snow_shot::ocrPunctuationOptions(), false);
+}
+
 template <typename Group>
 QString toolbarGroupEntryItemId(const Group& group, const QString& activeItemId) {
     if (!snow_shot::storage::DrawingSettings().alwaysShowFirstToolbarGroupButton()) {
@@ -3319,9 +3364,18 @@ void ScreenshotToolPalette::setLatexEditingState(const ScreenshotRecognitionLate
     updateHistoryActionAvailability();
 }
 
+bool ScreenshotToolPalette::ownsTextFormattingPopup(QWidget* widget) const {
+    if (!m_textFormattingSelect || !m_textFormattingSelect->popupVisible())
+        return false;
+    const auto* view = m_textFormattingSelect->view();
+    return widget && view && widget->window() == view->window();
+}
+
 void ScreenshotToolPalette::setRecognitionTextState(const ScreenshotRecognitionTextState& state) {
     if (m_recognition.text == state)
         return;
+    if (m_recognition.text.canTypeset != state.canTypeset)
+        refreshOcrTransformOptions(m_textFormattingSelect, nullptr, state.canTypeset);
     const bool streamingChanged = m_recognition.text.streaming != state.streaming;
     m_recognition.text = state;
     refreshTextEditingControls();
@@ -4831,6 +4885,8 @@ void ScreenshotToolPalette::retranslateUi() {
         updateToolbarGeometry();
     }
     retranslateScreenshotToolPalette(this);
+    refreshOcrTransformOptions(m_textFormattingSelect, m_textPunctuationSelect,
+                               m_recognition.text.canTypeset);
     if (m_textRecognitionModelSelect != nullptr) {
         m_textRecognitionModelSelect->setLabelFormatter(
             m_textRecognitionModelSelect->labelFormatter());
@@ -9331,24 +9387,11 @@ void ScreenshotToolPalette::createTextRecognitionActionFamily() {
     formattingConfig.placeholder = QStringLiteral("Formatting");
     formattingConfig.baseWidth = TEXT_TRANSFORM_SELECT_WIDTH;
     formattingConfig.compact = false;
-    formattingConfig.popupMatchSelectWidth = true;
+    formattingConfig.popupMatchSelectWidth = false;
     m_textFormattingSelect =
         createScreenshotToolPaletteSelectEditor(m_selectActionPanel, formattingConfig,
                                                 actionButtonMetrics(m_physicalScale))
             .select;
-    const auto setTransformOptions = [](adqt::widgets::AdSelect* select,
-                                        const QVector<snow_shot::OcrTextOption>& options) {
-        auto* model = new QStandardItemModel(select);
-        for (const auto& option : options) {
-            auto* item = new QStandardItem;
-            setScreenshotToolPaletteItemTranslationSource(
-                item, option.label, snow_shot::kOcrTextOptionsTranslationContext);
-            item->setData(option.value, adqt::widgets::AdSelect::DefaultValueRole);
-            model->appendRow(item);
-        }
-        select->setModel(model);
-    };
-    setTransformOptions(m_textFormattingSelect, snow_shot::ocrFormattingOptions());
     m_textFormattingSelect->setAllowClear(true);
     m_selectActionLayout->addWidget(m_textFormattingSelect);
     m_textActionSpacers.push_back(addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING));
@@ -9362,7 +9405,8 @@ void ScreenshotToolPalette::createTextRecognitionActionFamily() {
         createScreenshotToolPaletteSelectEditor(m_selectActionPanel, punctuationConfig,
                                                 actionButtonMetrics(m_physicalScale))
             .select;
-    setTransformOptions(m_textPunctuationSelect, snow_shot::ocrPunctuationOptions());
+    refreshOcrTransformOptions(m_textFormattingSelect, m_textPunctuationSelect,
+                               m_recognition.text.canTypeset);
     m_textPunctuationSelect->setAllowClear(true);
     m_selectActionLayout->addWidget(m_textPunctuationSelect);
     m_textActionSpacers.push_back(addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING));
@@ -9511,10 +9555,24 @@ void ScreenshotToolPalette::createTextRecognitionActionFamily() {
 
     connect(m_textFormattingSelect, &adqt::widgets::AdSelect::currentValueChanged, this,
             [this](const QVariant& value) {
-                if (!m_replayingMaterializedState) {
-                    m_recognition.text.formatting = value.toString();
-                    emit textFormattingRequested(value.toString());
+                if (m_replayingMaterializedState)
+                    return;
+                const auto id = value.toString();
+                for (const auto& command : kCaseCommands) {
+                    if (command.value != id)
+                        continue;
+                    // Commands never become the selected formatting, even on a no-op.
+                    {
+                        const QSignalBlocker blocker(m_textFormattingSelect);
+                        const auto& active = m_recognition.text.formatting;
+                        m_textFormattingSelect->setCurrentValue(
+                            active.isEmpty() ? QVariant{} : QVariant(active));
+                    }
+                    emit textCaseConversionRequested(command.conversion);
+                    return;
                 }
+                m_recognition.text.formatting = id;
+                emit textFormattingRequested(id);
             });
     connect(m_textPunctuationSelect, &adqt::widgets::AdSelect::currentValueChanged, this,
             [this](const QVariant& value) {

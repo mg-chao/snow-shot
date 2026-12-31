@@ -5467,6 +5467,11 @@ void ScreenshotPinnedWindow::configureEditToolbar(
             &ScreenshotPinnedWindow::handleTextResetRequested);
     connect(toolbar, &ScreenshotToolPalette::textSettingsRequested, this,
             &ScreenshotPinnedWindow::handleTextSettingsRequested);
+    connect(toolbar, &ScreenshotToolPalette::textCaseConversionRequested, this,
+            [this](snow_shot::OcrCaseConversion conversion) {
+                if (m_recognitionSession)
+                    m_recognitionSession->convertTextCase(conversion);
+            });
     connect(toolbar, &ScreenshotToolPalette::textFormattingRequested, this,
             &ScreenshotPinnedWindow::handleTextFormattingRequested);
     connect(toolbar, &ScreenshotToolPalette::textPunctuationRequested, this,

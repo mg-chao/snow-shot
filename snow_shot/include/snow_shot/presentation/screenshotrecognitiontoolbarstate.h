@@ -28,6 +28,7 @@ struct ScreenshotRecognitionTextState {
     bool canRedo = false;
     bool canReset = false;
     bool canChangeModel = false;
+    bool canTypeset = false;
     QString formatting;
     QString punctuation;
 
