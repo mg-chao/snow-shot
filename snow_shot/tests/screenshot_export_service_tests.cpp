@@ -693,6 +693,18 @@ void compoundExportsPreserveAnnotationsInGaps() {
             require(pin && hasSamePixels(clipboard, result) &&
                         hasSamePixels(waitForPinnedResult(fixture.service(), *pin), result),
                     "copy and pin must preserve the same gap annotations");
+            if (hole) {
+                style.backgroundOpacityPercent = 100;
+                style.backgroundBlurPercent = 65;
+                const auto masked = waitForResult(
+                    [&](QObject* receiver, auto callback) {
+                        return fixture.service().requestSelectionResult(selection, style, receiver,
+                                                                        std::move(callback));
+                    },
+                    [](QImage image) { return image; });
+                require(hasSamePixels(masked, result),
+                        "a single region keeps its annotations and transparent hole");
+            }
             for (const auto& [opacity, blur] :
                  {std::pair{0, 0}, std::pair{50, 0}, std::pair{100, 0}, std::pair{0, 65},
                   std::pair{50, 65}, std::pair{100, 65}}) {

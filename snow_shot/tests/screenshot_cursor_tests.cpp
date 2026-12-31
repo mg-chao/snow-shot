@@ -116,6 +116,7 @@ void scaledExportsPreserveCursorOcclusion() {
                 !actual.isNull() && actual == expected,
                 "scaled exports must filter visible cursor pixels together with the base");
             ScreenshotResultStyle style;
+            style.shadowWidth = 1;
             style.backgroundOpacityPercent = 100;
             const auto background =
                 renderScreenshotSelectionBackground(sources, selection, size, style);

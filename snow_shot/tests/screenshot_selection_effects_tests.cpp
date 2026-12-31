@@ -602,6 +602,65 @@ void backgroundOpacitySelectionState() {
     require(copied.backgroundOpacityPercent() == 0, "selection reset clears opacity");
 }
 
+void backgroundTracksCreatedRegionsAndRestoredGeometry() {
+    using Operation = ScreenshotSelectionModel::RegionOperation;
+    enum class Background { Disabled, EditableOnly, Visible };
+    const QRect bounds(0, 0, 200, 200);
+    const QRect first(10, 10, 40, 40);
+    const QRect adjacent(50, 10, 40, 40);
+    ScreenshotSelectionModel selection;
+    selection.setBackgroundOpacityPercent(37);
+    selection.setBackgroundBlurPercent(72);
+    const auto check = [&](Background expected, const char* message) {
+        require(selection.backgroundEditorAvailable() == (expected != Background::Disabled) &&
+                    selection.resultStyle().shouldRenderBackground() ==
+                        (expected == Background::Visible) &&
+                    selection.backgroundOpacityPercent() == 37 &&
+                    selection.backgroundBlurPercent() == 72,
+                message);
+    };
+    selection.setSelectionRect(first);
+    check(Background::Disabled, "one region keeps the background settings inactive");
+    selection.beginRegionOperation(Operation::Add);
+    selection.setSelectionRect(adjacent);
+    selection.cancelRegionOperation();
+    check(Background::Disabled, "a canceled addition must not enable the background");
+    for (const QRect second : {adjacent, QRect(30, 30, 40, 40), QRect(70, 10, 40, 40)}) {
+        selection.setSelectionRect(first);
+        selection.beginRegionOperation(Operation::Add);
+        selection.setSelectionRect(second);
+        selection.commitRegionOperation();
+        if (second == adjacent) {
+            check(Background::EditableOnly, "a rectangular union has no exposed background");
+            require(selection.setCornerRadius(6), "round the merged rectangle");
+            check(Background::Visible, "rounding the union exposes the saved background");
+            require(selection.setCornerRadius(0), "restore the square corners");
+        } else {
+            check(Background::Visible, "overlapping or separated regions leave gaps");
+        }
+        const auto params = selection.params(bounds);
+        const bool separated = second.left() > first.right() + 1;
+        require(params.resultStyle().shouldRenderBackground() == separated &&
+                    selection.applyParams(params, bounds),
+                "repeat capture uses only the combined shape");
+        check(separated ? Background::Visible : Background::Disabled,
+              "restored selections use the same geometry as repeat capture");
+    }
+    selection.setSelectionRect(first);
+    selection.beginRegionOperation(Operation::Subtract);
+    selection.setSelectionRect(QRect(20, 20, 10, 10));
+    selection.commitRegionOperation();
+    check(Background::Disabled, "a hole in one region is not another region");
+    selection.beginRegionOperation(Operation::Subtract);
+    selection.setSelectionRect(QRect(20, 10, 10, 40));
+    selection.commitRegionOperation();
+    check(Background::Visible, "a cut that separates two pieces enables the background");
+    selection.beginRegionOperation(Operation::Subtract);
+    selection.setSelectionRect(QRect(30, 10, 20, 40));
+    selection.commitRegionOperation();
+    check(Background::Disabled, "removing the second piece disables the background");
+}
+
 void backgroundBlurSelectionState() {
     ScreenshotSelectionModel selection;
     selection.setSelectionRect(QRectF(15, 24, 80, 60));
@@ -718,6 +777,7 @@ int main(int argc, char** argv) {
     selectionResultStylesUseTheCropOrigin();
     borderStateAndPersistence();
     backgroundOpacitySelectionState();
+    backgroundTracksCreatedRegionsAndRestoredGeometry();
     backgroundBlurSelectionState();
     compactionSelectionState();
     selectionEffectsPersistAcrossRestarts();

@@ -79,7 +79,7 @@ renderAnnotatedScreenshotSelection(SnowCanvasRuntime& runtime, const QRectF& sel
         return {};
     // Only a visible, unblurred backdrop needs the padded capture twice.
     using screenshot_selection_background::CaptureArea;
-    const bool needsBackground = outputStyle.backgroundOpacityPercent > 0;
+    const bool needsBackground = outputStyle.shouldRenderBackground();
     const bool shareBackground = needsBackground && outputStyle.backgroundBlurPercent <= 0;
     auto capture = renderScreenshotSelectionBackground(
         sources, selection, pixelSize, captureStyle, plan, {},

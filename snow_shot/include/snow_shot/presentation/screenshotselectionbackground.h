@@ -135,15 +135,16 @@ inline QImage renderScreenshotSelectionBackground(
     const std::function<bool()>& cancelled = {},
     screenshot_selection_background::CaptureArea area =
         screenshot_selection_background::CaptureArea::FullResult) {
-    if (outputStyle.backgroundOpacityPercent <= 0 || selection.isEmpty() ||
-        sourcePixelSize.isEmpty() || (plan && !plan->isValid()))
+    using namespace screenshot_selection_background;
+    // Annotated exports also use this sampler to obtain their foreground.
+    if ((area == CaptureArea::FullResult && !outputStyle.shouldRenderBackground()) ||
+        selection.isEmpty() || sourcePixelSize.isEmpty() || (plan && !plan->isValid()))
         return {};
     const QSize contentSize = plan ? plan->outputSize : sourcePixelSize;
     if (!std::isfinite(selection.x()) || !std::isfinite(selection.y()) ||
         !std::isfinite(selection.width()) || !std::isfinite(selection.height()) ||
         (plan && plan->sourceSize != sourcePixelSize) || (cancelled && cancelled()))
         return {};
-    using namespace screenshot_selection_background;
     const auto layout = ScreenshotResultCompositor::layoutForContent(contentSize, outputStyle);
     if (!layout.isValid() || qint64(layout.outputRect.width()) * layout.outputRect.height() >
                                  ScreenshotSelectionRasterPlan::maximumRasterPixels)

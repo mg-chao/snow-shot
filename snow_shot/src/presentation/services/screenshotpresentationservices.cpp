@@ -82,6 +82,7 @@ selectionVisualState(const ScreenshotPresentationServicesContext& context, bool 
     visualState.handlesVisible = !context.interaction.intelligentSelecting() &&
                                  context.interaction.selectionHandlesVisible() &&
                                  context.selection.resizable();
+    visualState.multipleRegions = context.selection.hasMultipleRegions();
     visualState.backgroundOpacityPercent =
         context.interaction.selectionBackgroundPreviewOpacity().value_or(
             context.selection.backgroundOpacityPercent());
@@ -503,6 +504,11 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
     }
     const auto viewport = selectionViewport(m_context);
     const auto toolbar = toolbarPresentationState(viewport);
+    if (!toolbar.backgroundOpacityAvailable) {
+        m_context.interaction.setSelectionBackgroundPreviewVisible(false);
+        m_context.interaction.setSelectionBackgroundPreviewOpacity(std::nullopt);
+        m_context.interaction.setSelectionBackgroundPreviewBlur(std::nullopt);
+    }
     const auto visual = selectionVisualState(m_context, m_selectionToolbarHovered, viewport.canvas);
     ScreenshotShortcutHintContext hints{m_context.interaction.activeTool(),
                                         m_context.interaction.mode(),

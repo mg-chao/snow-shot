@@ -645,12 +645,11 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
             m_presentationServices->requestSelectionEffectPresentation();
     }
     bool canEditSelectionBackground() const {
-        return m_interaction.canEditSelectionProperties() && m_selection.hasPixelSelection() &&
-               !m_interaction.dragging() && !m_selection.constructionActive() &&
-               !m_selection.regionOperationActive();
+        return m_interaction.canEditSelectionProperties() && !m_interaction.dragging() &&
+               m_selection.backgroundEditorAvailable();
     }
     void setSelectionBackgroundPreviewVisible(bool visible) override {
-        if (!m_interaction.canEditSelectionProperties() ||
+        if ((visible && !canEditSelectionBackground()) ||
             m_interaction.selectionBackgroundPreviewVisible() == visible)
             return;
         m_interaction.setSelectionBackgroundPreviewVisible(visible);

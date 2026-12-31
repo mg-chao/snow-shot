@@ -3014,6 +3014,8 @@ void ScreenshotToolPalette::setScreenshotRegionType(ScreenshotRegionType type) {
 void ScreenshotToolPalette::setSelectionBackgroundOpacityState(int percent, bool available) {
     m_backgroundOpacityPercent = std::clamp(percent, 0, 100);
     m_backgroundOpacityAvailable = available;
+    if (!available)
+        setSelectionBackgroundOpacityPreview(std::nullopt);
     if (m_backgroundOpacityEditor) {
         m_backgroundOpacityEditor->setEnabled(available);
         m_backgroundOpacityEditor->setValue(

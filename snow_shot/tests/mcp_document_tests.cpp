@@ -583,7 +583,7 @@ void documentSelectionStylesPreserveCanvasUnits() {
             source.originalContent.localFilePath = QStringLiteral("input.png");
             ScreenshotSelectionParams selection;
             selection.selection = source.image.rect();
-            selection.region = QRegion(selection.selection).subtracted(QRect(70, 30, 60, 60));
+            selection.region = QRegion(selection.selection).subtracted(QRect(70, 0, 60, 120));
             selection.backgroundOpacityPercent = 35;
             source.selection = selection;
         } else {

@@ -59,6 +59,7 @@ struct ScreenshotSelectionVisualState {
     ScreenshotSelectionEffectHandle activeEffectHandle = ScreenshotSelectionEffectHandle::None;
     bool effectPreviewVisible = false;
     std::optional<ScreenshotRegionGeometry> region;
+    std::optional<bool> multipleRegions = std::nullopt;
     ScreenshotRegionGeometry confirmedRegion;
     std::optional<ScreenshotRegionGeometry> highlightedRegion;
     // Immutable for the duration of an individual-region drag; bounds alone cannot
