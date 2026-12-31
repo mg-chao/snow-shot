@@ -16,10 +16,20 @@ Subsequent moves can reach the canvas without restoring Qt's cursor owner.
 
 The coordinator filters hover events at the top-level QWindow before Qt
 dispatches them to children. The toolbar's existing mask defines the holes.
-When a move into a hole is the only callback, the queued refresh checks the
-live pointer position. If the desktop is underneath, Qt receives a window
-leave. If the pointer has already returned to a button or the underlying
-canvas has taken over, the current hover survives.
+When the toolbar gets the first move, Qt discards the second move at the
+same global position. The coordinator hit-tests the original event position
+in AppKit and routes the move to the closest native Qt window at that point.
+Only managed windows that accept input can receive the move.
+
+A move sent directly to a QWindow can change a widget's hover state while
+Qt still considers the toolbar its mouse window. When crossing surfaces,
+the coordinator first sends a synchronous window-system enter to the
+destination. This lets a modal opened during the move send its leave to
+the canvas. Enter and leave handlers can change the layout or open a modal,
+so the coordinator rechecks the destination before delivering the move.
+
+The queued hover refresh still checks the live pointer position so a gap over
+the desktop ends toolbar hover without sending input to another application.
 
 ## Overlapping windows
 
@@ -42,9 +52,11 @@ releasing a grab works even with a stationary pointer. The pin adapter calls
 `notifyWindowInputChanged()` after changing native click-through because Qt
 can discard mouse moves at unchanged coordinates.
 
-A hit can belong to a non-native child or to the window background itself.
-Native children keep their own tracking. A missing enter must record the
-window as well as the widget. Moving between widgets inside a window must
+A hit can belong to a child or to the window background itself. AppKit
+identifies the top-level window. Qt expects native children to receive
+their own leaves, so the coordinator uses the nearest native ancestor of
+the hovered widget, including the widget itself. The same rule applies
+when restoring hover after a modal. Moving between widgets inside a window must
 balance their hover events without sending a mouse move to the drawing engine.
 After a repair the next queued refresh checks ownership again. An enter
 handler can change the layout, so one more repair is allowed for a different
@@ -127,6 +139,12 @@ modal dialog. It restores the pointer and previous application
 afterward. The pin adapter enforces its own level, so the overlapping test
 window sits just below the pin. Bitmap checks compare source samples to avoid
 display-dependent color conversions.
+
+Use `-platform cocoa --masked-toolbar-only` to isolate the toolbar checks.
+Both fixtures cover consecutive moves over a native canvas, returning to
+the toolbar and opening and closing a modal through a gap. The offscreen
+fixture also checks delayed tracking callbacks and a canvas that hides
+itself during enter.
 
 For a manual negative control, run the native executable with
 `-platform cocoa --without-coordinator`. It must fail at the initial non-key

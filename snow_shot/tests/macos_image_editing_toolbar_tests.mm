@@ -87,7 +87,7 @@ struct OffscreenCursor {
     QPointer<QWidget> updated;
     Coordinator coordinator{{[] { return true; },
                              [] { return false; },
-                             [this] { return hovered.data(); },
+                             [this](std::optional<QPointF>) { return hovered.data(); },
                              []() -> QWidget* { return nullptr; },
                              [](QWidget*) { return true; },
                              [this](QWidget* target, bool) { updated = target; },

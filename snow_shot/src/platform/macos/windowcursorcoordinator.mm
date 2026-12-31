@@ -88,9 +88,12 @@ class CocoaCursorEvents final {
     int trackingMenus = 0;
 };
 
-QWidget* hoverTarget() {
-    const NSInteger hit = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation
-                            belowWindowWithWindowNumber:0];
+QWidget* hoverTarget(std::optional<QPointF> position) {
+    const NSPoint point =
+        position
+            ? NSMakePoint(position->x(), NSMaxY(NSScreen.screens.firstObject.frame) - position->y())
+            : NSEvent.mouseLocation;
+    const NSInteger hit = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0];
     if (!hit)
         return nullptr;
     // Qt Cocoa uses its top-level NSView as both the WId and the window's

@@ -8578,6 +8578,10 @@ if(SNOW_SHOT_BUILD_TESTS)
             COMMAND snow-shot-color-picker-lifecycle-tests --canvas-sampler-only -platform cocoa)
         set_tests_properties(snow-shot-macos-canvas-sampler-stacking-native-tests PROPERTIES
             LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 60)
+        add_test(NAME snow-shot-macos-overlay-keyboard-native-tests
+            COMMAND snow-shot-color-picker-lifecycle-tests --overlay-keyboard-only -platform cocoa)
+        set_tests_properties(snow-shot-macos-overlay-keyboard-native-tests PROPERTIES
+            LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 30)
     endif()
     snow_shot_import_offscreen_platform(snow-shot-color-picker-lifecycle-tests)
     add_test(NAME snow-shot-exit-confirmation-stacking-tests

@@ -7,6 +7,7 @@
 #include <QDialog>
 #include <QEventLoop>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QScreen>
 #include <QTimer>
 #include <QWindow>
@@ -392,7 +393,13 @@ void stationaryCanvasHover() {
 
 void maskedToolbarHover() {
     Fixture f(true);
-    QWidget canvas(&f.image);
+    struct Canvas final : QWidget {
+        using QWidget::QWidget;
+        QPoint lastMove;
+        void mouseMoveEvent(QMouseEvent* event) override {
+            lastMove = event->globalPosition().toPoint();
+        }
+    } canvas(&f.image);
     canvas.setGeometry(f.image.rect());
     canvas.setMouseTracking(true);
     canvas.setCursor(Qt::CrossCursor);
@@ -425,6 +432,8 @@ void maskedToolbarHover() {
                     !palette.underMouse() && !main.underMouse() && !style.underMouse() &&
                     NSCursor.currentCursor == NSCursor.crosshairCursor,
                 "moving through the toolbar gap or unused frame must keep the canvas cursor");
+        require(canvas.lastMove == global,
+                "each native move through the transparent toolbar frame must reach the canvas");
     };
     for (QWidget* row : {&main, &style}) {
         f.hover(*row, row->rect().center());
@@ -437,7 +446,34 @@ void maskedToolbarHover() {
     hoverCanvas({30, 120});
     f.expect(canvas, QCursor(Qt::ClosedHandCursor), NSCursor.closedHandCursor);
     f.expect(canvas, QCursor(Qt::IBeamCursor), NSCursor.IBeamCursor);
+
+    // A bottom toolbar can have unused frame space above the main row.
+    // Match the screenshot canvas when it owns a separate native view.
+    canvas.setAttribute(Qt::WA_NativeWindow);
+    canvas.setCursor(Qt::CrossCursor);
+    style.hide();
+    main.move(0, palette.height() - main.height());
+    palette.setMask(main.geometry());
+    settle();
+    require(canvas.internalWinId(), "the canvas must have its own native view");
+    f.hover(main, main.rect().center());
+    for (int y : {16, 28, 40})
+        hoverCanvas({100, y});
+    f.hover(main, main.rect().center());
+    require(waitFor([&] { return !canvas.underMouse() && !f.image.underMouse(); }),
+            "re-entering the toolbar must end native canvas hover");
+    hoverCanvas({100, 28});
     require(f.editor->hasFocus(), "hover recovery must preserve the focused toolbar editor");
+
+    QDialog dialog(&f.image);
+    dialog.setWindowModality(Qt::ApplicationModal);
+    dialog.setGeometry(f.recognition.geometry());
+    dialog.show();
+    require(waitFor([&] { return !canvas.underMouse() && !f.image.underMouse(); }),
+            "a modal must end native canvas hover through the toolbar gap");
+    dialog.hide();
+    require(waitFor([&] { return canvas.underMouse() && !main.underMouse(); }),
+            "dismissing the modal must restore native hover without a move");
 }
 
 void grabsAndOcclusion() {
@@ -492,6 +528,10 @@ int main(int argc, char** argv) {
         return 77;
     }
     try {
+        if (app.arguments().contains(QStringLiteral("--masked-toolbar-only"))) {
+            maskedToolbarHover();
+            return 0;
+        }
         familyHoverAndCache(!app.arguments().contains(QStringLiteral("--without-coordinator")));
         customOverrideAndSurface();
         childCursorSelection();
