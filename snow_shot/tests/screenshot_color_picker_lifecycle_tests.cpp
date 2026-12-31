@@ -7,7 +7,13 @@
 #include "snow_shot/platform/screenshotnative.h"
 #ifdef Q_OS_MACOS
 #import <AppKit/AppKit.h>
+#include <QtCore/qtestsupport_core.h>
 #endif
+#include "snow_shot/presentation/screenshotcapturestate.h"
+#include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
+#include "snow_shot/presentation/screenshotinteractionstate.h"
+#include "snow_shot/presentation/screenshotoverlayshortcutcontroller.h"
+#include "snow_shot/presentation/screenshotselectionmodel.h"
 #include "snow_shot/presentation/screenshotcolorpickerwindow.h"
 #include "snow_shot/presentation/screenshotcolorpickercontroller.h"
 #include "snow_shot/presentation/screenshotshortcutexitconfirmation.h"
@@ -368,6 +374,119 @@ void dispatchOverlayRevealCallbacks(OverlayRevealFixture& fixture) {
         QCoreApplication::sendPostedEvents(&fixture.primary, QEvent::MetaCall);
         QCoreApplication::sendPostedEvents(&fixture.secondary, QEvent::MetaCall);
     }
+}
+
+#ifdef Q_OS_MACOS
+void sendSelectAllToDeferredPanel(OverlayRevealFixture& fixture) {
+    NSView* owner = reinterpret_cast<NSView*>(fixture.secondary.internalWinId());
+    NSView* view = reinterpret_cast<NSView*>(fixture.primary.internalWinId());
+    NSWindow* panel = view.window;
+    require(owner.window && panel && owner.window != panel, "each display needs its own panel");
+    [NSApp activate];
+    fixture.secondary.raise();
+    fixture.secondary.activateWindow();
+    require(QTest::qWaitFor([&] { return NSApp.active && owner.window.keyWindow; }),
+            "the preferred overlay must initially own keyboard input");
+
+    // Reproduce AppKit choosing the other Space's panel without calling Qt's activateWindow(),
+    // which would install the Qt first responder itself and hide the regression.
+    [panel makeFirstResponder:nil];
+    require(panel.firstResponder == panel, "the deferred panel must start without a key view");
+    [panel makeKeyWindow];
+    require(NSApp.keyWindow == panel && panel.firstResponder == view &&
+                QGuiApplication::focusWindow() == fixture.primary.windowHandle(),
+            "a deferred panel made key by AppKit must immediately route input to Qt");
+    for (const auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+        [NSApp sendEvent:[NSEvent keyEventWithType:type
+                                                location:NSZeroPoint
+                                           modifierFlags:NSEventModifierFlagCommand
+                                               timestamp:NSProcessInfo.processInfo.systemUptime
+                                            windowNumber:panel.windowNumber
+                                                 context:nil
+                                              characters:@"a"
+                             charactersIgnoringModifiers:@"a"
+                                               isARepeat:NO
+                                                 keyCode:0]];
+    }
+}
+
+void nativeOverlayPreservesOtherResponders(OverlayRevealFixture& fixture) {
+    using namespace snow_shot::platform;
+    NSView* view = reinterpret_cast<NSView*>(fixture.secondary.internalWinId());
+    NSTextView* editor = [[NSTextView alloc] initWithFrame:view.bounds];
+    [view addSubview:editor];
+    [editor release];
+    require([view.window makeFirstResponder:editor] && view.window.firstResponder == editor,
+            "a native editor must own input before the panel becomes key");
+    [view.window makeKeyWindow];
+    require(view.window.keyWindow && view.window.firstResponder == editor,
+            "a screenshot panel must preserve an existing native editor");
+    [editor removeFromSuperview];
+
+    // Cover both another layer of the same family and the overlay layer of another family.
+    for (auto configure : {configureScreenshotToolbarWindow, configureScreenRecordingAreaWindow}) {
+        QWidget tool(nullptr, Qt::Tool | Qt::FramelessWindowHint);
+        tool.setAttribute(Qt::WA_ShowWithoutActivating);
+        tool.resize(40, 40);
+        configure(&tool);
+        tool.show();
+        NSWindow* panel = reinterpret_cast<NSView*>(tool.internalWinId()).window;
+        [panel makeFirstResponder:nil];
+        [panel makeKeyWindow];
+        require(panel.keyWindow && panel.firstResponder == panel,
+                "other capture tools must retain their own keyboard policy");
+    }
+}
+#endif
+
+void sendSelectAllToDeferredOverlay(OverlayRevealFixture& fixture) {
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+        sendSelectAllToDeferredPanel(fixture);
+        return;
+    }
+#endif
+    for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        PhysicalKeyEvent event(type, Qt::Key_A, Qt::ControlModifier);
+        QCoreApplication::sendEvent(fixture.primary.windowHandle(), &event);
+    }
+}
+
+void deferredOverlaySelectsDisplayUnderPointer() {
+    OverlayRevealFixture fixture;
+    auto& displays = fixture.displays;
+    const QPoint cursor = fixture.secondary.captureGeometry().center();
+    displays.startup->logicalPosition = cursor;
+    fixture.shortcuts.addScopeWindow(&fixture.primary);
+    fixture.shortcuts.addScopeWindow(&fixture.secondary);
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    ScreenshotCaptureState capture;
+    capture.sessionState = ScreenshotSessionState::OverlayVisible;
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    ScreenshotInteractionState interaction;
+    interaction.enterOverlayVisible(false);
+    ScreenshotOverlayInputActions actions;
+    actions.currentLogicalCursorPosition = [cursor] { return cursor; };
+    int confirmations = 0;
+    actions.selectionConfirmed = [&] { ++confirmations; };
+    ScreenshotOverlayInputHandler handler(
+        {capture, interaction, selection, intelligent, geometry, displays, actions});
+    ScreenshotOverlayShortcutController shortcuts(fixture.shortcuts, handler, interaction,
+                                                  intelligent, actions);
+    fixture.coordinator.showOverlayWindows(displays, ScreenshotOverlayShowMode::CapturedImage);
+    require(fixture.secondary.isVisible() && fixture.primary.isHidden(),
+            "the pointer display must reveal before the deferred primary display");
+    dispatchOverlayRevealCallbacks(fixture);
+    require(fixture.primary.isVisible(), "the deferred display must be available for input");
+    sendSelectAllToDeferredOverlay(fixture);
+    require(confirmations == 1 && selection.pixelSelection() == displays.displayAt(1).canvasRect,
+            "Select All on the deferred overlay must select the pointer display exactly once");
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() == QStringLiteral("cocoa"))
+        nativeOverlayPreservesOtherResponders(fixture);
+#endif
 }
 
 void deliverActivationTimer(QPointer<QObject>& timer) {
@@ -2538,10 +2657,11 @@ int main(int argc, char** argv) {
         hiddenPickerSamplesWithoutPreparingPresentation();
         return 0;
     }
-    const bool overlayRevealOnly =
-        application.arguments().contains(QStringLiteral("--overlay-reveal-only"));
-    if (overlayRevealOnly ||
-        application.arguments().contains(QStringLiteral("--overlay-preparation-only"))) {
+    const bool testPreparation =
+        application.arguments().contains(QStringLiteral("--overlay-preparation-only"));
+    const bool testReveal = testPreparation || application.arguments().contains(
+                                                   QStringLiteral("--overlay-reveal-only"));
+    if (testReveal || application.arguments().contains(QStringLiteral("--overlay-keyboard-only"))) {
         {
             QTemporaryDir directory;
             require(directory.isValid(), "temporary overlay reveal storage available");
@@ -2551,10 +2671,12 @@ int main(int argc, char** argv) {
                                      directory.filePath(QStringLiteral("data")), 60000})
                         .success,
                     "initialize isolated overlay reveal storage");
-            overlayRevealGenerationAndFocusRegressions();
+            deferredOverlaySelectsDisplayUnderPointer();
+            if (testReveal)
+                overlayRevealGenerationAndFocusRegressions();
             storage.shutdown();
         }
-        if (!overlayRevealOnly)
+        if (testPreparation)
             overlayPreparationCachesContentAndInvalidatesTranslations();
         return 0;
     }

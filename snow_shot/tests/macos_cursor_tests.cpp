@@ -61,7 +61,7 @@ struct Fixture {
     int hitTests = 0;
     WindowCursorCoordinator coordinator{{[this] { return active; },
                                          [this] { return suspended; },
-                                         [this]() -> QWidget* {
+                                         [this](std::optional<QPointF>) -> QWidget* {
                                              ++hitTests;
                                              return hovered;
                                          },
@@ -201,6 +201,13 @@ void nativeLeave(QWidget& window) {
         window.windowHandle());
 }
 
+void nativeMove(QWindow* surface, const QPointF& global) {
+    QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+        surface, 1234, QHighDpi::toNativeLocalPosition(surface->mapFromGlobal(global), surface),
+        QHighDpi::toNativePixels(global, surface), Qt::NoButton, Qt::NoButton, QEvent::MouseMove,
+        Qt::ShiftModifier);
+}
+
 void movePointer(QWidget& window, const QPoint& global, Qt::MouseButtons buttons = Qt::NoButton) {
     QMouseEvent move(QEvent::MouseMove, window.mapFromGlobal(global), global, Qt::NoButton, buttons,
                      Qt::NoModifier);
@@ -298,6 +305,170 @@ void maskedToolbarHover() {
     events.moves = 0;
     movePointer(toolbar, gap, Qt::LeftButton);
     require(events.moves == 1, "the mask must not consume a drag across the gap");
+}
+
+void movesAboveToolbarContent(bool nativeCanvas) {
+    Fixture f;
+    QWidget window, toolbar;
+    struct Canvas final : QWidget {
+        using QWidget::QWidget;
+        int moves = 0;
+        QPointF lastPosition;
+        void mouseMoveEvent(QMouseEvent* event) override {
+            ++moves;
+            lastPosition = event->position();
+            const QPointF scene = windowHandle() ? lastPosition : mapTo(window(), lastPosition);
+            require(event->globalPosition() == mapToGlobal(lastPosition) &&
+                        event->scenePosition() == scene &&
+                        event->modifiers() == Qt::ShiftModifier && event->timestamp() == 1234,
+                    "the canvas must receive the original move in its own coordinates");
+        }
+    } canvas(&window);
+    window.setGeometry(50, 50, 300, 200);
+    canvas.setGeometry(8, 12, 280, 180);
+    canvas.setAttribute(Qt::WA_NativeWindow, nativeCanvas);
+    canvas.setMouseTracking(true);
+    toolbar.setGeometry(100, 100, 160, 90);
+    toolbar.setMask(QRegion(0, 50, 160, 40));
+    window.show();
+    toolbar.show();
+    toolbar.windowHandle()->setTransientParent(window.windowHandle());
+    f.coordinator.addWindow(&window);
+    f.hovered = &window;
+    drain();
+    require(bool(canvas.windowHandle()) == nativeCanvas,
+            "the fixture must exercise both native and non-native canvas dispatch");
+
+    // The same sample can reach Cocoa's two tracking areas in either order.
+    // Qt discards the second move at the same global position.
+    QWindow* underlying = nativeCanvas ? canvas.windowHandle() : window.windowHandle();
+    QWindow* frame = toolbar.windowHandle();
+    int expected = 0;
+    const auto checkMove = [&](QPointF point, QWindow* first, QWindow* second) {
+        const QPointF global = toolbar.mapToGlobal(point);
+        nativeMove(first, global);
+        nativeMove(second, global);
+        ++expected;
+        require(canvas.moves == expected && canvas.lastPosition == canvas.mapFromGlobal(global),
+                "every move above the toolbar must reach the canvas exactly once");
+    };
+    checkMove({45.5, 20.25}, frame, underlying);
+    checkMove({46, 25.5}, underlying, frame);
+    checkMove({48.25, 32}, frame, underlying);
+    f.hovered = &toolbar;
+    nativeMove(frame, toolbar.mapToGlobal(QPoint(45, 60)));
+    f.hovered = &window;
+    f.grabber = &toolbar;
+    nativeMove(frame, toolbar.mapToGlobal(QPoint(45, 30)));
+    f.grabber.clear();
+    notify(underlying, QEvent::WindowBlocked);
+    nativeMove(frame, toolbar.mapToGlobal(QPoint(45, 25)));
+    require(canvas.moves == expected,
+            "toolbar content, mouse grabs and blocked windows must retain normal routing");
+}
+
+struct NativeCanvasUnderToolbar {
+    Fixture f;
+    QWidget window, canvas{&window}, toolbar, button{&toolbar};
+    HoverEvents canvasEvents, buttonEvents;
+    QPoint row, gap;
+
+    NativeCanvasUnderToolbar() {
+        QCursor::setPos(QPoint(10, 10));
+        drain();
+        window.setGeometry(50, 50, 300, 200);
+        canvas.setGeometry(8, 12, 280, 180);
+        canvas.setAttribute(Qt::WA_NativeWindow);
+        canvas.setMouseTracking(true);
+        toolbar.setGeometry(100, 100, 160, 90);
+        button.setGeometry(0, 50, 160, 40);
+        toolbar.setMask(button.geometry());
+        window.show();
+        toolbar.show();
+        toolbar.windowHandle()->setTransientParent(window.windowHandle());
+        f.coordinator.addWindow(&window);
+        drain();
+
+        row = button.mapToGlobal(button.rect().center());
+        gap = toolbar.mapToGlobal(QPoint(60, 30));
+        f.hovered = &window;
+        nativeEnter(canvas, canvas.mapToGlobal(QPoint(30, 30)));
+        nativeLeave(canvas);
+        f.hovered = &toolbar;
+        QCursor::setPos(row);
+        drain();
+        require(button.underMouse() && !canvas.underMouse(), "the toolbar must start with hover");
+        canvas.installEventFilter(&canvasEvents);
+        button.installEventFilter(&buttonEvents);
+    }
+
+    void moveThroughGap() {
+        f.hovered = &window;
+        // Set the live pointer, then deliver the toolbar sample synchronously
+        // before the offscreen platform's own move at the same position.
+        QCursor::setPos(gap);
+        nativeMove(toolbar.windowHandle(), gap);
+    }
+};
+
+void modalEndsForwardedHover() {
+    NativeCanvasUnderToolbar s;
+    s.moveThroughGap();
+    require(s.canvas.underMouse() && s.canvasEvents.enters == 1 && s.canvasEvents.moves == 1 &&
+                !s.button.underMouse() && s.buttonEvents.leaves == 1,
+            "a toolbar-only move must transfer hover to the native canvas before dispatch");
+
+    // Qt sends its pre-block leave to the current QWindow before any queued repair.
+    QDialog dialog(&s.window);
+    dialog.setWindowModality(Qt::ApplicationModal);
+    dialog.setGeometry(450, 350, 180, 120);
+    dialog.show();
+    require(!s.canvas.underMouse() && !s.window.underMouse() && s.canvasEvents.leaves == 1,
+            "a modal must end the forwarded native canvas hover immediately");
+    dialog.hide();
+    drain();
+    require(s.canvas.underMouse() && s.canvasEvents.enters == 2 && s.canvasEvents.moves == 1,
+            "closing the modal must restore native hover without replaying the move");
+}
+
+void toolbarReclaimsForwardedHover() {
+    NativeCanvasUnderToolbar s;
+    s.moveThroughGap();
+    drain();
+    // Both tracking areas may report the transition after the forwarded move.
+    nativeLeave(s.toolbar);
+    nativeEnter(s.canvas, s.gap);
+    nativeEnter(s.toolbar, s.gap);
+    drain();
+    require(s.canvas.underMouse() && s.canvasEvents.enters == 1 && !s.canvasEvents.leaves &&
+                s.canvasEvents.moves == 1 && !s.buttonEvents.enters,
+            "late tracking events must not restart the native canvas hover");
+
+    s.f.hovered = &s.toolbar;
+    nativeEnter(s.toolbar, s.row);
+    QCursor::setPos(s.row);
+    nativeMove(s.toolbar.windowHandle(), s.row);
+    nativeLeave(s.canvas);
+    drain();
+    require(!s.canvas.underMouse() && !s.window.underMouse() && s.canvasEvents.leaves == 1 &&
+                s.button.underMouse() && s.buttonEvents.enters == 1,
+            "returning to the toolbar must end the native canvas hover exactly once");
+}
+
+void canvasHiddenDuringForwardedEnter() {
+    NativeCanvasUnderToolbar s;
+    struct HideOnEnter final : QObject {
+        bool eventFilter(QObject* watched, QEvent* event) override {
+            if (event->type() == QEvent::Enter)
+                static_cast<QWidget*>(watched)->hide();
+            return false;
+        }
+    } hide;
+    s.canvas.installEventFilter(&hide);
+    s.moveThroughGap();
+    drain();
+    require(s.canvas.isHidden() && s.canvasEvents.enters == 1 && !s.canvasEvents.moves,
+            "a canvas hidden by its enter handler must not receive the pending move");
 }
 
 void toolbarGapOverDesktop() {
@@ -736,9 +907,10 @@ void nativeReleaseReconciliation() {
     bool pressed = false;
     QPointer<QWidget> applied;
     WindowCursorCoordinator coordinator(
-        {[] { return true; }, [] { return false; }, [&] { return &hovered; },
-         []() -> QWidget* { return nullptr; }, [](QWidget*) { return true; },
-         [&](QWidget* target, bool) { applied = target; }, [&] { return pressed; }});
+        {[] { return true; }, [] { return false; },
+         [&](std::optional<QPointF>) { return &hovered; }, []() -> QWidget* { return nullptr; },
+         [](QWidget*) { return true; }, [&](QWidget* target, bool) { applied = target; },
+         [&] { return pressed; }});
     coordinator.addWindow(&owner);
     coordinator.addWindow(&hovered);
     drain();
@@ -763,6 +935,11 @@ int main(int argc, char** argv) {
     registrationAndPooling();
     inputAndLifecycle();
     maskedToolbarHover();
+    movesAboveToolbarContent(false);
+    movesAboveToolbarContent(true);
+    modalEndsForwardedHover();
+    toolbarReclaimsForwardedHover();
+    canvasHiddenDuringForwardedEnter();
     toolbarGapOverDesktop();
     missingCanvasEnter();
     stationaryChildTransitions();

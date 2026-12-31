@@ -19,7 +19,8 @@ class WindowCursorCoordinator final : public QObject {
     struct Backend {
         std::function<bool()> active;
         std::function<bool()> suspended;
-        std::function<QWidget*()> hoverTarget;
+        // Hit-test the event's native desktop point, or the live pointer for cursor refreshes.
+        std::function<QWidget*(std::optional<QPointF>)> hoverTarget;
         std::function<QWidget*()> mouseGrabber;
         std::function<bool(QWidget*)> inputEnabled;
         std::function<void(QWidget*, bool)> apply;
@@ -50,9 +51,15 @@ class WindowCursorCoordinator final : public QObject {
 
     Owner cursorOwner();
     bool manages(QWidget* widget) const;
+    bool surfaceAcceptsInput(QWindow* surface) const;
     bool acceptsInput(QWidget* target) const;
+    bool canRouteHover() const;
+    // AppKit hit-tests the top-level window. Qt delivers tracking events
+    // to the nearest native widget, which can be a child of that window.
     QWidget* enteredWindow() const;
+    QWidget* enteredNativeWidget() const;
     bool filterWindowHover(QWindow* surface, const QEvent* event);
+    void forwardMaskedMove(QWindow* surface, const QMouseEvent& move) const;
     bool preserveWindowHover(QWidget* window) const;
     bool beginHoverRepair(QWidget* receiver);
     bool reconcileHover(QWidget* window);

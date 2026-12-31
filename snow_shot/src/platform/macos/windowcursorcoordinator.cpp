@@ -108,13 +108,17 @@ void WindowCursorCoordinator::observeCursorOwnership() {
     }
 }
 
+bool WindowCursorCoordinator::surfaceAcceptsInput(QWindow* surface) const {
+    return surface && surface->handle() &&
+           !surface->flags().testFlag(Qt::WindowTransparentForInput) &&
+           !m_blocked.contains(surface) && !m_destroying.contains(surface);
+}
+
 bool WindowCursorCoordinator::acceptsInput(QWidget* target) const {
     QWidget* window = target->window();
-    QWindow* surface = window->windowHandle();
     if (!window->isVisible() || !window->isEnabled() ||
-        window->testAttribute(Qt::WA_TransparentForMouseEvents) || !surface || !surface->handle() ||
-        surface->flags().testFlag(Qt::WindowTransparentForInput) || m_blocked.contains(surface) ||
-        m_destroying.contains(surface) || !m_backend.inputEnabled(target))
+        window->testAttribute(Qt::WA_TransparentForMouseEvents) ||
+        !surfaceAcceptsInput(window->windowHandle()) || !m_backend.inputEnabled(target))
         return false;
     // A Qt popup's grab must not let the underlying canvas replace its cursor.
     QWidget* popup = QApplication::activePopupWidget();
@@ -146,7 +150,7 @@ WindowCursorCoordinator::Owner WindowCursorCoordinator::cursorOwner() {
     // A native gesture that never entered Qt has no managed implicit owner.
     if (physicalPress)
         return {};
-    return {m_backend.hoverTarget(), CursorSource::Hover};
+    return {m_backend.hoverTarget(std::nullopt), CursorSource::Hover};
 }
 
 void WindowCursorCoordinator::refresh() {
@@ -168,7 +172,7 @@ bool WindowCursorCoordinator::eventFilter(QObject* watched, QEvent* event) {
                     event->type() == QEvent::MouseMove)) {
         // Qt routes ordinary moves between children. Check the widget tree
         // only on a boundary or when the window never received its enter.
-        QWidget* entered = enteredWindow();
+        QWidget* entered = enteredNativeWidget();
         if (event->type() == QEvent::MouseMove && entered && entered->windowHandle() == surface &&
             entered->underMouse())
             invalidateCursor();
@@ -225,7 +229,9 @@ bool WindowCursorCoordinator::eventFilter(QObject* watched, QEvent* event) {
             if (static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType() ==
                 QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
                 m_destroying.insert(surface);
-                if (auto* entered = enteredWindow(); entered && entered->windowHandle() == surface)
+                if (auto* entered = enteredNativeWidget();
+                    entered && (entered->windowHandle() == surface ||
+                                entered->window()->windowHandle() == surface))
                     m_hoverReceiver.clear();
                 if (m_pressedSurface == surface) {
                     m_pressedWindow.clear();

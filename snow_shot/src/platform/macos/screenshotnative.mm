@@ -380,6 +380,25 @@ void synchronizeScreenshotLayers() {
     }
 }
 
+void restoreScreenshotOverlayFirstResponder(NSWindow* window) {
+    const auto* policy = nativePolicyState(window);
+    if (!policy || policy->nativePanel || policy->captureRole.family != CaptureFamily::Screenshot ||
+        policy->captureRole.layer != kOverlayLayer || !window.keyWindow || !window.visible ||
+        window.firstResponder != window)
+        return;
+
+    // With separate Spaces, AppKit can make a deferred overlay key after Qt activated the
+    // pointer display. WA_ShowWithoutActivating can leave that panel as its own first responder,
+    // so Qt misses the key-window change. Restore only the view, without reordering windows.
+    NSView* view = window.contentView;
+    QWidget* overlay = QWidget::find(reinterpret_cast<WId>(view));
+    if (!overlay || !overlay->isVisible() || !overlay->windowHandle() ||
+        !view.acceptsFirstResponder ||
+        QGuiApplicationPrivate::instance()->isWindowBlocked(overlay->windowHandle()))
+        return;
+    [window makeFirstResponder:view];
+}
+
 class ScreenshotStackingPolicy final : public QObject {
   public:
     explicit ScreenshotStackingPolicy(QObject* parent) : QObject(parent) {
@@ -398,17 +417,19 @@ class ScreenshotStackingPolicy final : public QObject {
                     owner->requestActivate();
                 });
         NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
-        // Native panels bypass Qt show/expose events, including in exec().
-        m_panelShown =
-            [center addObserverForName:NSWindowDidBecomeKeyNotification
-                                object:nil
-                                 queue:nil
-                            usingBlock:^(NSNotification* notification) {
-                              NSWindow* window = static_cast<NSWindow*>(notification.object);
-                              if ([window isKindOfClass:[NSSavePanel class]] ||
-                                  window.sheetParent || window.parentWindow)
-                                  synchronizeScreenshotLayers();
-                            }];
+        m_windowBecameKey = [center addObserverForName:NSWindowDidBecomeKeyNotification
+                                                object:nil
+                                                 queue:nil
+                                            usingBlock:^(NSNotification* notification) {
+                                              NSWindow* window =
+                                                  static_cast<NSWindow*>(notification.object);
+                                              // Native panels bypass Qt show/expose events,
+                                              // including in exec().
+                                              if ([window isKindOfClass:[NSSavePanel class]] ||
+                                                  window.sheetParent || window.parentWindow)
+                                                  synchronizeScreenshotLayers();
+                                              restoreScreenshotOverlayFirstResponder(window);
+                                            }];
         m_panelClosed = [center
             addObserverForName:NSWindowWillCloseNotification
                         object:nil
@@ -435,7 +456,7 @@ class ScreenshotStackingPolicy final : public QObject {
     }
 
     ~ScreenshotStackingPolicy() override {
-        [NSNotificationCenter.defaultCenter removeObserver:m_panelShown];
+        [NSNotificationCenter.defaultCenter removeObserver:m_windowBecameKey];
         [NSNotificationCenter.defaultCenter removeObserver:m_panelClosed];
         for (id observer : m_sheetObservers)
             [NSNotificationCenter.defaultCenter removeObserver:observer];
@@ -469,7 +490,7 @@ class ScreenshotStackingPolicy final : public QObject {
 
   private:
     QPointer<QWindow> m_focusOwner;
-    id m_panelShown = nil;
+    id m_windowBecameKey = nil;
     id m_panelClosed = nil;
     QList<id> m_sheetObservers;
 };
