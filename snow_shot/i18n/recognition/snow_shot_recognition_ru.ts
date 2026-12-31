@@ -16,8 +16,16 @@
             <translation>Сохранять переносы строк</translation>
         </message>
         <message>
+            <source>Lowercase</source>
+            <translation>Нижний регистр</translation>
+        </message>
+        <message>
             <source>None</source>
             <translation>Нет</translation>
+        </message>
+        <message>
+            <source>Quick conversion</source>
+            <translation>Быстрое преобразование</translation>
         </message>
         <message>
             <source>Remove line breaks</source>
@@ -26,6 +34,14 @@
         <message>
             <source>Smart typesetting</source>
             <translation>Умная вёрстка</translation>
+        </message>
+        <message>
+            <source>Title case</source>
+            <translation>Каждое слово с заглавной буквы</translation>
+        </message>
+        <message>
+            <source>Uppercase</source>
+            <translation>Верхний регистр</translation>
         </message>
     </context>
     <context>
@@ -238,6 +254,10 @@
         <message>
             <source>Recognizing text</source>
             <translation>Распознавание текста</translation>
+        </message>
+        <message>
+            <source>Select the text again in the editor to change its case</source>
+            <translation>Чтобы изменить регистр, выделите текст в редакторе ещё раз</translation>
         </message>
         <message>
             <source>Snow Shot's visual understanding model is unavailable. Choose another model or retry</source>

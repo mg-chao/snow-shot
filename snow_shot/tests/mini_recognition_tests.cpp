@@ -4,6 +4,11 @@
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
+#include "snow_shot/presentation/screenshotfloatingtoolpalettewindow.h"
+#include "../src/presentation/ocr/screenshotrecognitiontoolbaractions.h"
+#include "widgets/select.h"
+#include <QListView>
+#include <QTextEdit>
 #include "snow_shot/presentation/screenshotimageconversionpersistence.h"
 #include "snow_shot/presentation/screenshotrecognitionmodelpersistence.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -18,6 +23,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 
 class ScreenshotPinnedWindowTestAccess {
   public:
@@ -46,6 +52,13 @@ void require(bool condition, const char* message) {
 class LocalTextRecognition final : public ScreenshotOcrRecognitionPort {
   public:
     int requests = 0;
+    QString secondLine;
+    ParagraphCompletion pendingParagraph;
+    RequestToken groupParagraphs(ScreenshotOcrParagraphRequest, QObject*,
+                                 ParagraphCompletion completion) override {
+        pendingParagraph = std::move(completion);
+        return 100;
+    }
     RequestToken recognize(ScreenshotOcrRequest request, QObject*, Completion completion) override {
         ++requests;
         auto presentation = std::make_shared<ScreenshotOcrPresentation>();
@@ -55,6 +68,11 @@ class LocalTextRecognition final : public ScreenshotOcrRecognitionPort {
         line.confidence = 0.99;
         line.quad = QPolygonF{QPointF(0, 0), QPointF(100, 0), QPointF(100, 20), QPointF(0, 20)};
         presentation->lines.append(line);
+        if (!secondLine.isEmpty()) {
+            line.text = secondLine;
+            line.quad.translate(0, 30);
+            presentation->lines.append(line);
+        }
         presentation->prepareForRendering();
         completion(ScreenshotOcrRecognitionResult{presentation});
         return static_cast<RequestToken>(requests);
@@ -255,6 +273,103 @@ void legacyPinPayloadsRetainOnlySupportedRecognition() {
     }
 }
 
+// This target links the real floating toolbar, recognition window and session.
+// A direct controller call cannot exercise focus transfer to the detached popup.
+void formattingPopupPreservesPreviewSelection() {
+    LocalTextRecognition recognition;
+    recognition.secondLine = QStringLiteral("today");
+    ScreenshotRecognitionWindow window({});
+    ScreenshotToolPalette::Options options;
+    options.showOcrTool = true;
+    ScreenshotFloatingToolPaletteWindow toolbar(options);
+    auto* palette = toolbar.palette();
+    palette->setActiveTool(ScreenshotToolPalette::Tool::Ocr);
+    toolbar.prepareForDisplay();
+    toolbar.show();
+    const QRect bounds(0, 0, 300, 160);
+    require(window.present({QApplication::primaryScreen(), nullptr, bounds, QRectF(bounds)}),
+            "present the recognition window");
+    auto actions = makeScreenshotRecognitionToolbarActions([palette] { return palette; });
+    actions.ensureContent = [&window] { return &window; };
+    actions.setRecognitionTextState = [palette](const auto& state) {
+        palette->setRecognitionTextState(state);
+    };
+    using Session = ScreenshotRecognitionSessionController;
+    Session session(&recognition, nullptr, nullptr, std::move(actions));
+    QObject::connect(palette, &ScreenshotToolPalette::textCaseConversionRequested, &session,
+                     &Session::convertTextCase);
+    QObject::connect(palette, &ScreenshotToolPalette::textFormattingRequested, &session,
+                     &Session::applyTextFormatting);
+    QObject::connect(palette, &ScreenshotToolPalette::textPunctuationRequested, &session,
+                     &Session::applyTextPunctuation);
+    QImage image(bounds.size(), QImage::Format_ARGB32);
+    image.fill(Qt::white);
+    session.setTarget({QStringLiteral("popup"), image, QRectF(bounds)});
+    session.activate(Session::Mode::Text);
+    auto presentation = session.cachedRecognitionResults().text->presentation;
+    auto* formatting = palette->findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotOcrTextFormattingSelect"));
+    auto* punctuation = palette->findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotOcrTextPunctuationSelect"));
+    require(formatting && punctuation && formatting->isEnabled(), "formatting is available");
+    QApplication::processEvents();
+    window.activateWindow();
+    window.setFocus(Qt::MouseFocusReason);
+    QApplication::processEvents();
+    require(window.hasFocus(), "start with the recognition preview focused");
+    presentation->beginTextSelection(ScreenshotOcrTextPosition{0, 11});
+    presentation->updateTextSelection(ScreenshotOcrTextPosition{0, 18});
+    presentation->finishTextSelection();
+    window.updateOcrSelection();
+    const auto choose = [formatting](const QString& label) {
+        formatting->showPopup();
+        QApplication::processEvents();
+        auto* view = formatting->view();
+        require(view && formatting->popupVisible(), "open the detached formatting menu");
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            const auto index = view->model()->index(row, 0);
+            if (index.data().toString() == label) {
+                view->clicked(index);
+                QApplication::processEvents();
+                return;
+            }
+        }
+        require(false, "find formatting command");
+    };
+    choose(QStringLiteral("Uppercase"));
+    require(session.textDraft() == u"Recognized LOCALLY\ntoday",
+            "popup focus transfer must not turn a selection into a whole-draft command");
+    formatting->setCurrentValue(QStringLiteral("keep"));
+    punctuation->setCurrentValue(QStringLiteral("full"));
+    choose(QStringLiteral("Uppercase"));
+    choose(QStringLiteral("Lowercase"));
+    require(session.textDraft() == u"Recognized locally\ntoday" &&
+                formatting->currentValue() == QStringLiteral("keep") &&
+                punctuation->currentValue() == QStringLiteral("full"),
+            "both a no-op and a changing command preserve the selected formatting");
+    session.setTextDraft(QStringLiteral("manual edit"));
+    require(formatting->options().at(3).disabled, "manual edits invalidate OCR line geometry");
+    session.undoTextEdit();
+    require(!formatting->options().at(3).disabled, "undo restores the original line mapping");
+
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+    require(editor, "the OCR editor is active");
+    editor->selectAll();
+    choose(QStringLiteral("Uppercase"));
+    const auto uppercase = session.textDraft();
+    choose(QStringLiteral("Smart typesetting"));
+    require(bool(recognition.pendingParagraph), "hold the requested paragraph grouping");
+    choose(QStringLiteral("Uppercase"));
+    require(formatting->currentValue() == QStringLiteral("keep"),
+            "a no-op case command also restores the committed formatting");
+    std::exchange(recognition.pendingParagraph, {})({{{0, 1}}, {}});
+    require(session.textDraft() == uppercase, "the canceled grouping cannot replace the draft");
+    choose(QStringLiteral("Smart typesetting"));
+    require(session.textDraft() == u"RECOGNIZED LOCALLY TODAY" &&
+                formatting->currentValue() == QStringLiteral("smart"),
+            "the canceled command can be selected again immediately");
+}
+
 void removedPaletteToolsCannotMaterializeControls() {
     ScreenshotToolPalette::Options options;
     options.showOcrTool = true;
@@ -334,6 +449,7 @@ int main(int argc, char** argv) {
     removedProvidersAndCachesDoNotParticipateInTextSessions();
     removedRecognitionViewsRemainUnavailable();
     legacyPinPayloadsRetainOnlySupportedRecognition();
+    formattingPopupPreservesPreviewSelection();
     removedPaletteToolsCannotMaterializeControls();
     pinnedTextTypeKeepsTranslationUnavailable();
     storage.shutdown();

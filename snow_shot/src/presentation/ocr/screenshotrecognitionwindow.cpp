@@ -70,6 +70,7 @@
 #include "snow_shot/presentation/screenshotrecognizeddocument.h"
 #include <QTextDocumentFragment>
 #include <QTextEdit>
+#include <QTextTable>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWindow>
@@ -518,6 +519,8 @@ ScreenshotRecognitionWindow::~ScreenshotRecognitionWindow() {
     m_companion->dismiss();
     clearFormattedText();
     if (m_textEditor != nullptr) {
+        // Focus loss during QWidget teardown can still trigger editor signals.
+        m_textEditor->disconnect(this);
         const QSignalBlocker blocker(m_textEditor);
         m_textEditor->setDocument(nullptr);
     }
@@ -1029,6 +1032,94 @@ ScreenshotRecognitionWindow::textSelectionSnapshot(TextSelectionSnapshotMode mod
     return snapshot;
 }
 
+std::optional<ScreenshotOcrTextSelection>
+ScreenshotRecognitionWindow::textSelectionForEdit(const QTextDocument* editor,
+                                                  const QString& source) const {
+    ScreenshotOcrTextSelection selection;
+    if (editor) {
+        if (!m_textEditor || m_stack->currentWidget() != m_textEditorContainer ||
+            m_textEditor->document() != editor)
+            return std::nullopt;
+        if (!m_disjointSelection.isEmpty())
+            return ScreenshotOcrTextSelection{m_disjointSelection};
+    } else if (m_ocrPresentation && m_stack->currentWidget() == m_textLayer) {
+        return m_ocrPresentation->textSelectionIn(source);
+    } else if (!m_formattedTextLayer || m_stack->currentWidget() != m_formattedTextLayer) {
+        return selection;
+    }
+
+    const auto cursor = editor ? m_textEditor->textCursor() : m_formattedTextLayer->textCursor();
+    if (!cursor.hasSelection())
+        return selection;
+    if (!editor && cursor.document()->toPlainText() != source)
+        return std::nullopt;
+    selection.reversed = cursor.position() < cursor.anchor();
+    if (!cursor.hasComplexSelection()) {
+        selection.ranges.append(
+            {cursor.selectionStart(), cursor.selectionEnd() - cursor.selectionStart()});
+        return selection;
+    }
+
+    // A rectangular table selection is not a contiguous interval in plain text.
+    const auto* table = cursor.currentTable();
+    if (!table)
+        return std::nullopt;
+    int row, rows, column, columns;
+    cursor.selectedTableCells(&row, &rows, &column, &columns);
+    for (int r = row; r < row + rows; ++r) {
+        for (int c = column; c < column + columns; ++c) {
+            const auto cell = table->cellAt(r, c);
+            if (!cell.isValid() || cell.row() != r || cell.column() != c)
+                continue;
+            const int length = cell.lastPosition() - cell.firstPosition();
+            if (length > 0)
+                selection.ranges.append({cell.firstPosition(), length});
+        }
+    }
+    if (selection.ranges.isEmpty())
+        return std::nullopt;
+    return selection;
+}
+
+void ScreenshotRecognitionWindow::clearDisjointSelection() {
+    if (m_disjointSelection.isEmpty())
+        return;
+    m_disjointSelection.clear();
+    m_textEditor->setExtraSelections({});
+}
+
+void ScreenshotRecognitionWindow::selectEditorText(QTextDocument* document,
+                                                   const ScreenshotOcrTextSelection& selection) {
+    if (!m_textEditor || m_stack->currentWidget() != m_textEditorContainer ||
+        m_textEditor->document() != document || selection.ranges.isEmpty())
+        return;
+    clearDisjointSelection();
+    if (selection.ranges.size() == 1) {
+        const auto range = selection.ranges.first();
+        const auto end = range.start + range.length;
+        QTextCursor cursor(document);
+        cursor.setPosition(selection.reversed ? end : range.start);
+        cursor.setPosition(selection.reversed ? range.start : end, QTextCursor::KeepAnchor);
+        m_textEditor->setTextCursor(cursor);
+        return;
+    }
+
+    // QTextEdit has only one native cursor. Keep box-selected ranges visible
+    // and available to Copy and subsequent commands until the next user edit.
+    QList<QTextEdit::ExtraSelection> highlights;
+    for (const auto range : selection.ranges) {
+        QTextEdit::ExtraSelection highlight;
+        highlight.cursor = QTextCursor(document);
+        highlight.cursor.setPosition(range.start);
+        highlight.cursor.setPosition(range.start + range.length, QTextCursor::KeepAnchor);
+        highlight.format.setBackground(m_textEditor->palette().highlight());
+        highlight.format.setForeground(m_textEditor->palette().highlightedText());
+        highlights.append(highlight);
+    }
+    m_disjointSelection = selection.ranges;
+    m_textEditor->setExtraSelections(highlights);
+}
+
 void ScreenshotRecognitionWindow::setTextSelectionFocusPreserver(
     std::function<bool(QWidget*)> predicate) {
     m_textSelectionFocusPreserver = std::move(predicate);
@@ -1056,6 +1147,16 @@ std::unique_ptr<QMimeData> ScreenshotRecognitionWindow::textSelectionClipboardMi
         return m_conversionView->clipboardMimeData();
 #endif
     if (m_textEditor && m_stack->currentWidget() == m_textEditorContainer) {
+        if (!m_disjointSelection.isEmpty()) {
+            const auto text = m_textEditor->toPlainText();
+            QStringList parts;
+            parts.reserve(m_disjointSelection.size());
+            for (const auto range : m_disjointSelection)
+                parts.append(text.mid(range.start, range.length));
+            auto mime = std::make_unique<QMimeData>();
+            mime->setText(parts.join(u'\n'));
+            return mime;
+        }
         const auto cursor = m_textEditor->textCursor();
         if (!cursor.hasSelection())
             return {};
@@ -1567,6 +1668,12 @@ void ScreenshotRecognitionWindow::showTextEditorWithOwner(
         editorLayout->setContentsMargins(0, 0, 0, 0);
         auto* editor = new adqt::widgets::AdTextEdit(m_textEditorContainer);
         m_textEditor = editor;
+        connect(editor, &QTextEdit::selectionChanged, this,
+                &ScreenshotRecognitionWindow::clearDisjointSelection);
+        connect(editor, &QTextEdit::cursorPositionChanged, this,
+                &ScreenshotRecognitionWindow::clearDisjointSelection);
+        connect(editor, &QTextEdit::textChanged, this,
+                &ScreenshotRecognitionWindow::clearDisjointSelection);
         m_textEditor->setObjectName(QStringLiteral("screenshotOcrEditor"));
         editor->setHeightMode(adqt::widgets::AdTextEdit::HeightMode::FixedGeometry);
         editor->setVariant(adqt::widgets::AdTextEdit::Variant::Borderless);
@@ -1606,6 +1713,7 @@ void ScreenshotRecognitionWindow::showTextEditorWithOwner(
                     showTextEditorContextMenu(m_textEditor->viewport()->mapToGlobal(position));
                 });
     }
+    clearDisjointSelection();
     const QPointer<QTextEdit> editor(m_textEditor);
     {
         const bool previouslyBlocked = editor->blockSignals(true);
@@ -1726,6 +1834,10 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
             return false;
         }
         QWidget* focus = context.focusWidget;
+        // Extra selections have no native Copy handler. An embedded editor shares
+        // its host's shortcut scope, so only claim Copy while this editor has focus.
+        if (!m_disjointSelection.isEmpty())
+            return context.scopeWindow == window() && focusInside(m_textEditor, focus);
         if (m_conversionView || m_recognizedDocument) {
             return context.scopeWindow == window() && focusInside(this, focus);
         }
@@ -1821,8 +1933,9 @@ void ScreenshotRecognitionWindow::registerWindowShortcuts() {
             return true;
         }
 #endif
-        // A selection in a rendered preview uses its own clipboard format.
-        const bool preview = (m_recognizedDocument && m_textEditor->textCursor().hasSelection())
+        // Copying selected text must leave the capture open.
+        const bool preview = !m_disjointSelection.isEmpty() ||
+                             (m_recognizedDocument && m_textEditor->textCursor().hasSelection())
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
                              || (m_conversionView && m_conversionView->hasTextSelection())
 #endif
@@ -1866,6 +1979,7 @@ void ScreenshotRecognitionWindow::hideTextEditor() {
     if (m_textEditor == nullptr) {
         return;
     }
+    clearDisjointSelection();
     // Detaching the document can emit textChanged with an empty editor. This is
     // teardown, not a user edit, so do not forward it to the OCR draft cache.
     {
@@ -2155,7 +2269,7 @@ std::unique_ptr<QMimeData> ScreenshotRecognitionWindow::previewClipboardMimeData
 #endif
     if (auto selected = textSelectionClipboardMimeData()) {
         if (m_textEditor && m_stack->currentWidget() == m_textEditorContainer &&
-            !m_recognizedDocument
+            !m_recognizedDocument && m_disjointSelection.isEmpty()
 #if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
             && !m_latexDocument
 #endif
@@ -2315,7 +2429,8 @@ void ScreenshotRecognitionWindow::populateTextEditorContextMenu(
     const bool translationCopy = translationCopyActive();
     if (!lifetime || !commandAttachmentMatches(owner, token))
         return;
-    copy->setEnabled(hasSelection || (translationCopy && !m_textEditor->document()->isEmpty()));
+    copy->setEnabled(hasSelection || !m_disjointSelection.isEmpty() ||
+                     (translationCopy && !m_textEditor->document()->isEmpty()));
     cut->setEnabled(writable && hasSelection);
     paste->setEnabled(writable && m_textEditor->canPaste());
     remove->setEnabled(writable && hasSelection);
@@ -2343,10 +2458,14 @@ void ScreenshotRecognitionWindow::populateTextEditorContextMenu(
 
 void ScreenshotRecognitionWindow::focusOutEvent(QFocusEvent* event) {
     cancelLineBoxSelection();
-    const bool preserve = m_textSelectionFocusPreserver &&
-                          (m_textSelectionFocusPreserver(QApplication::focusWidget()) ||
-                           m_textSelectionFocusPreserver(QApplication::activePopupWidget()) ||
-                           m_textSelectionFocusPreserver(QApplication::activeWindow()));
+    const auto preservesSelection = [this](QWidget* widget) {
+        return (m_textSelectionFocusPreserver && m_textSelectionFocusPreserver(widget)) ||
+               (m_sessionCallbacks.ownsTextFormattingPopup &&
+                m_sessionCallbacks.ownsTextFormattingPopup(widget));
+    };
+    const bool preserve = preservesSelection(QApplication::focusWidget()) ||
+                          preservesSelection(QApplication::activePopupWidget()) ||
+                          preservesSelection(QApplication::activeWindow());
     if (m_ocrPresentation != nullptr && event->reason() != Qt::PopupFocusReason && !preserve) {
         m_textSelectionPointerActive = false;
         const quint64 previousRevision = m_ocrPresentation->selectionRevision();
@@ -2537,6 +2656,10 @@ bool ScreenshotRecognitionWindow::forwardFormattedTextPointerEvent(QObject* watc
 }
 
 bool ScreenshotRecognitionWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (!m_disjointSelection.isEmpty() && event && event->type() == QEvent::MouseButtonPress &&
+        watched == m_textEditor->viewport() &&
+        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+        clearDisjointSelection();
     // Text history follows the editor's native layout, including in embedded OCR windows.
     if (watched == m_textEditor && event &&
         (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) &&

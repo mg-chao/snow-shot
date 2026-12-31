@@ -16,8 +16,16 @@
             <translation>保留換行</translation>
         </message>
         <message>
+            <source>Lowercase</source>
+            <translation>小寫</translation>
+        </message>
+        <message>
             <source>None</source>
             <translation>無</translation>
+        </message>
+        <message>
+            <source>Quick conversion</source>
+            <translation>快速轉換</translation>
         </message>
         <message>
             <source>Remove line breaks</source>
@@ -26,6 +34,14 @@
         <message>
             <source>Smart typesetting</source>
             <translation>智慧排版</translation>
+        </message>
+        <message>
+            <source>Title case</source>
+            <translation>每個單字首字母大寫</translation>
+        </message>
+        <message>
+            <source>Uppercase</source>
+            <translation>大寫</translation>
         </message>
     </context>
     <context>
@@ -238,6 +254,10 @@
         <message>
             <source>Recognizing text</source>
             <translation>正在辨識文字</translation>
+        </message>
+        <message>
+            <source>Select the text again in the editor to change its case</source>
+            <translation>請在編輯器中重新選取要轉換大小寫的文字</translation>
         </message>
         <message>
             <source>Snow Shot's visual understanding model is unavailable. Choose another model or retry</source>

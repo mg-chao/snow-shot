@@ -2506,6 +2506,16 @@ void documentWorkflows() {
     require(edited.ok &&
                 edited.result.value(QStringLiteral("recognition_revision")).toInteger() == 2,
             "recognition edits have independent optimistic revision");
+    const auto unavailable = call(QStringLiteral("document_edit_recognition"),
+                                  {{QStringLiteral("expected_recognition_revision"), 2},
+                                   {QStringLiteral("action"), QStringLiteral("format")},
+                                   {QStringLiteral("value"), QStringLiteral("smart")}});
+    const auto afterRejection = call(QStringLiteral("document_recognition_state"));
+    require(
+        unavailable.errorCode == QStringLiteral("action_unavailable") && afterRejection.ok &&
+            afterRejection.result.value(QStringLiteral("recognition_revision")).toInteger() == 2 &&
+            afterRejection.result.value(QStringLiteral("text")) == QStringLiteral("Edited result"),
+        "unavailable smart formatting preserves the edited text and recognition revision");
     require(call(QStringLiteral("document_edit_recognition"),
                  {{QStringLiteral("expected_recognition_revision"), 1},
                   {QStringLiteral("action"), QStringLiteral("reset_text")}})

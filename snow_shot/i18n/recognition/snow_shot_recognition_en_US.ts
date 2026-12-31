@@ -16,8 +16,16 @@
             <translation>Keep line breaks</translation>
         </message>
         <message>
+            <source>Lowercase</source>
+            <translation>Lowercase</translation>
+        </message>
+        <message>
             <source>None</source>
             <translation>None</translation>
+        </message>
+        <message>
+            <source>Quick conversion</source>
+            <translation>Quick conversion</translation>
         </message>
         <message>
             <source>Remove line breaks</source>
@@ -26,6 +34,14 @@
         <message>
             <source>Smart typesetting</source>
             <translation>Smart typesetting</translation>
+        </message>
+        <message>
+            <source>Title case</source>
+            <translation>Title case</translation>
+        </message>
+        <message>
+            <source>Uppercase</source>
+            <translation>Uppercase</translation>
         </message>
     </context>
     <context>
@@ -238,6 +254,10 @@
         <message>
             <source>Recognizing text</source>
             <translation>Recognizing text</translation>
+        </message>
+        <message>
+            <source>Select the text again in the editor to change its case</source>
+            <translation>Select the text again in the editor to change its case</translation>
         </message>
         <message>
             <source>Snow Shot's visual understanding model is unavailable. Choose another model or retry</source>

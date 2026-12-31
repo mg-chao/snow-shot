@@ -166,6 +166,7 @@ class ScreenshotRecognitionWindow final : public QWidget {
             copy{};
         std::function<void()> cancelCopy{};
         ScreenshotOcrTextLayer::TextColorChanged textColorChanged{};
+        std::function<bool(QWidget*)> ownsTextFormattingPopup{};
     };
     [[nodiscard]] AttachmentToken attachSession(QObject* owner, SessionCallbacks callbacks);
     [[nodiscard]] bool ownsAttachment(const QObject* owner, AttachmentToken token) const;
@@ -185,6 +186,11 @@ class ScreenshotRecognitionWindow final : public QWidget {
     [[nodiscard]] bool textSelectionActive() const;
     [[nodiscard]] ScreenshotTextSelectionSnapshot textSelectionSnapshot(
         TextSelectionSnapshotMode mode = TextSelectionSnapshotMode::WithGeometry) const;
+    // A null editor requests source coordinates from the visible preview.
+    // Missing means there was a selection but it could not be represented safely.
+    [[nodiscard]] std::optional<ScreenshotOcrTextSelection>
+    textSelectionForEdit(const QTextDocument* editor, const QString& source) const;
+    void selectEditorText(QTextDocument* document, const ScreenshotOcrTextSelection& selection);
     void setTextSelectionFocusPreserver(std::function<bool(QWidget*)> predicate);
     // Only the active result page contributes a selection; no selection returns null.
     [[nodiscard]] std::unique_ptr<QMimeData> textSelectionClipboardMimeData() const;
@@ -345,6 +351,8 @@ class ScreenshotRecognitionWindow final : public QWidget {
     ScreenshotOcrTextLayer* m_textLayer = nullptr;
     QWidget* m_textEditorContainer = nullptr;
     QTextEdit* m_textEditor = nullptr;
+    void clearDisjointSelection();
+    QVector<ScreenshotOcrTextRange> m_disjointSelection;
     bool m_textEditorEditingEnabled = true;
     bool m_textEditorStreaming = false;
     QPointer<QObject> m_sessionOwner;

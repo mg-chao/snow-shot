@@ -82,8 +82,7 @@ ScreenshotRecognitionSessionController::CopyJob::snapshot(Session& owner,
             entry->editingSession) {
             const auto& editor = entry->editingSession;
             const auto& formatting = owner.m_pendingFormatting;
-            if (formatting && formatting->editor.lock() == editor &&
-                formatting->revision == editor->document()->revision())
+            if (formatting && formatting->matches(editor))
                 input.source = PendingDraft{editor};
             else
                 input.source = Draft{editor->text()};

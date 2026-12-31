@@ -1,6 +1,8 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTOCRPRESENTATION_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTOCRPRESENTATION_H
 
+#include "snow_shot/presentation/screenshotocrtextedit.h"
+
 #include <QHash>
 #include <QColor>
 #include <QFont>
@@ -98,15 +100,6 @@ struct ScreenshotOcrTextPosition {
 [[nodiscard]] QColor screenshotOcrContrastingTextColor(const QColor& background,
                                                        const QColor& source = {});
 
-struct ScreenshotOcrTextRange {
-    int start = 0;
-    int length = 0;
-
-    [[nodiscard]] bool empty() const {
-        return length <= 0;
-    }
-};
-
 enum class ScreenshotOcrLineSelectionPreview { None, Select, Deselect };
 
 class ScreenshotOcrPresentation;
@@ -175,6 +168,10 @@ class ScreenshotOcrPresentation final {
     [[nodiscard]] QString selectedText() const;
     [[nodiscard]] bool lineSelected(int lineIndex) const;
     [[nodiscard]] ScreenshotOcrTextRange textSelectionForLine(int lineIndex) const;
+    // Map committed preview positions to the newline-separated source. A stale
+    // presentation must never turn a failed mapping into a whole-document edit.
+    [[nodiscard]] std::optional<ScreenshotOcrTextSelection>
+    textSelectionIn(QStringView source) const;
     [[nodiscard]] bool lineBoxSelectionActive() const;
     [[nodiscard]] bool hasBoxSelectableText(const QRectF& visibleRect, bool translatedOnly);
     [[nodiscard]] QRectF lineBoxSelectionRect() const;

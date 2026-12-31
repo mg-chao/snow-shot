@@ -1536,6 +1536,11 @@ void ImageEditingWindow::Impl::bindRecognition() {
     SESSION_ACTION(textSettingsRequested, openTranslationSettings);
     SESSION_ACTION(textTranslationServicesRequested, requestTextTranslationServices);
 #undef SESSION_ACTION
+    QObject::connect(palette, &ScreenshotToolPalette::textCaseConversionRequested, &q,
+                     [this](snow_shot::OcrCaseConversion conversion) {
+                         if (session)
+                             session->convertTextCase(conversion);
+                     });
 #define SESSION_VALUE(signal, method)                                                              \
     QObject::connect(palette, &ScreenshotToolPalette::signal, &q, [this](const QString& value) {   \
         if (session)                                                                               \

@@ -456,6 +456,10 @@ void ScreenshotOcrController::resetTextEditing() {
     m_session->resetTextEditing();
 }
 
+void ScreenshotOcrController::convertTextCase(snow_shot::OcrCaseConversion conversion) {
+    m_session->convertTextCase(conversion);
+}
+
 void ScreenshotOcrController::applyTextFormatting(const QString& value) {
     m_session->applyTextFormatting(value);
 }

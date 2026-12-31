@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTRECOGNITIONSESSIONCONTROLLER_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTRECOGNITIONSESSIONCONTROLLER_H
 
+#include "snow_shot/presentation/screenshotocrtextedit.h"
 #include "snow_shot/presentation/screenshotrecognitioncopy.h"
 #include "snow_shot/presentation/screenshotrecognitionmode.h"
 #include "snow_shot/network/snowshotapiclient.h"
@@ -88,6 +89,7 @@ struct ScreenshotRecognitionSessionActions {
     std::function<void(bool)> setRecognitionVisualState;
     std::function<void(int)> setActiveMode;
     std::function<void(const ScreenshotRecognitionTextState&)> setRecognitionTextState;
+    std::function<bool(QWidget*)> ownsTextFormattingPopup{};
     std::function<void(const ScreenshotRecognitionTableState&)> setTableEditingState;
     std::function<void(const ScreenshotRecognitionProgress&)> setRecognitionProgress;
     std::function<void()> hideLoading;
@@ -228,6 +230,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void endTextTranslation();
     void openTranslationSettings();
     void resetTextEditing();
+    void convertTextCase(snow_shot::OcrCaseConversion conversion);
     void applyTextFormatting(const QString& value);
     void applyTextPunctuation(const QString& value);
     bool applyTextRecognitionModel(const QString& value, bool translate);
@@ -311,15 +314,20 @@ class ScreenshotRecognitionSessionController final : public QObject {
         QRectF canvasRect;
         QVector<QPolygonF> quads;
         std::shared_ptr<ScreenshotOcrPresentation> result;
+        QVector<ScreenshotOcrTextSlice> textSlices;
         ScreenshotOcrRecognitionPort::RequestToken token = 0;
         QVector<std::function<void(std::shared_ptr<ScreenshotOcrPresentation>)>> waiting;
     };
     QHash<QString, std::shared_ptr<ParagraphPreparation>> m_paragraphPreparations;
-    // Grouping is shared with translation. Only one formatter can own a draft revision.
+    // Grouping is shared with translation. Only one formatter owns a baseline revision.
     struct PendingFormatting {
         quint64 generation;
-        int revision;
+        quint64 baselineRevision;
         std::weak_ptr<ScreenshotOcrTextEditingSession> editor;
+        std::optional<QString> initialPunctuation;
+
+        [[nodiscard]] bool
+        matches(const std::shared_ptr<ScreenshotOcrTextEditingSession>& session) const;
     };
     std::optional<PendingFormatting> m_pendingFormatting;
     quint64 m_formattingGeneration = 0;
@@ -473,6 +481,12 @@ class ScreenshotRecognitionSessionController final : public QObject {
         return entry.editingSession;
     }
 
+    enum class EditEntry { ApplyDefaults, PreserveDraft };
+    void openTextEditor(EditEntry entry);
+    [[nodiscard]] std::shared_ptr<ScreenshotOcrTextEditingSession> editableTextSession() const;
+    [[nodiscard]] bool canTypesetText() const;
+    template <typename Command>
+    bool runEditorCommand(std::shared_ptr<ScreenshotOcrTextEditingSession> editor, Command command);
     void startTextRecognition(ScreenshotOcrRequestPriority priority);
     [[nodiscard]] bool canChangeTextRecognitionModel() const;
     void cancelTextModelRefresh();
