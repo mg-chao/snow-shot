@@ -186,7 +186,8 @@ class ApplicationStorage final : public QObject {
             emit pinnedWindowDeleteRequested(ids);
     }
     bool requestCaptureHistoryClear();
-    [[nodiscard]] std::shared_future<StorageResult> requestCaptureHistoryClearAsync();
+    [[nodiscard]] std::shared_future<StorageResult>
+    requestCaptureHistoryClearAsync(std::optional<quint64> expectedRevision = std::nullopt);
 
     void requestStorageUsageRefresh();
     // Rescans only when the cached usage snapshot is older than the freshness

@@ -13,10 +13,6 @@
 #include <optional>
 
 namespace snow_shot::storage {
-struct CaptureHistorySnapshot {
-    quint64 revision = 0;
-    QVector<CaptureHistoryRecord> records;
-};
 enum class CaptureHistoryOperation {
     IndexRead,
     IndexWrite,
@@ -92,11 +88,13 @@ class CaptureHistoryRepository {
         return {};
     }
     virtual void reportReadFailure(const CaptureHistoryRecord& record, const QString& reason) = 0;
+    [[nodiscard]] virtual std::shared_future<StorageResult> toggleFavorite(const QString& id) = 0;
     [[nodiscard]] virtual std::shared_future<StorageResult> remove(const QString& id) = 0;
     [[nodiscard]] virtual std::shared_future<StorageResult> removeMany(QVector<QString> ids) = 0;
     [[nodiscard]] virtual std::shared_future<StorageResult>
     updatePolicy(CaptureHistoryPolicy policy) = 0;
-    [[nodiscard]] virtual std::shared_future<StorageResult> requestClear() = 0;
+    [[nodiscard]] virtual std::shared_future<StorageResult>
+    requestClear(std::optional<quint64> expectedRevision = std::nullopt) = 0;
     virtual void drain() = 0;
     virtual void requestExpiryCleanup() {}
     virtual void suspendWrites(bool) {}

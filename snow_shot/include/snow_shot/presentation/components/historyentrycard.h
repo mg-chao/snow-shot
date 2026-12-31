@@ -38,6 +38,7 @@ class HistoryEntryCard : public HistoryEntryDragFrame {
     void updateBackgroundStyle();
 
   protected:
+    void setTitleAction(adqt::widgets::AdButton* button);
     void mousePressEvent(QMouseEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
@@ -48,6 +49,8 @@ class HistoryEntryCard : public HistoryEntryDragFrame {
 
     QBoxLayout* m_layout = nullptr;
     QWidget* m_details = nullptr;
+    QHBoxLayout* m_titleRow = nullptr;
+    adqt::widgets::AdButton* m_titleAction = nullptr;
     adqt::widgets::AdCheckbox* m_selectionCheckbox = nullptr;
     QLabel* m_sourceLabel = nullptr;
     QLabel* m_summaryLabel = nullptr;

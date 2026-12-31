@@ -227,6 +227,9 @@ void validationWorkersRetireAndRestart() {
             return {};
         }
         void reportReadFailure(const storage::CaptureHistoryRecord&, const QString&) override {}
+        std::shared_future<storage::StorageResult> toggleFavorite(const QString&) override {
+            return ready();
+        }
         std::shared_future<storage::StorageResult> remove(const QString&) override {
             return ready();
         }
@@ -237,7 +240,7 @@ void validationWorkersRetireAndRestart() {
         updatePolicy(storage::CaptureHistoryPolicy) override {
             return ready();
         }
-        std::shared_future<storage::StorageResult> requestClear() override {
+        std::shared_future<storage::StorageResult> requestClear(std::optional<quint64>) override {
             return ready();
         }
         void drain() override {}
@@ -536,6 +539,57 @@ void historyNavigationSurvivesIdlePublication(const QString& root, int maximumEn
                 selection.regionAt(QPoint(8, 8)) == inner &&
                 selection.regionAt(QPoint(1, 1)) == outer,
             "returning from history must restore individually editable live regions");
+}
+
+void explicitNavigationRetriesUnreadableFavorites(const QString& root) {
+    auto repository = storage::makeCaptureHistoryRepository(root);
+    HistoryMetadataFixture fixture;
+    ScreenshotHistoryService history(fixture.context(), *repository);
+    const QImage older = fixture.displays.displayAt(0).image;
+    const QImage favorite = solidImage(older.size(), qRgb(40, 50, 60));
+    const QImage live = solidImage(older.size(), qRgb(70, 80, 90));
+    const auto save = [&](const QImage& image, const QDateTime& created) {
+        fixture.displays.displayAt(0).image = image;
+        auto entry = takeSnapshot(history.snapshotCurrent(true), "favorite snapshot failed");
+        entry.createdUtc = created;
+        const auto id = entry.id;
+        history.commit(std::move(entry));
+        return id;
+    };
+    const auto now = QDateTime::currentDateTimeUtc();
+    save(older, now.addSecs(-1));
+    const auto id = save(favorite, now);
+    history.drainPendingWrites();
+    require(repository->toggleFavorite(id).get().success, "could not favorite the newer record");
+    fixture.displays.displayAt(0).image = live;
+
+    const auto canvas =
+        QDir(historyDirectory(root).filePath(id)).filePath(QStringLiteral("canvas_history.json"));
+    const auto offline = canvas + QStringLiteral(".offline");
+    require(QFile::rename(canvas, offline), "could not take the favorite canvas offline");
+    require(history.navigateToRecord(id), "could not start loading the favorite");
+    waitForNavigation(history, "unavailable favorite navigation timed out");
+    repository->drain();
+    require(repository->records().size() == 2 &&
+                equalPixels(fixture.displays.displayAt(0).image, live),
+            "a failed edit should retain the favorite and leave the live image intact");
+    require(history.navigatePrevious(), "an unreadable favorite blocked the older record");
+    waitForNavigation(history, "older record navigation timed out");
+    require(equalPixels(fixture.displays.displayAt(0).image, older),
+            "sequential navigation should skip the unreadable favorite");
+    require(history.navigateNext() && equalPixels(fixture.displays.displayAt(0).image, live),
+            "returning to the live image should skip the unreadable favorite");
+
+    require(QFile::rename(offline, canvas), "could not restore the favorite canvas");
+    require(history.navigateToRecord(id), "an explicit edit should retry the restored favorite");
+    waitForNavigation(history, "restored favorite navigation timed out");
+    require(equalPixels(fixture.displays.displayAt(0).image, favorite),
+            "editing the restored favorite should load its original image");
+    require(history.navigateNext() && history.navigatePrevious(),
+            "the recovered favorite should rejoin sequential navigation");
+    waitForNavigation(history, "recovered favorite navigation timed out");
+    require(equalPixels(fixture.displays.displayAt(0).image, favorite),
+            "sequential navigation skipped the recovered favorite");
 }
 
 void storageClearPreservesHistoryLiveEndpoint() {
@@ -9052,6 +9106,8 @@ int main(int argc, char** argv) {
             root.filePath(QStringLiteral("metadata-navigation-pruned")), 1);
         historyNavigationSurvivesIdlePublication(
             root.filePath(QStringLiteral("metadata-navigation-retained")), 3);
+        explicitNavigationRetriesUnreadableFavorites(
+            root.filePath(QStringLiteral("favorite-retry")));
         storageClearPreservesHistoryLiveEndpoint();
         removedHistoryRecordRemainsADetachedSnapshot();
     };

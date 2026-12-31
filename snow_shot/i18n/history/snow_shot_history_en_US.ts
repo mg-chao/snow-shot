@@ -58,10 +58,6 @@
             <translation>%1 x %2 px  ·  %3 display(s)</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>Cancel</translation>
-        </message>
-        <message>
             <source>Copy</source>
             <translation>Copy</translation>
         </message>
@@ -162,10 +158,6 @@
             <translation>Stitch images</translation>
         </message>
         <message>
-            <source>This action cannot be undone</source>
-            <translation>This action cannot be undone</translation>
-        </message>
-        <message>
             <source>This screenshot cannot be pinned</source>
             <translation>This screenshot cannot be pinned</translation>
         </message>
@@ -200,6 +192,10 @@
     <context>
         <name>HistoryView</name>
         <message>
+            <source>Add to Favorites</source>
+            <translation>Add to Favorites</translation>
+        </message>
+        <message>
             <source>Grid</source>
             <translation>Grid</translation>
         </message>
@@ -210,6 +206,10 @@
         <message>
             <source>Preview</source>
             <translation>Preview</translation>
+        </message>
+        <message>
+            <source>Remove from Favorites</source>
+            <translation>Remove from Favorites</translation>
         </message>
         <message>
             <source>Select entry from %1</source>
@@ -1852,6 +1852,10 @@ Files:
         </translation>
         </message>
         <message>
+            <source>All</source>
+            <translation>All</translation>
+        </message>
+        <message>
             <source>All sources</source>
             <translation>All sources</translation>
         </message>
@@ -1872,12 +1876,28 @@ Files:
             <translation>Change the source or date range to see more history</translation>
         </message>
         <message>
+            <source>Choose All to see more screenshots and add favorites</source>
+            <translation>Choose All to see more screenshots and add favorites</translation>
+        </message>
+        <message>
             <source>Copied or pinned screenshots will appear here</source>
             <translation>Copied or pinned screenshots will appear here</translation>
         </message>
         <message>
             <source>Copy to clipboard</source>
             <translation>Copy to clipboard</translation>
+        </message>
+        <message>
+            <source>Could not clear screenshot history</source>
+            <translation>Could not clear screenshot history</translation>
+        </message>
+        <message>
+            <source>Could not delete the selected screenshots</source>
+            <translation>Could not delete the selected screenshots</translation>
+        </message>
+        <message>
+            <source>Could not update Favorites</source>
+            <translation>Could not update Favorites</translation>
         </message>
         <message>
             <source>Current monitor</source>
@@ -1921,6 +1941,14 @@ Files:
         <message>
             <source>End date</source>
             <translation>End date</translation>
+        </message>
+        <message>
+            <source>Favorites</source>
+            <translation>Favorites</translation>
+        </message>
+        <message>
+            <source>Filter by favorite status</source>
+            <translation>Filter by favorite status</translation>
         </message>
         <message>
             <source>Focused window</source>
@@ -1994,8 +2022,20 @@ Files:
             <translation>This action cannot be undone</translation>
         </message>
         <message>
+            <source>This favorite contains important content. Deleting it cannot be undone.</source>
+            <translation>This favorite contains important content. Deleting it cannot be undone.</translation>
+        </message>
+        <message>
             <source>This permanently removes every saved screenshot history entry</source>
             <translation>This permanently removes every saved screenshot history entry</translation>
+        </message>
+        <message>
+            <source>This selection includes favorites with important content. Deleting these entries cannot be undone.</source>
+            <translation>This selection includes favorites with important content. Deleting these entries cannot be undone.</translation>
+        </message>
+        <message>
+            <source>This will permanently delete all screenshots, including favorites with important content.</source>
+            <translation>This will permanently delete all screenshots, including favorites with important content.</translation>
         </message>
     </context>
     <context>

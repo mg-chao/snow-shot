@@ -62,14 +62,15 @@ inline QStringList actionOrder(const QMenu* menu) {
     return result;
 }
 
-inline void clickAt(QWidget* target, const QPoint& position) {
+inline void clickAt(QWidget* target, const QPoint& position,
+                    Qt::MouseButton button = Qt::LeftButton) {
     const QPoint global = target->mapToGlobal(position);
     auto* window = target->window()->windowHandle();
     const QPoint windowPosition = window->mapFromGlobal(global);
-    QMouseEvent press(QEvent::MouseButtonPress, windowPosition, global, Qt::LeftButton,
-                      Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent release(QEvent::MouseButtonRelease, windowPosition, global, Qt::LeftButton,
-                        Qt::NoButton, Qt::NoModifier);
+    QMouseEvent press(QEvent::MouseButtonPress, windowPosition, global, button, button,
+                      Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, windowPosition, global, button, Qt::NoButton,
+                        Qt::NoModifier);
     // Exercise the window-to-widget delivery path used for real clicks.
     QApplication::sendEvent(window, &press);
     QApplication::sendEvent(window, &release);
@@ -85,7 +86,7 @@ template <typename Require> void verifyMinimumTile(QWidget* tile, Require requir
             "the cover fills the tile and keeps the image proportions within it");
     require(checkbox && !checkbox->isChecked() && checkbox->size() == checkbox->sizeHint(),
             "the full selection checkbox fits on the extreme-aspect-ratio tile");
-    const QPoint padding(tile->width() - 8, 8);
+    const QPoint padding(tile->width() - 8, tile->height() - 8);
     clickAt(tile, padding);
     require(checkbox->isChecked(), "clicking the cover padding selects the entry");
     clickAt(tile, padding);
@@ -108,7 +109,7 @@ void verifyTileInput(QWidget* tile, const QString& prefix, Require require) {
     const auto disconnectClick =
         qScopeGuard([clickConnection] { QObject::disconnect(clickConnection); });
     const QPoint checkboxCenter = checkbox->geometry().center();
-    const QPoint local(tile->rect().right() - checkboxCenter.x(), checkboxCenter.y());
+    const QPoint local(tile->rect().right() - checkboxCenter.x(), tile->rect().center().y());
     const auto colors =
         snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().map;
     QEvent leaveTile(QEvent::Leave);
@@ -119,7 +120,7 @@ void verifyTileInput(QWidget* tile, const QString& prefix, Require require) {
     QApplication::sendEvent(tile, &enterTile);
     require(cover->semanticStyles().root.borderColor == colors.colorPrimaryBorderHover,
             "hovering a cover shows the primary hover border");
-    require(!tile->childAt(local), "the upper-right corner belongs to the cover's click area");
+    require(!tile->childAt(local), "the cover below the corner controls accepts clicks");
     clickAt(tile, local);
     require(checkbox->isChecked() && activationCount == 1,
             "clicking the cover selects the record through one checkbox activation");
@@ -228,8 +229,18 @@ template <typename Require> void verifyRows(QWidget& page, const QString& prefix
                     image->componentTokens().borderRadius.value_or(0) > 0,
                 "the rounded thumbnail occupies the whole card");
         require(checkbox && tile->rect().contains(checkbox->geometry()) &&
-                    checkbox->x() == checkbox->y() && !tile->findChild<adqt::widgets::AdButton*>(),
-                "the checkbox sits in the upper-left corner as the only overlay control");
+                    checkbox->x() == checkbox->y(),
+                "the checkbox sits in the upper-left corner");
+        const auto buttons = tile->findChildren<adqt::widgets::AdButton*>();
+        if (prefix == QStringLiteral("screenshotHistory")) {
+            require(buttons.size() == 1 &&
+                        buttons.first()->objectName() == prefix + QStringLiteral("Favorite") &&
+                        buttons.first()->y() == checkbox->y() &&
+                        buttons.first()->geometry().right() == tile->rect().right() - checkbox->x(),
+                    "the favorite button occupies the opposite corner");
+        } else {
+            require(buttons.isEmpty(), "pinned history keeps only the checkbox overlay");
+        }
         const QSize natural = image->naturalImageSize();
         if (!natural.isEmpty()) {
             using adqt::widgets::AdImage;

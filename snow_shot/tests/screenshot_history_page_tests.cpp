@@ -126,7 +126,10 @@ class MutableHistoryDataSource : public ScreenshotHistoryPageDataSource {
   public:
     using ScreenshotHistoryPageDataSource::ScreenshotHistoryPageDataSource;
 
-    QVector<storage::CaptureHistoryRecord> records() const override {
+    storage::CaptureHistorySnapshot snapshot() const override {
+        return {m_revision, m_records};
+    }
+    const QVector<storage::CaptureHistoryRecord>& records() const {
         return m_records;
     }
 
@@ -137,8 +140,16 @@ class MutableHistoryDataSource : public ScreenshotHistoryPageDataSource {
         return found != assets.cend() ? std::optional(*found) : std::nullopt;
     }
 
-    void remove(const QString& id) override {
-        removedIds.push_back(id);
+    void toggleFavorite(const QString& id) override {
+        for (auto& record : m_records) {
+            if (record.id == id) {
+                record.favorite = !record.favorite;
+                ++m_revision;
+                emit historyChanged();
+                return;
+            }
+        }
+        require(false, "favorite action must target an existing entry");
     }
     QVector<QString> removedIds;
     QStringList revealedIds;
@@ -147,7 +158,11 @@ class MutableHistoryDataSource : public ScreenshotHistoryPageDataSource {
         revealedIds.append(id);
         return revealSucceeds;
     }
-    bool requestRemoveMany(const QVector<QString>& ids) override {
+    bool requestRemove(const QVector<QString>& ids, quint64 revision) override {
+        if (revision != m_revision)
+            return false;
+        if (ids.size() == 1)
+            removedIds.append(ids.first());
         removedBatches.push_back(ids);
         return acceptRemoval;
     }
@@ -159,15 +174,21 @@ class MutableHistoryDataSource : public ScreenshotHistoryPageDataSource {
     QHash<QString, storage::CaptureHistoryAssetSet> assets;
     QVector<QVector<QString>> removedBatches;
     bool acceptRemoval = true;
-    bool requestClear() override {
+    int clearRequests = 0;
+    bool requestClear(quint64 revision) override {
+        if (revision != m_revision)
+            return false;
+        ++clearRequests;
         return true;
     }
 
     void setRecords(QVector<storage::CaptureHistoryRecord> records) {
+        ++m_revision;
         m_records = std::move(records);
     }
 
   private:
+    quint64 m_revision = 0;
     QVector<storage::CaptureHistoryRecord> m_records;
 };
 
@@ -205,19 +226,18 @@ void historyVirtualizesPage() {
     history_viewport_test::verifyPage(page, QStringLiteral("screenshotHistory"), expected, require);
 }
 
-void historySharesDeleteConfirmation() {
+void historyConfirmsEntryDeletionById() {
     MutableHistoryDataSource source;
-    source.setRecords(historyRecords(55));
+    auto records = historyRecords(55);
+    records[1].favorite = true;
+    source.setRecords(records);
     ScreenshotHistoryPageWidget page(&source, nullptr);
     page.resize(980, 640);
     page.show();
     page.setActive(true);
     history_sticky_test::settleLayout();
-    const auto confirmations = page.findChildren<adqt::widgets::AdPopconfirm*>(
-        QStringLiteral("screenshotHistoryEntryDeleteConfirm"));
-    require(confirmations.size() == 1, "history shares one entry confirmation across its cards");
-    auto* confirmation = confirmations.first();
     const auto open = [&](int index) {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         auto* row =
             page.findChild<QWidget*>(QStringLiteral("screenshotHistoryEntry-record-%1").arg(index));
         require(row, "confirmation fixture record is in the viewport");
@@ -226,32 +246,30 @@ void historySharesDeleteConfirmation() {
         more->click();
         flushEvents();
         auto* menu = row->findChild<adqt::widgets::AdContextMenu*>();
-        require(menu, "record menu exposes deletion");
-        activateMenuAction(menu, menu->actions().last());
-        history_sticky_test::settleLayout();
-        require(confirmation->isVisible() && confirmation->sourceWidget() == more,
-                "shared confirmation is anchored to the requested record");
+        require(menu && menu->isPopupVisible(), "record menu exposes deletion");
+        history_grid_test::trigger(menu, menu->actions().last());
+        auto* confirmation =
+            page.findChild<adqt::widgets::AdModal*>(QStringLiteral("screenshotHistoryDeleteModal"));
+        require(confirmation && confirmation->isOpen() &&
+                    confirmation->preset() == adqt::widgets::AdModal::Preset::Confirm,
+                "single deletion opens a confirmation modal");
+        require(confirmation->text().contains(QStringLiteral("important content")) ==
+                    records[index].favorite,
+                "single deletion warns only for favorites");
+        return confirmation;
     };
-    open(1);
-    confirmation->button(adqt::widgets::AdPopconfirm::StandardButton::Ok)->click();
+    open(1)->accept();
     history_sticky_test::settleLayout();
     require(source.removedIds == QVector<QString>{QStringLiteral("record-1")},
             "shared confirmation deletes exactly its current record");
-    open(0);
-    auto* scroll = page.findChild<adqt::widgets::AdScrollArea*>()->verticalScrollBar();
-    scroll->setValue(scroll->maximum());
+    open(0)->reject();
     history_sticky_test::settleLayout();
-    require(!confirmation->isVisible() && !confirmation->sourceWidget(),
-            "recycling a confirmation's anchor dismisses and detaches it");
-    QMetaObject::invokeMethod(confirmation, "accepted", Qt::DirectConnection);
-    require(source.removedIds.size() == 1,
-            "a retired confirmation cannot delete a recycled record");
-    scroll->setValue(0);
+    require(source.removedIds.size() == 1, "rejecting deletion preserves the record");
+    QPointer<adqt::widgets::AdModal> pending = open(0);
+    source.toggleFavorite(records[0].id);
     history_sticky_test::settleLayout();
-    open(1);
-    confirmation->button(adqt::widgets::AdPopconfirm::StandardButton::Cancel)->click();
-    QMetaObject::invokeMethod(confirmation, "accepted", Qt::DirectConnection);
-    require(source.removedIds.size() == 1, "rejecting shared deletion clears its pending record");
+    require((!pending || !pending->isOpen()) && source.removedIds.size() == 1,
+            "a newly starred record invalidates an earlier deletion prompt");
 }
 
 class SkinBackdrop final : public QWidget {
@@ -395,7 +413,9 @@ void historyThemeChangesDoNotRestyleTwice() {
 
 void historyRowsRespectSkinMask() {
     MutableHistoryDataSource source;
-    source.setRecords(historyRecords(2));
+    auto records = historyRecords(2);
+    records[0].favorite = true;
+    source.setRecords(records);
     SkinBackdrop backdrop;
     backdrop.resize(980, 640);
     ScreenshotHistoryPageWidget page(&source, &backdrop);
@@ -465,6 +485,177 @@ class PreviewHistoryDataSource final : public MutableHistoryDataSource {
         resultRequests.append({record.id, generation});
     }
 };
+
+void favoritesFollowTheEntryAcrossViewsAndFilters() {
+    using history_grid_test::clickAt;
+    using history_sticky_test::settleLayout;
+    using storage::HistoryViewMode;
+    const storage::InterfaceSettings settings;
+    const auto originalMode = settings.screenshotHistoryViewMode();
+    const auto originalSize = settings.screenshotHistoryPageSize();
+    const auto restore = qScopeGuard([&] {
+        settings.setScreenshotHistoryViewMode(originalMode);
+        settings.setScreenshotHistoryPageSize(originalSize);
+    });
+    settings.setScreenshotHistoryViewMode(HistoryViewMode::List);
+    settings.setScreenshotHistoryPageSize(10);
+    MutableHistoryDataSource source;
+    auto records = historyRecords(12);
+    records[1].favorite = true;
+    records[10].favorite = true;
+    records[10].createdUtc = records[0].createdUtc.addDays(-2);
+    source.setRecords(records);
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(980, 760);
+    page.show();
+    settleLayout();
+    const QString prefix = QStringLiteral("screenshotHistory");
+    const QString starName = prefix + QStringLiteral("Favorite");
+    auto* favorites =
+        page.findChild<adqt::widgets::AdSegmented*>(prefix + QStringLiteral("FavoriteFilter"));
+    auto* views = page.findChild<adqt::widgets::AdSegmented*>(prefix + QStringLiteral("ViewMode"));
+    auto* sources = page.findChild<adqt::widgets::AdSelect*>();
+    auto* dates = page.findChild<adqt::widgets::AdDateRangePicker*>();
+    auto* pages = page.findChild<adqt::widgets::AdPagination*>();
+    require(favorites && views && sources && dates && pages &&
+                favorites->optionLabel(0) == QStringLiteral("All") &&
+                favorites->optionLabel(1) == QStringLiteral("Favorites") &&
+                favorites->currentIndex() == 0 && favorites->geometry().right() < sources->x() &&
+                pages->total() == records.size(),
+            "All is the default segment to the left of the source filter");
+    auto* row = page.findChild<QFrame*>(prefix + QStringLiteral("Entry-record-0"));
+    require(row, "first list entry is visible");
+    auto* selection = row->findChild<adqt::widgets::AdCheckbox*>();
+    QPointer<adqt::widgets::AdButton> star = row->findChild<adqt::widgets::AdButton*>(starName);
+    require(star && selection && star->x() > selection->geometry().right() && !star->isChecked() &&
+                star->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
+                star->iconRef().isValid() &&
+                star->accessibleName() == QStringLiteral("Add to Favorites"),
+            "an unstarred entry has an accessible, borderless star beside the timestamp");
+    const auto* outline = star->iconRef().descriptor();
+    const auto buttonSize = star->size();
+    const auto assetsBefore = source.displayAssetRequests;
+    clickAt(star, star->rect().center());
+    settleLayout();
+    require(star && star->isChecked() && !selection->isChecked() && source.records()[0].favorite &&
+                star->iconRef().isValid() && star->iconRef().descriptor() != outline &&
+                star->toolTip() == QStringLiteral("Remove from Favorites") &&
+                source.displayAssetRequests == assetsBefore,
+            "starring an entry preserves its existing card, assets and selection");
+    clickAt(selection, selection->rect().center(), Qt::MiddleButton);
+    settleLayout();
+    require(star->isChecked() && !selection->isChecked(),
+            "checkbox stays outside the entry gesture");
+    clickAt(row, {3, 3}, Qt::MiddleButton);
+    settleLayout();
+    require(!star->isChecked() && !selection->isChecked(),
+            "middle-clicking list padding removes a star");
+    auto* summary = row->findChild<QLabel*>(prefix + QStringLiteral("EntrySummary"));
+    require(summary, "the card has a summary in its selectable details area");
+    clickAt(summary, summary->rect().center(), Qt::MiddleButton);
+    settleLayout();
+    require(star->isChecked() && !selection->isChecked(),
+            "middle-clicking the details area adds a star without selecting the row");
+
+    pages->setCurrentPage(2);
+    settleLayout();
+    favorites->setCurrentIndex(1);
+    settleLayout();
+    require(pages->currentPage() == 1 && pages->total() == 3,
+            "Favorites filters before pagination");
+    sources->setCurrentValues({QStringLiteral("clipboard")});
+    require(pages->total() == 2, "source filtering narrows favorites");
+    const QDate today = records[0].createdUtc.toLocalTime().date();
+    dates->setRange(today, today);
+    require(pages->total() == 1, "date filtering narrows favorites too");
+    views->setCurrentValue(QVariant::fromValue(HistoryViewMode::Grid));
+    settleLayout();
+    auto* tile = history_grid_test::tile(page, prefix, records[0].id);
+    require(tile, "the matching favorite follows the user to Grid");
+    star = tile->findChild<adqt::widgets::AdButton*>(starName);
+    selection = tile->findChild<adqt::widgets::AdCheckbox*>();
+    require(star && star->isChecked() && star->x() > tile->width() / 2 && star->y() < 10 &&
+                star->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
+                star->size() == buttonSize && selection &&
+                !selection->geometry().intersects(star->geometry()),
+            "Grid shows the same borderless star at the same size, clear of selection");
+    selection->click();
+    clickAt(tile, tile->rect().center(), Qt::MiddleButton);
+    settleLayout();
+    require(!source.records()[0].favorite && pages->total() == 0,
+            "removing the last matching favorite clears the results");
+    require(!page.findChild<adqt::widgets::AdButton*>(prefix + QStringLiteral("DeleteSelected"))
+                    ->isEnabled() &&
+                page.findChild<QLabel*>(prefix + QStringLiteral("SelectionSummary"))->text() ==
+                    QStringLiteral("Selected 0 items"),
+            "removing a favorite drops its hidden selection");
+    favorites->setCurrentIndex(0);
+    settleLayout();
+    tile = history_grid_test::tile(page, prefix, records[0].id);
+    require(tile, "removing a star keeps the original screenshot under All");
+    star = tile->findChild<adqt::widgets::AdButton*>(starName);
+    require(star && !star->isChecked(), "Grid updates the star after a filter change");
+    clickAt(star, star->rect().center());
+    settleLayout();
+    require(star && star->isChecked() &&
+                !tile->findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
+            "clicking the top-right star toggles the favorite without selecting the tile");
+}
+
+void favoriteDeletionChecksAllPages() {
+    using history_sticky_test::settleLayout;
+    const storage::InterfaceSettings settings;
+    const auto oldSize = settings.screenshotHistoryPageSize();
+    const auto restore = qScopeGuard([&] { settings.setScreenshotHistoryPageSize(oldSize); });
+    settings.setScreenshotHistoryPageSize(10);
+    MutableHistoryDataSource source;
+    auto records = historyRecords(11);
+    records[0].favorite = true;
+    source.setRecords(records);
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(1000, 800);
+    page.show();
+    settleLayout();
+    const QString prefix = QStringLiteral("screenshotHistory");
+    auto* selected =
+        page.findChild<adqt::widgets::AdButton*>(prefix + QStringLiteral("DeleteSelected"));
+    auto* popup = page.findChild<adqt::widgets::AdPopconfirm*>(
+        prefix + QStringLiteral("DeleteSelectedConfirm"));
+    const auto modal = [&] {
+        settleLayout();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        auto* dialog =
+            page.findChild<adqt::widgets::AdModal*>(prefix + QStringLiteral("DeleteModal"));
+        require(dialog && dialog->isOpen() &&
+                    dialog->text().contains(QStringLiteral("important content")) &&
+                    !popup->isVisible(),
+                "a favorite requires a single modal with an explicit warning");
+        return dialog;
+    };
+    const auto select = [&](int index) {
+        auto* row = page.findChild<QFrame*>(prefix + QStringLiteral("Entry-") + records[index].id);
+        require(row, "selection spans two pages");
+        row->findChild<adqt::widgets::AdCheckbox*>()->click();
+    };
+    select(0);
+    page.findChild<adqt::widgets::AdPagination*>()->setCurrentPage(2);
+    settleLayout();
+    select(10);
+    selected->click();
+    modal()->reject();
+    settleLayout();
+    require(source.removedBatches.isEmpty() && selected->isEnabled(),
+            "cancel preserves both selections");
+    selected->click();
+    modal()->accept();
+    settleLayout();
+    require(source.removedBatches == QVector<QVector<QString>>{{records[0].id, records[10].id}},
+            "confirming the mixed batch deletes only the two chosen records");
+    page.findChild<adqt::widgets::AdSelect*>()->setCurrentValues({QStringLiteral("pinned")});
+    page.findChild<adqt::widgets::AdButton*>(prefix + QStringLiteral("DeleteAll"))->click();
+    modal()->accept();
+    require(source.clearRequests == 1, "Delete all warns even when a filter hides the favorite");
+}
 
 void cardsDragSelectedRecords() {
     using namespace history_drag_test;
@@ -1008,17 +1199,28 @@ void entriesUseBordersAndSupportCrossPageSelection() {
     require(confirmation != nullptr &&
                 confirmation->text() == QStringLiteral("Delete 11 selected items?"),
             "bulk deletion confirmation must describe the complete cross-page selection");
-    QMetaObject::invokeMethod(confirmation, "rejected", Qt::DirectConnection);
-    require(dataSource.removedBatches.isEmpty(), "canceling bulk deletion must submit no batch");
+    deleteSelected->click();
+    flushEvents();
+    require(confirmation->isVisible(), "ordinary batches keep the popconfirm");
+    confirmation->button(adqt::widgets::AdPopconfirm::StandardButton::Cancel)->click();
+    // AdPopconfirm queues the close after dispatching the button action.
+    flushEvents();
+    require(!confirmation->isVisible() && dataSource.removedBatches.isEmpty(),
+            "canceling bulk deletion dismisses the prompt without submitting a batch");
     dataSource.acceptRemoval = false;
-    QMetaObject::invokeMethod(confirmation, "accepted", Qt::DirectConnection);
+    deleteSelected->click();
+    flushEvents();
+    require(confirmation->isVisible(), "the selection can be reviewed again after canceling");
+    confirmation->button(adqt::widgets::AdPopconfirm::StandardButton::Ok)->click();
     flushEvents();
     require(dataSource.removedBatches.size() == 1 && selectionBar->isVisible() &&
                 summary->text() == QStringLiteral("Selected 11 items"),
             "a synchronously rejected batch must preserve the complete selection");
     dataSource.removedBatches.clear();
     dataSource.acceptRemoval = true;
-    QMetaObject::invokeMethod(confirmation, "accepted", Qt::DirectConnection);
+    deleteSelected->click();
+    flushEvents();
+    confirmation->button(adqt::widgets::AdPopconfirm::StandardButton::Ok)->click();
     flushEvents();
     require(dataSource.removedBatches.size() == 1 && dataSource.removedBatches.first().size() == 11,
             "confirming bulk deletion must submit exactly one complete batch");
@@ -1782,10 +1984,7 @@ void moreMenuOffersPinStitchAndDelete() {
 
     auto* more = pinnableEntry->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotHistoryEntryMore"));
-    auto* confirmation = page.findChild<adqt::widgets::AdPopconfirm*>(
-        QStringLiteral("screenshotHistoryEntryDeleteConfirm"));
-    require(more != nullptr && more->text() == QStringLiteral("More") && more->isVisible() &&
-                confirmation != nullptr && confirmation->sourceWidget() == nullptr,
+    require(more != nullptr && more->text() == QStringLiteral("More") && more->isVisible(),
             "each history entry must replace Delete with a More button");
     require(pinnableEntry->findChild<adqt::widgets::AdContextMenu*>(
                 QStringLiteral("screenshotHistoryEntryMoreMenu")) == nullptr,
@@ -2009,12 +2208,11 @@ void moreMenuOffersPinStitchAndDelete() {
     activateMenuAction(menu, menu->actions().last());
     flushEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    adqt::widgets::AdButton* confirmDelete =
-        confirmation->button(adqt::widgets::AdPopconfirm::StandardButton::Ok);
-    require(confirmation->isVisible() && confirmation->sourceWidget() == more &&
-                confirmDelete != nullptr && !menu,
+    auto* confirmation =
+        page.findChild<adqt::widgets::AdModal*>(QStringLiteral("screenshotHistoryDeleteModal"));
+    require(confirmation && confirmation->isOpen() && !menu,
             "Delete must close the action menu and ask for confirmation");
-    confirmDelete->click();
+    confirmation->accept();
     flushEvents();
     require(dataSource.removedIds.size() == 1 &&
                 dataSource.removedIds.front() == QStringLiteral("record-0"),
@@ -2065,7 +2263,6 @@ void historyHoverMovementDoesNotRequireSelectionOrEnter() {
 void moreButtonClicksDoNotRequestDeletion() {
     MutableHistoryDataSource dataSource;
     dataSource.setRecords(historyRecords(1));
-    int confirmationOpenings = 0;
     ScreenshotHistoryPageWidget page(&dataSource, nullptr);
     page.resize(900, 720);
     page.show();
@@ -2073,21 +2270,17 @@ void moreButtonClicksDoNotRequestDeletion() {
     flushEvents();
     auto* more =
         page.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotHistoryEntryMore"));
-    auto* confirmation = page.findChild<adqt::widgets::AdPopconfirm*>(
-        QStringLiteral("screenshotHistoryEntryDeleteConfirm"));
-    require(more && confirmation, "the click regression needs More and its delete confirmation");
-    QObject::connect(confirmation, &adqt::widgets::AdPopconfirm::visibleChanged, &page,
-                     [&](bool visible) {
-                         if (visible)
-                             ++confirmationOpenings;
-                     });
+    require(more, "the click regression needs More");
+    const auto hasConfirmation = [&] {
+        return page.findChild<adqt::widgets::AdModal*>(
+                   QStringLiteral("screenshotHistoryDeleteModal")) != nullptr;
+    };
     const QPoint previousCursor = QCursor::pos();
     const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
     const QPoint local = more->rect().center();
     const QPoint global = more->mapToGlobal(local);
     QCursor::setPos(global);
     for (int cycle = 0; cycle < 3; ++cycle) {
-        // QAbstractButton::click() bypasses the popconfirm's input event filter.
         QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton,
                           Qt::NoModifier);
         QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton,
@@ -2095,8 +2288,7 @@ void moreButtonClicksDoNotRequestDeletion() {
         QApplication::sendEvent(more, &press);
         QApplication::sendEvent(more, &release);
         flushEvents();
-        require(!confirmation->isVisible() && confirmationOpenings == 0,
-                "clicking More must never open Delete confirmation");
+        require(!hasConfirmation(), "clicking More must never open Delete confirmation");
         QPointer<adqt::widgets::AdContextMenu> menu = page.findChild<adqt::widgets::AdContextMenu*>(
             QStringLiteral("screenshotHistoryEntryMoreMenu"));
         require(menu && menu->isPopupVisible(), "clicking More must open the action menu");
@@ -2110,7 +2302,7 @@ void moreButtonClicksDoNotRequestDeletion() {
         QApplication::sendEvent(more, &press);
         QApplication::sendEvent(more, &release);
         flushEvents();
-        require(!confirmation->isVisible() && confirmationOpenings == 0,
+        require(!hasConfirmation(),
                 "keyboard activation of More must never open Delete confirmation");
         auto* menu = page.findChild<adqt::widgets::AdContextMenu*>(
             QStringLiteral("screenshotHistoryEntryMoreMenu"));
@@ -2176,6 +2368,69 @@ void waitUntil(const std::function<bool()>& complete, const char* message) {
     require(complete(), message);
 }
 
+void screenshotListRetriesFailedThumbnailsOnRefresh() {
+    using adqt::widgets::AdImage;
+    using history_sticky_test::settleLayout;
+    const storage::InterfaceSettings settings;
+    const auto original = settings.screenshotHistoryViewMode();
+    const auto restore = qScopeGuard([&] { settings.setScreenshotHistoryViewMode(original); });
+    settings.setScreenshotHistoryViewMode(storage::HistoryViewMode::List);
+
+    QTemporaryDir dir;
+    QImage image(80, 40, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    MutableHistoryDataSource source;
+    auto records = historyRecords(2);
+    records.front().favorite = true;
+    for (auto& record : records) {
+        const auto path = dir.filePath(record.id + QStringLiteral(".png"));
+        if (!record.favorite)
+            require(image.save(path), "save the readable list thumbnail");
+        record.result = storage::CaptureHistoryResultRecord{image.size(), 100};
+        source.assets[record.id] = {
+            record.id,
+            storage::CaptureHistoryResultAsset{record.id, image.size(), QUrl::fromLocalFile(path)},
+            {}};
+    }
+    source.setRecords(records);
+    int successfulImageReloads = 0;
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(980, 850);
+    page.show();
+    settleLayout();
+    const auto thumbnail = [&](const QString& id) {
+        auto* row = page.findChild<QWidget*>(QStringLiteral("screenshotHistoryEntry-") + id);
+        require(row, "list thumbnail row is visible");
+        return row->findChild<AdImage*>(QStringLiteral("screenshotHistoryImage"));
+    };
+    QPointer<AdImage> missing = thumbnail(records.front().id);
+    QPointer<AdImage> ready = thumbnail(records.back().id);
+    require(missing && ready, "both list thumbnails are materialized");
+    waitUntil([&] { return source.readFailures > 0 && ready->naturalImageSize() == image.size(); },
+              "the favorite fails to load while the other thumbnail succeeds");
+    QObject::connect(ready, &AdImage::loadingChanged, &page, [&](bool loading) {
+        if (loading)
+            ++successfulImageReloads;
+    });
+    missing->repaint();
+    source.toggleFavorite(records.back().id);
+    settleLayout();
+    require(missing && missing->loadFailed() && !missing->loading() && source.readFailures == 1,
+            "repainting and favorite changes must not retry a missing thumbnail");
+
+    page.refresh();
+    waitUntil([&] { return source.readFailures >= 2; }, "refresh retries a missing thumbnail");
+    settleLayout();
+    require(missing && missing->loadFailed() && source.readFailures == 2,
+            "a failed refresh should stop after one attempt");
+    const auto url = source.assets.value(records.front().id).result->localFileUrl;
+    require(image.save(url.toLocalFile()), "restore the favorite thumbnail at its original URL");
+    page.refresh();
+    waitUntil([&] { return missing && missing->naturalImageSize() == image.size(); },
+              "refresh recovers the restored favorite thumbnail");
+    require(ready && successfulImageReloads == 0, "refresh should retain successful thumbnails");
+}
+
 void historyGridJustifiesRoundedRows() {
     using snow_shot::presentation::components::HistoryEntryLayout;
     const auto layout = HistoryEntryLayout::grid({1, 1, 1, 1}, 357, 4);
@@ -2235,8 +2490,13 @@ void screenshotGridKeepsExtremeImagesSelectable() {
             },
             "the extreme screenshot cover loads at its recorded natural size");
         history_sticky_test::settleLayout();
-        history_grid_test::verifyMinimumTile(
-            history_grid_test::tile(page, prefix, records[index].id), require);
+        auto* tile = history_grid_test::tile(page, prefix, records[index].id);
+        auto* star = tile->findChild<adqt::widgets::AdButton*>(prefix + QStringLiteral("Favorite"));
+        require(star && tile->rect().contains(star->geometry()) &&
+                    !star->geometry().intersects(
+                        tile->findChild<adqt::widgets::AdCheckbox*>()->geometry()),
+                "extreme tile aspect ratios leave room for both corner controls");
+        history_grid_test::verifyMinimumTile(tile, require);
     }
     history_grid_test::verifyRows(page, prefix, require);
 }
@@ -2296,6 +2556,10 @@ void screenshotGridRetriesOnlyInvalidCovers() {
     waitUntil([&] { return !source.requested.isEmpty(); }, "changed cover metadata starts a load");
     require(firstImage->loading() && source.requested == QVector<QString>{firstId},
             "only the changed cover is waiting for asynchronous assets");
+    source.toggleFavorite(firstId);
+    history_sticky_test::settleLayout();
+    require(firstImage->loading() && source.requested == QVector<QString>{firstId},
+            "changing favorite metadata does not restart a pending image load");
     source.requested.clear();
     source.holdAssetRequests = false;
     page.refresh();
@@ -2310,6 +2574,11 @@ void screenshotGridRetriesOnlyInvalidCovers() {
     from->setFocus(Qt::TabFocusReason);
     QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
     QApplication::sendEvent(from, &tab);
+    history_sticky_test::settleLayout();
+    auto* star =
+        first->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotHistoryFavorite"));
+    require(star && star->hasFocus(), "Tab reaches the star after its selection checkbox");
+    QApplication::sendEvent(star, &tab);
     history_sticky_test::settleLayout();
     require(to->hasFocus() &&
                 viewport->rect().contains(QRect(to->mapTo(viewport, QPoint()), to->size())),
@@ -2377,7 +2646,7 @@ void screenshotGridKeepsPageAndSelection() {
             "returning to List keeps the grid selection");
     views->setCurrentValue(QVariant::fromValue(HistoryViewMode::Grid));
     ScreenshotHistoryPageWidget reopened(&source, nullptr);
-    require(reopened.findChild<adqt::widgets::AdSegmented*>()
+    require(reopened.findChild<adqt::widgets::AdSegmented*>(prefix + QStringLiteral("ViewMode"))
                     ->currentValue()
                     .value<HistoryViewMode>() == HistoryViewMode::Grid,
             "recreated screenshot history restores Grid");
@@ -2553,9 +2822,11 @@ void screenshotGridSharesCoverAndActions() {
     require(source.resultRequests.size() == 1 &&
                 source.resultRequests.front().first == records[0].id,
             "Grid Copy uses the existing result request for the targeted screenshot");
+    source.toggleFavorite(records[0].id);
+    history_sticky_test::settleLayout();
     menu = open(0);
     auto* copy = menu->findChild<QAction*>(prefix + QStringLiteral("EntryCopy"));
-    require(copy && !copy->isEnabled(), "Copy is disabled while its request is pending");
+    require(copy && !copy->isEnabled(), "changing a star keeps the pending Copy request active");
     emit source.resultImageReady(source.resultRequests.front().second, {records[0].id, {}});
     require(copy->isEnabled(), "open grid menu reflects the completed Copy request");
     menu->dismissPopup();
@@ -2568,10 +2839,11 @@ void screenshotGridSharesCoverAndActions() {
     history_sticky_test::settleLayout();
 
     const auto confirmDelete = [&] {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         auto* actions = open(1);
         history_grid_test::trigger(actions, actions->actions().last());
         auto* modal =
-            page.findChild<adqt::widgets::AdModal*>(prefix + QStringLiteral("GridDeleteConfirm"));
+            page.findChild<adqt::widgets::AdModal*>(prefix + QStringLiteral("DeleteModal"));
         require(modal && modal->isOpen() &&
                     modal->preset() == adqt::widgets::AdModal::Preset::Confirm &&
                     source.removedIds.isEmpty(),
@@ -2689,6 +2961,14 @@ void historyCopiesPreservePositionAndAppearance() {
             auto* entry = page.findChild<QWidget*>(
                 QStringLiteral("screenshotHistoryEntry-%1").arg(published.record.id));
             require(entry != nullptr, "published history entry is unavailable");
+            QPointer<adqt::widgets::AdButton> favorite = entry->findChild<adqt::widgets::AdButton*>(
+                QStringLiteral("screenshotHistoryFavorite"));
+            require(favorite && !favorite->isChecked(), "a new screenshot starts unstarred");
+            favorite->click();
+            waitUntil([&] { return favorite && favorite->isChecked(); },
+                      "the repository acknowledges the star on the existing card");
+            require(repository.records().first().favorite,
+                    "a saved favorite is visible to other history readers");
             auto* copy = entry->findChild<adqt::widgets::AdButton*>(
                 QStringLiteral("screenshotHistoryEntryCopy"));
             require(copy != nullptr && copy->isVisible(), "history copy action is unavailable");
@@ -2860,13 +3140,8 @@ int main(int argc, char** argv) {
         QCoreApplication::removeTranslator(&englishTranslator);
         return 0;
     }
-    if (application.arguments().contains(QStringLiteral("--confirmation-only"))) {
-        historySharesDeleteConfirmation();
-        storage::ApplicationStorage::instance().shutdown();
-        QCoreApplication::removeTranslator(&englishTranslator);
-        return 0;
-    }
     if (application.arguments().contains(QStringLiteral("--source-filter-only"))) {
+        favoritesFollowTheEntryAcrossViewsAndFilters();
         emptyStateRemainsVisibleAfterFilteringEmptyHistory();
         storage::ApplicationStorage::instance().shutdown();
         QCoreApplication::removeTranslator(&englishTranslator);
@@ -2918,7 +3193,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--context-menu-only"))) {
-        historySharesDeleteConfirmation();
+        historyConfirmsEntryDeletionById();
         historyHoverMovementDoesNotRequireSelectionOrEnter();
         moreButtonClicksDoNotRequestDeletion();
         moreMenuOffersPinStitchAndDelete();
@@ -2928,6 +3203,9 @@ int main(int argc, char** argv) {
         return 0;
     }
     entryDescriptionsUseSmallThemeText();
+    favoritesFollowTheEntryAcrossViewsAndFilters();
+    favoriteDeletionChecksAllPages();
+    screenshotListRetriesFailedThumbnailsOnRefresh();
     historyThemeChangesDoNotRestyleTwice();
     historyRowsRespectSkinMask();
     selectionPanelSticksWhileScrolling();
@@ -2942,7 +3220,7 @@ int main(int argc, char** argv) {
         QCoreApplication::removeTranslator(&englishTranslator);
         return 0;
     }
-    historySharesDeleteConfirmation();
+    historyConfirmsEntryDeletionById();
     historyHoverMovementDoesNotRequireSelectionOrEnter();
     moreButtonClicksDoNotRequestDeletion();
     moreMenuOffersPinStitchAndDelete();

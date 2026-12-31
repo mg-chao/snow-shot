@@ -712,7 +712,8 @@ bool ApplicationStorage::requestCaptureHistoryClear() {
             result.get().success);
 }
 
-std::shared_future<StorageResult> ApplicationStorage::requestCaptureHistoryClearAsync() {
+std::shared_future<StorageResult>
+ApplicationStorage::requestCaptureHistoryClearAsync(std::optional<quint64> expectedRevision) {
     if (directoryChangeBlocksWork() || !m_initialized || m_captureHistory == nullptr ||
         m_status.historyClearing || !m_status.writeAvailable) {
         return readyFuture(
@@ -720,7 +721,7 @@ std::shared_future<StorageResult> ApplicationStorage::requestCaptureHistoryClear
     }
     m_status.historyClearing = true;
     emitStatusChanged();
-    const auto result = m_captureHistory->requestClear();
+    const auto result = m_captureHistory->requestClear(expectedRevision);
     if (result.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready &&
         !result.get().success) {
         m_status.historyClearing = false;

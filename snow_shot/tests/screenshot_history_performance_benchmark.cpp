@@ -59,7 +59,7 @@ struct ProcessMetrics final {
     int threadCount = -1;
 };
 
-ProcessMetrics processMetrics() {
+ProcessMetrics processMemory() {
     ProcessMetrics metrics;
 #if defined(NTDDI_WIN10_CU)
     PROCESS_MEMORY_COUNTERS_EX2 counters{};
@@ -79,7 +79,13 @@ ProcessMetrics processMetrics() {
         metrics.privateCommitBytes = static_cast<qint64>(counters.PrivateUsage);
     }
 #endif
+    return metrics;
+}
 
+ProcessMetrics processMetrics() {
+    // Enumerating system-wide threads can take longer than decoding a thumbnail.
+    // Only do it at the checkpoints where the report includes a thread count.
+    ProcessMetrics metrics = processMemory();
     const DWORD processId = GetCurrentProcessId();
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
@@ -126,7 +132,7 @@ void processUntil(const std::function<bool()>& complete, int timeoutMs,
         QApplication::processEvents(QEventLoop::AllEvents, 10);
         if (peakPrivateCommitBytes != nullptr) {
             *peakPrivateCommitBytes =
-                std::max(*peakPrivateCommitBytes, processMetrics().privateCommitBytes);
+                std::max(*peakPrivateCommitBytes, processMemory().privateCommitBytes);
         }
         QThread::msleep(1);
     }
@@ -141,6 +147,40 @@ QJsonObject readBaseline() {
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
     return error.error == QJsonParseError::NoError && document.isObject() ? document.object()
                                                                           : QJsonObject{};
+}
+
+bool thumbnailReady(const adqt::widgets::AdImage* image) {
+    // WhenVisible can be idle before the first paint. Only a successful decode
+    // supplies a natural size, so both ends of the memory sample need this check.
+    return !image->source().isEmpty() && !image->loading() && !image->loadFailed() &&
+           !image->naturalImageSize().isEmpty();
+}
+
+bool drainHistoryPreviews(ScreenshotHistoryPageWidget* page, qint64* peakBytes) {
+    // Use the same checkpoints before and after the refresh loop. Asset resolution,
+    // image decoding and painting their results happen in separate event-loop turns.
+    const auto ready = [page] {
+        if (screenshotHistoryPendingJobCount() != 0)
+            return false;
+        bool visible = false;
+        for (const auto* image : page->findChildren<adqt::widgets::AdImage*>()) {
+            if (image->loading())
+                return false;
+            if (image->visibleRegion().isEmpty())
+                continue;
+            visible = true;
+            if (!thumbnailReady(image))
+                return false;
+        }
+        return visible;
+    };
+    for (int pass = 0; pass < 3; ++pass) {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+        processUntil(ready, 30000, peakBytes);
+        if (!ready())
+            return false;
+    }
+    return true;
 }
 
 int benchmarkPageSizes() {
@@ -203,7 +243,7 @@ int benchmarkPageSizes() {
                         // WhenVisible starts on paint; force it before treating idle as loaded.
                         static_cast<void>(image->grab());
                         ++visible;
-                        if (!image->source().isEmpty() && !image->loading() && !image->loadFailed())
+                        if (thumbnailReady(image))
                             ++ready;
                     }
                     if (ready && firstReadyMs < 0)
@@ -318,7 +358,7 @@ int main(int argc, char** argv) {
 
     QElapsedTimer assetTimer;
     assetTimer.start();
-    qint64 peakBytes = processMetrics().privateCommitBytes;
+    qint64 peakBytes = processMemory().privateCommitBytes;
     processUntil([&]() { return !page->findChildren<adqt::widgets::AdImage*>().isEmpty(); }, 30000,
                  &peakBytes);
     const qint64 assetPreparationMs = assetTimer.elapsed();
@@ -337,7 +377,7 @@ int main(int argc, char** argv) {
                 if (image->visibleRegion().isEmpty())
                     continue;
                 ++visibleCount;
-                if (!image->source().isEmpty() && !image->loading() && !image->loadFailed())
+                if (thumbnailReady(image))
                     ++completedCount;
             }
             if (completedCount > 0 && firstThumbnailMs < 0)
@@ -351,7 +391,11 @@ int main(int argc, char** argv) {
         content.findChildren<ScreenshotHistoryPageWidget*>().size();
     const int adImageCountImmediate = page->findChildren<adqt::widgets::AdImage*>().size();
 
-    const qint64 cycleStartBytes = immediateMetrics.privateCommitBytes;
+    if (!drainHistoryPreviews(page, &peakBytes)) {
+        std::cerr << "Visible history thumbnails did not finish loading before navigation\n";
+        return 1;
+    }
+    const qint64 cycleStartBytes = processMemory().privateCommitBytes;
     for (int cycle = 0; cycle < kRefreshCycles; ++cycle) {
         content.setCurrentRoute(QStringLiteral("/"));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -372,22 +416,13 @@ int main(int argc, char** argv) {
             std::cerr << "History route was not recreated during benchmark cycle\n";
             return 1;
         }
-        peakBytes = std::max(peakBytes, processMetrics().privateCommitBytes);
+        peakBytes = std::max(peakBytes, processMemory().privateCommitBytes);
     }
-    const qint64 postCyclePrivateCommitBytes = processMetrics().privateCommitBytes;
+    const qint64 postCyclePrivateCommitBytes = processMemory().privateCommitBytes;
     const int pendingHistoryJobsBeforeDrain = screenshotHistoryPendingJobCount();
-    // Drain asset reads and image decodes after rapid navigation. The image
-    // loader has its own workers, independent of the history executor.
-    for (int drainPass = 0; drainPass < 3; ++drainPass) {
-        QApplication::processEvents(QEventLoop::AllEvents, 10);
-        processUntil(
-            [page]() {
-                const auto previews = page->findChildren<adqt::widgets::AdImage*>();
-                return screenshotHistoryPendingJobCount() == 0 &&
-                       std::none_of(previews.cbegin(), previews.cend(),
-                                    [](const auto* preview) { return preview->loading(); });
-            },
-            30000, &peakBytes);
+    if (!drainHistoryPreviews(page, &peakBytes)) {
+        std::cerr << "Visible history thumbnails did not finish loading after navigation\n";
+        return 1;
     }
     const ProcessMetrics drainedMetrics = processMetrics();
     QThread::msleep(100);
@@ -436,6 +471,7 @@ int main(int argc, char** argv) {
         {QStringLiteral("first_visible_thumbnail_ms"), firstThumbnailMs},
         {QStringLiteral("complete_visible_thumbnails_ms"), completeThumbnailMs},
         {QStringLiteral("peak_private_bytes"), peakBytes},
+        {QStringLiteral("pre_cycle_private_commit_bytes"), cycleStartBytes},
         {QStringLiteral("post_cycle_private_commit_bytes"), postCyclePrivateCommitBytes},
         {QStringLiteral("immediate_private_working_set_bytes"),
          immediateMetrics.privateWorkingSetBytes},

@@ -48,8 +48,8 @@ QJsonObject distribution(QVector<double> values) {
 class HistorySource final : public ScreenshotHistoryPageDataSource {
   public:
     QVector<storage::CaptureHistoryRecord> data;
-    QVector<storage::CaptureHistoryRecord> records() const override {
-        return data;
+    storage::CaptureHistorySnapshot snapshot() const override {
+        return {0, data};
     }
     std::optional<storage::CaptureHistoryAssetSet>
     displayAssets(const storage::CaptureHistoryRecord&) const override {
@@ -59,11 +59,11 @@ class HistorySource final : public ScreenshotHistoryPageDataSource {
         // Measure page construction independently of filesystem reads and image decoding.
         return true;
     }
-    void remove(const QString&) override {}
-    bool requestRemoveMany(const QVector<QString>&) override {
+    void toggleFavorite(const QString&) override {}
+    bool requestRemove(const QVector<QString>&, quint64) override {
         return false;
     }
-    bool requestClear() override {
+    bool requestClear(quint64) override {
         return false;
     }
 };

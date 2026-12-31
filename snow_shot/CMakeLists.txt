@@ -3294,7 +3294,8 @@ if(SNOW_SHOT_BUILD_TESTS)
     )
     if(WIN32)
         # The wrapped selection panel uses the installed fonts to measure its inline position.
-        set_property(TEST snow-shot-screenshot-history-page-tests snow-shot-history-sticky-selection-tests
+        set_property(TEST snow-shot-screenshot-history-page-tests
+            snow-shot-screenshot-history-page-loading-tests snow-shot-history-sticky-selection-tests
             APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
     endif()
     set_tests_properties(snow-shot-history-entry-layout-tests PROPERTIES LABELS unit

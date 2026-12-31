@@ -171,19 +171,21 @@ void pointGeometryRoundTripsAndLegacyIndexRemainsReadable() {
     require(file.open(QIODevice::WriteOnly), "legacy index write failed");
     file.write(QJsonDocument(index).toJson());
     file.close();
-    for (int version : {1, 2, 3}) {
+    for (int version : {1, 2, 3, 4}) {
         index.insert(QStringLiteral("format_version"), version);
         auto legacyRecords = index.value(QStringLiteral("records")).toArray();
         auto legacyRecord = legacyRecords[0].toObject();
         legacyRecord.remove(QStringLiteral("cursor_visible"));
         legacyRecord.remove(QStringLiteral("cursor_available"));
+        legacyRecord.remove(QStringLiteral("favorite"));
         legacyRecords[0] = legacyRecord;
         index.insert(QStringLiteral("records"), legacyRecords);
         writeBytes(indexPath(temporary.path()), QJsonDocument(index).toJson());
         auto repository = storage::makeCaptureHistoryRepository(temporary.path());
         require(repository->records().size() == 1 &&
                     !repository->records().front().displays.front().canvasUsesPoints &&
-                    !repository->records().front().cursorAvailable,
+                    !repository->records().front().cursorAvailable &&
+                    !repository->records().front().favorite,
                 "legacy pixel-space history must load without offering cursor toggles");
         const auto payload = repository->load(repository->records().front());
         require(payload &&
@@ -294,8 +296,8 @@ void cursorPatchesRoundTripWithoutChangingDesktopPixels() {
                     repository->usage().entryCount == 0,
                 "removing history must delete cursor assets and release their accounted bytes");
     }
-    require(readObject(indexPath(directory.path())).value(QStringLiteral("format_version")) == 4,
-            "new history must use format version 4");
+    require(readObject(indexPath(directory.path())).value(QStringLiteral("format_version")) == 5,
+            "new history must use format version 5");
     for (const QRect invalid : {QRect(-1, 0, 4, 5), QRect(30, 20, 4, 5), QRect(2, 3, 5, 5)}) {
         QTemporaryDir malformed;
         draft.displays.front().cursorPixelRect = invalid;
@@ -457,7 +459,7 @@ void publicationAndRecovery() {
         const QJsonObject manifest = firstRecord(temporary.path());
         require(readObject(indexPath(temporary.path()))
                             .value(QStringLiteral("format_version"))
-                            .toInt() == 4 &&
+                            .toInt() == 5 &&
                     manifest.value(QStringLiteral("id")).toString() == published.id &&
                     manifest.value(QStringLiteral("source")).toString() ==
                         QStringLiteral("pinned_to_screen") &&
@@ -1129,6 +1131,9 @@ void failedCommitPreservesPublishedHistory() {
     const QString saved = index + QStringLiteral(".saved");
     require(QFile::rename(index, saved) && QDir().mkdir(index), "failed to block index commit");
     const auto revision = repository->recordsSnapshot().revision;
+    require(!repository->toggleFavorite(first.record.id).get().success &&
+                repository->records() == QVector{first.record},
+            "failed favorite commit must leave the saved state unchanged");
     const auto draft = draftAt(QDateTime::currentDateTimeUtc());
     const auto failed = repository->publish(draft).get();
     require(!failed.storage.success && repository->records() == QVector{first.record} &&
@@ -1333,6 +1338,74 @@ void batchRemovalCommitsAndNotifiesOnce() {
             "single removal no longer follows the shared batch path");
 }
 
+void favoritesSurviveCleanupAndResumeOriginalRetention() {
+    QTemporaryDir temporary;
+    auto now = QDateTime::fromString(QStringLiteral("2026-09-08T12:00:00Z"), Qt::ISODate);
+    storage::CaptureHistoryRepositoryOptions options;
+    options.clock = [&] { return now; };
+    options.policy.maxEntries = 1;
+    int payloadOperations = 0;
+    options.operationObserved = [&](storage::CaptureHistoryOperation op) {
+        if (op == storage::CaptureHistoryOperation::PayloadRead ||
+            op == storage::CaptureHistoryOperation::PayloadWritten)
+            ++payloadOperations;
+    };
+    auto repository = storage::makeCaptureHistoryRepository(temporary.path(), options);
+    auto draft = draftAt(now);
+    draft.resultImage = draft.displays.first().image;
+    const auto original = repository->publish(draft).get().record;
+    const auto revision = repository->recordsSnapshot().revision;
+    payloadOperations = 0;
+    require(!original.favorite && repository->toggleFavorite(original.id).get().success,
+            "new entries start unstarred and can be favorited");
+    const auto saved = repository->recordsSnapshot();
+    require(saved.revision == revision + 1 && saved.records.first().favorite &&
+                saved.records.first() != original && sameCapture(saved.records.first(), original) &&
+                payloadOperations == 0 && repository->loadResultImage(original).has_value(),
+            "starring only updates metadata and keeps existing image requests valid");
+    require(!repository->removeIfRevision({original.id}, revision).get().success &&
+                !repository->requestClear(revision).get().success,
+            "an earlier delete confirmation cannot remove a new favorite");
+    const auto unstar = repository->toggleFavorite(original.id);
+    const auto restar = repository->toggleFavorite(original.id);
+    require(unstar.get().success && restar.get().success &&
+                repository->recordsSnapshot().revision == saved.revision + 2 &&
+                repository->records() == saved.records,
+            "rapid toggles apply to the last committed state in queue order");
+    repository->reportReadFailure(original, QStringLiteral("temporary read failure"));
+    repository->drain();
+    require(repository->recordsSnapshot().revision == saved.revision + 2,
+            "a stale read failure must not remove a favorite");
+    repository.reset();
+    now = now.addDays(30);
+    repository = storage::makeCaptureHistoryRepository(temporary.path(), options);
+    repository->drain();
+    require(repository->records() == saved.records && repository->load(original).has_value(),
+            "startup expiry preserves favorite metadata and payloads");
+    require(repository->publish(draftAt(now.addSecs(-1))).get().storage.success &&
+                repository->publish(draftAt(now)).get().storage.success,
+            "failed to add ordinary history");
+    const auto records = repository->records();
+    require(records.size() == 2 && records.first().createdUtc == now &&
+                records.last() == saved.records.first() && repository->usage().entryCount == 2 &&
+                repository->usage().recordBytes == original.totalBytes + records.first().totalBytes,
+            "favorites do not consume a history slot, but are included in actual usage");
+    require(repository->toggleFavorite(original.id).get().success &&
+                repository->records().last() == original,
+            "removing a star retains the original record until scheduled cleanup");
+    repository->requestExpiryCleanup();
+    repository->drain();
+    require(repository->records() == QVector{records.first()},
+            "normal age checks use the original capture date");
+    const auto id = records.first().id;
+    require(repository->toggleFavorite(id).get().success &&
+                repository->removeIfRevision({id}, repository->recordsSnapshot().revision)
+                    .get()
+                    .success &&
+                repository->records().isEmpty() && !repository->toggleFavorite(id).get().success,
+            "explicit deletion removes favorites and a late toggle cannot recreate them");
+}
+
 void permanentHistoryBypassesLimitsAndAllowsManualDeletion() {
     QTemporaryDir temporary;
     const auto now = QDateTime::fromString(QStringLiteral("2026-09-08T12:00:00Z"), Qt::ISODate);
@@ -1370,10 +1443,22 @@ void permanentHistoryBypassesLimitsAndAllowsManualDeletion() {
     bounded.keepPermanently = false;
     require(repository->updatePolicy(bounded).get().success && repository->records().size() == 1,
             "turning off permanent history must resume age cleanup");
-    require(repository->publish(draftAt(now.addSecs(1))).get().storage.success &&
+    bounded.maxEntries = 2;
+    require(repository->toggleFavorite(oversized.id).get().success &&
+                repository->updatePolicy(bounded).get().success &&
+                repository->publish(draftAt(now.addSecs(1))).get().storage.success &&
+                repository->publish(draftAt(now.addSecs(2))).get().storage.success &&
+                repository->records().size() == 3 && repository->records().last().favorite &&
+                repository->usage().recordBytes > bounded.maxDiskMiB * 1024LL * 1024,
+            "a favorite exceeding the entire disk limit must leave the ordinary quota available");
+    bounded.maxEntries = 1;
+    require(repository->toggleFavorite(oversized.id).get().success &&
+                repository->updatePolicy(bounded).get().success &&
+                repository->records().size() == 3 &&
+                repository->publish(draftAt(now.addSecs(3))).get().storage.success &&
                 repository->records().size() == 1 &&
-                repository->records().first().createdUtc == now.addSecs(1),
-            "turning off permanent history must resume capacity cleanup on publication");
+                repository->records().first().createdUtc == now.addSecs(3),
+            "removing a star resumes capacity cleanup on publication");
     require(repository->updatePolicy(options.policy).get().success &&
                 repository->requestClear().get().success && repository->records().isEmpty(),
             "permanent history must still allow explicit clearing");
@@ -1548,6 +1633,7 @@ int main(int argc, char** argv) {
     mixedRetentionModes();
     queuedPublicationsHonorModeChanges();
     revisionCheckedMutations();
+    favoritesSurviveCleanupAndResumeOriginalRetention();
     if (application.arguments().contains(QStringLiteral("--revision-only"))) {
         failedCommitPreservesPublishedHistory();
         policyBoundariesAndDisabledPreservation();

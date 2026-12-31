@@ -1,11 +1,10 @@
 #include "snow_shot/presentation/components/historyentrydragframe.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QWindow>
-
-#include <utility>
 
 namespace snow_shot::presentation::components {
 
@@ -15,10 +14,15 @@ HistoryEntryDragFrame::~HistoryEntryDragFrame() {
     endImageDrag();
 }
 
-void HistoryEntryDragFrame::beginImageDrag(const QMouseEvent& event, std::function<void()> click) {
+bool HistoryEntryDragFrame::beginEntryPress(const QMouseEvent& event, QAbstractButton* selection,
+                                            QAbstractButton* middleAction) {
+    if (event.button() != Qt::LeftButton && !(event.button() == Qt::MiddleButton && middleAction))
+        return false;
+    m_button = event.button();
     m_dragOrigin = event.globalPosition().toPoint();
-    m_click = std::move(click);
+    m_click = m_button == Qt::LeftButton ? selection : middleAction;
     qApp->installEventFilter(this);
+    return true;
 }
 
 void HistoryEntryDragFrame::endImageDrag() {
@@ -26,7 +30,8 @@ void HistoryEntryDragFrame::endImageDrag() {
         return;
     qApp->removeEventFilter(this);
     m_dragOrigin.reset();
-    m_click = {};
+    m_button = Qt::NoButton;
+    m_click.clear();
     m_dragGesture.reset();
 }
 
@@ -36,7 +41,7 @@ bool HistoryEntryDragFrame::eventFilter(QObject* watched, QEvent* event) {
 
     const auto type = event->type();
     if (type == QEvent::MouseButtonRelease &&
-        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+        static_cast<QMouseEvent*>(event)->button() == m_button) {
         // Qt delivers the window release before forwarding it to the pressed widget.
         if (m_click && !m_dragGesture && watched == window()->windowHandle())
             return false;
@@ -44,11 +49,11 @@ bool HistoryEntryDragFrame::eventFilter(QObject* watched, QEvent* event) {
         const auto* mouse = static_cast<QMouseEvent*>(event);
         const bool clicked =
             !m_dragGesture && watched == this && QRectF(rect()).contains(mouse->position());
-        auto click = clicked ? std::move(m_click) : std::function<void()>{};
+        const auto click = m_click;
         endImageDrag();
-        if (click) {
+        if (clicked && click) {
             event->accept();
-            click();
+            click->click();
             return true;
         }
     } else if (type == QEvent::MouseButtonPress ||
@@ -59,11 +64,15 @@ bool HistoryEntryDragFrame::eventFilter(QObject* watched, QEvent* event) {
         endImageDrag();
     } else if (type == QEvent::MouseMove) {
         const auto* mouse = static_cast<QMouseEvent*>(event);
-        if (!mouse->buttons().testFlag(Qt::LeftButton)) {
+        if (!mouse->buttons().testFlag(m_button)) {
             endImageDrag();
         } else if (!m_dragGesture &&
                    (mouse->globalPosition().toPoint() - *m_dragOrigin).manhattanLength() >=
                        QApplication::startDragDistance()) {
+            if (m_button == Qt::MiddleButton) {
+                endImageDrag();
+                return false;
+            }
             m_dragGesture = std::make_unique<QObject>();
             emit imageDragRequested(m_dragGesture.get());
             return false;

@@ -1952,10 +1952,6 @@
             <translation>目前所有應用程式設定都將被壓縮檔中的值取代。部分變更將在應用程式重新啟動後生效</translation>
         </message>
         <message>
-            <source>All screenshot history will be removed</source>
-            <translation>所有截圖歷史都將被移除</translation>
-        </message>
-        <message>
             <source>All windows</source>
             <translation>所有視窗</translation>
         </message>
@@ -3092,8 +3088,8 @@
             <translation>刪除歷史記錄</translation>
         </message>
         <message>
-            <source>Delete screenshots after they reach this age</source>
-            <translation>截圖達到此保留期限後將被刪除</translation>
+            <source>Delete screenshots after they reach this age, except favorites</source>
+            <translation>自動刪除超過保留期限的截圖，已收藏的項目除外</translation>
         </message>
         <message>
             <source>Delete temporary recording files</source>
@@ -3876,12 +3872,12 @@
             <translation>淺色</translation>
         </message>
         <message>
-            <source>Limit how much disk space closed pinned windows can use</source>
-            <translation>限制已關閉的固定到螢幕視窗佔用的磁碟空間</translation>
+            <source>Limit disk usage for screenshots outside Favorites. Total usage can exceed this limit.</source>
+            <translation>限制未收藏的截圖所佔用的磁碟空間。實際總用量可能超過此限制。</translation>
         </message>
         <message>
-            <source>Limit how much disk space screenshot history can use</source>
-            <translation>限制截圖歷史可使用的磁碟空間</translation>
+            <source>Limit how much disk space closed pinned windows can use</source>
+            <translation>限制已關閉的固定到螢幕視窗佔用的磁碟空間</translation>
         </message>
         <message>
             <source>Limit the width of pinned text, including padding</source>
@@ -4688,8 +4684,8 @@
             <translation>超過限制時移除最早關閉的視窗</translation>
         </message>
         <message>
-            <source>Remove the oldest screenshots when this limit is exceeded</source>
-            <translation>超過此限制時移除最早的截圖</translation>
+            <source>Remove the oldest screenshots when this limit is exceeded. Favorites do not count toward the limit.</source>
+            <translation>超過限制時刪除最早的截圖。已收藏的項目不計入此限制。</translation>
         </message>
         <message>
             <source>Repeat action</source>
@@ -5786,6 +5782,10 @@
         <message>
             <source>Theme, font, skins and toolbar size</source>
             <translation>主題、字型、佈景與工具列尺寸</translation>
+        </message>
+        <message>
+            <source>This will permanently delete all screenshots, including any favorites with important content.</source>
+            <translation>將永久刪除所有截圖，包括含有重要內容的收藏。</translation>
         </message>
         <message>
             <source>Thumbnail mode</source>
