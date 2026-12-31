@@ -37,7 +37,7 @@
         </message>
         <message>
             <source>Title case</source>
-            <translation>每個單字首字母大寫</translation>
+            <translation>標題式大小寫</translation>
         </message>
         <message>
             <source>Uppercase</source>
