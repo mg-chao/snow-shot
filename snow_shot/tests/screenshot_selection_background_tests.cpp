@@ -25,17 +25,42 @@ void plainRectangleKeepsItsRasterWithoutBackground() {
     content.setPixelColor(0, 0, Qt::transparent);
     content.setPixelColor(1, 1, QColor(40, 80, 120, 128));
     const auto background = pattern(content.size());
+    const QList<CanvasExportSource> sources{{background, background.rect()}};
     ScreenshotResultStyle style;
     style.backgroundOpacityPercent = 75;
     style.backgroundBlurPercent = 100;
     style.borderWidth = 4; // This width is inactive in shadow mode.
-    require(!style.shouldRenderBackground(), "a plain rectangle has no visible background");
-    const auto result = ScreenshotResultCompositor::compose(content, style, 1, 1, background);
-    require(result.cacheKey() == content.cacheKey(),
-            "a plain rectangle must reuse the foreground raster, including its alpha");
+    auto merged = style;
+    merged.multipleRegions = true;
+    for (const auto& rectangle : {style, merged}) {
+        require(
+            renderScreenshotSelectionBackground(sources, content.rect(), content.size(), rectangle)
+                .isNull(),
+            "a plain rectangle must skip background sampling and blur even after a merge");
+        const auto result =
+            ScreenshotResultCompositor::compose(content, rectangle, 1, 1, background);
+        require(result.cacheKey() == content.cacheKey(),
+                "a plain rectangle must reuse the foreground raster, including its alpha");
+    }
 
     style.cornerRadius = 6;
-    require(style.shouldRenderBackground(), "round corners leave room for the background");
+    require(style.requiresComposition() && !style.shouldRenderBackground(),
+            "rounded corners require masking alone");
+    for (bool freehand : {false, true}) {
+        if (freehand) {
+            QPainterPath path;
+            path.addEllipse(QRectF(content.rect()));
+            style.region = ScreenshotRegionGeometry::fromPath(path, ScreenshotRegionType::Freehand);
+        }
+        require(renderScreenshotSelectionBackground(sources, content.rect(), content.size(), style)
+                    .isNull(),
+                "single shapes must skip background sampling and blur");
+        const auto masked = ScreenshotResultCompositor::compose(content, style, 1, 1, background);
+        require(masked.pixelColor(0, 0).alpha() == 0 &&
+                    masked.pixel(16, 12) == content.pixel(16, 12),
+                "a supplied background must not fill the transparent corners of a single shape");
+    }
+    style.region.reset();
     style.cornerRadius = 0;
     style.shadowWidth = 4;
     require(style.shouldRenderBackground(), "shadow padding leaves room for the background");
@@ -68,10 +93,9 @@ void opacityPreservesForegroundAndShadow() {
                     ScreenshotResultCompositor::compose(annotated, style, 1, 1, background);
                 require(actual.size() == foreground.size(),
                         "opacity must not change output bounds");
-                if (percent == 0) {
-                    require(
-                        background.isNull() && actual == foreground,
-                        "zero opacity must preserve the old output without a backdrop allocation");
+                if (percent == 0 || (!compound && shadow == 0)) {
+                    require(background.isNull() && actual == foreground,
+                            "a hidden background preserves the foreground without an allocation");
                     continue;
                 }
                 QImage expected = foreground.copy();

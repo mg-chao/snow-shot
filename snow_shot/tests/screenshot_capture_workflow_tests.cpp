@@ -425,11 +425,15 @@ void toolbarPresentationTracksSelectionDragLifetime() {
         interaction.beginCapture();
         selection.setSelectionRect(QRectF(40, 0, 100, 20));
         selection.setBackgroundOpacityPercent(37);
+        require(!makeScreenshotToolbarPresentationState(interaction, selection)
+                     .backgroundOpacityAvailable,
+                "a single selection without an effect disables background editing");
+        selection.setEffectWidth(3);
         require(makeScreenshotToolbarPresentationState(interaction, selection)
                         .backgroundOpacityAvailable &&
                     makeScreenshotToolbarPresentationState(interaction, selection)
                             .backgroundOpacityPercent == 37,
-                "a valid single selection enables background opacity");
+                "a visible effect enables background opacity without resetting it");
         require(!makeScreenshotToolbarPresentationState(interaction, selection).selectionDragging,
                 "idle capture must not disable toolbar pointer interaction");
         require(interaction.enterSelectionDrag(mode), "selection drag must begin");

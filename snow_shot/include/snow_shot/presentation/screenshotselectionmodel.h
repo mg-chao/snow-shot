@@ -134,7 +134,9 @@ class ScreenshotSelectionModel final {
     [[nodiscard]] bool adjustFromToolbar(int minDx, int minDy, int maxDx, int maxDy,
                                          const QRectF& bounds, qreal minimumSelectionSize);
 
+    [[nodiscard]] bool hasMultipleRegions() const;
     [[nodiscard]] bool layoutCompactionAvailable() const;
+    [[nodiscard]] bool backgroundEditorAvailable() const;
     [[nodiscard]] ScreenshotLayoutCompaction layoutCompaction() const {
         return m_layoutCompaction;
     }

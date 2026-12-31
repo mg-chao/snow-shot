@@ -18,6 +18,18 @@
 
 class QPainter;
 
+// Live selections know about independently created regions even when their
+// outlines meet. Restored selections only have the combined geometry.
+[[nodiscard]] inline bool
+screenshotSelectionBackgroundAvailable(int effectWidth, std::optional<bool> multipleRegions,
+                                       const std::optional<ScreenshotRegionGeometry>& region) {
+    if (effectWidth > 0)
+        return true;
+    if (multipleRegions)
+        return *multipleRegions;
+    return region && screenshot_layout_compaction::hasMultipleComponents(*region);
+}
+
 struct ScreenshotResultStyle {
     // Lengths use the destination coordinate system: canvas units for a live
     // surface, output pixels after scaledStyle(). UI limits belong to the
@@ -36,6 +48,7 @@ struct ScreenshotResultStyle {
     int backgroundBlurPercent = 0;
     QPoint shadowOffset = {};
     QPoint borderOffset = {};
+    std::optional<bool> multipleRegions = std::nullopt;
 
     [[nodiscard]] QPoint effectOffset() const {
         return borderType == ScreenshotSelectionBorderType::Border ? borderOffset : shadowOffset;
@@ -52,9 +65,11 @@ struct ScreenshotResultStyle {
         return region || cornerRadius > 0 || effectWidth() > 0;
     }
 
-    // A plain rectangle covers the entire result, including transparent selected pixels.
+    // Multiple editable regions can merge into a plain rectangle. Its foreground
+    // covers the entire result, including deliberately transparent source pixels.
     [[nodiscard]] bool shouldRenderBackground() const {
-        return backgroundOpacityPercent > 0 && requiresComposition();
+        return backgroundOpacityPercent > 0 && requiresComposition() &&
+               screenshotSelectionBackgroundAvailable(effectWidth(), multipleRegions, region);
     }
 };
 
@@ -152,6 +167,8 @@ compactedScreenshotResultStyle(const ScreenshotResultStyle& style,
     if (!plan.changed || !style.region)
         return style;
     auto result = ScreenshotResultCompositor::normalizedStyle(style);
+    // A changed layout moved separate bands, even if they now touch.
+    result.multipleRegions = true;
     const qreal scale = result.regionScale;
     const auto mask = screenshotSelectionPath(QRectF(QPointF(), plan.sourceSize), result.region,
                                               result.cornerRadius, scale);

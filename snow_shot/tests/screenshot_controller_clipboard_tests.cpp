@@ -8154,6 +8154,19 @@ void selectionBackgroundBlurUsesCommittedCapturePreferences() {
     auto& commands = Access::commands(controller);
     auto& interaction = Access::interaction(controller);
     auto& selection = Access::selection(controller);
+    commands.previewSelectionBackgroundOpacity(37);
+    commands.previewSelectionBackgroundBlur(61);
+    commands.setSelectionBackgroundPreviewVisible(true);
+    commands.adjustSelectionBackgroundOpacityFromWheel(1);
+    commands.setSelectionBackgroundBlurPercent(50);
+    require(!interaction.selectionBackgroundPreviewOpacity() &&
+                !interaction.selectionBackgroundPreviewBlur() &&
+                !interaction.selectionBackgroundPreviewVisible() &&
+                selection.backgroundOpacityPercent() == 0 &&
+                selection.backgroundBlurPercent() == 0 &&
+                settings.backgroundOpacityPercent() == 0 && settings.backgroundBlurPercent() == 0,
+            "disabled background commands must ignore previews, wheel input and commits");
+    selection.setEffectWidth(2);
     commands.previewSelectionBackgroundBlur(61);
     require(interaction.selectionBackgroundPreviewBlur() == 61 &&
                 selection.backgroundBlurPercent() == 0 && settings.backgroundBlurPercent() == 0,

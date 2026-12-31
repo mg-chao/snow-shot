@@ -1281,6 +1281,14 @@ qreal viewScale(const QTransform& canvasToViewTransform) {
                          std::hypot(canvasToViewTransform.m21(), canvasToViewTransform.m22())));
 }
 
+int selectionBackgroundOpacity(const ScreenshotSelectionVisualState& state) {
+    if (state.backgroundOpacityPercent <= 0 ||
+        !screenshotSelectionBackgroundAvailable(state.effectWidth, state.multipleRegions,
+                                                state.region))
+        return 0;
+    return std::min(state.backgroundOpacityPercent, 100);
+}
+
 SnowCanvasRegionFilterParameters selectionBackgroundBlurParameters(int percent, qreal scale) {
     return percent > 0 ? snowCanvasGaussianBlurParameters(percent / 100.0, scale)
                        : SnowCanvasRegionFilterParameters{};
@@ -1696,11 +1704,11 @@ QRegion planScreenshotSelectionDamage(const ScreenshotSelectionVisualState& prev
         }
         return damage.intersected(viewportRect);
     }
-    if (previous.backgroundOpacityPercent != next.backgroundOpacityPercent ||
+    if (selectionBackgroundOpacity(previous) != selectionBackgroundOpacity(next) ||
         previous.backgroundBlurPercent != next.backgroundBlurPercent) {
         QRegion damage;
         for (const auto* state : {&previous, &next}) {
-            if (state->backgroundOpacityPercent <= 0 || !state->showsEffectsPreview())
+            if (!state->showsEffectsPreview() || selectionBackgroundOpacity(*state) == 0)
                 continue;
             QRegion background(selectionPreviewBounds(*state, canvasToViewTransform)
                                    .toAlignedRect()
@@ -1727,11 +1735,12 @@ QRegion planScreenshotSelectionDamage(const ScreenshotSelectionVisualState& prev
         }
         // Presets can change background effects and geometry together. Preserve the damage
         // for every other state change, including handles outside these bounds.
-        auto previousWithNextBackground = previous;
-        previousWithNextBackground.backgroundOpacityPercent = next.backgroundOpacityPercent;
-        previousWithNextBackground.backgroundBlurPercent = next.backgroundBlurPercent;
-        damage += planScreenshotSelectionDamage(previousWithNextBackground, next, viewportRect,
-                                                canvasToViewTransform, maskVisible);
+        auto before = previous;
+        auto after = next;
+        before.backgroundOpacityPercent = after.backgroundOpacityPercent = 0;
+        before.backgroundBlurPercent = after.backgroundBlurPercent = 0;
+        damage += planScreenshotSelectionDamage(before, after, viewportRect, canvasToViewTransform,
+                                                maskVisible);
         return damage.intersected(viewportRect);
     }
     if (previous.stationaryRegions && next.stationaryRegions && previous.highlightedRegion &&
@@ -2986,6 +2995,7 @@ void ScreenshotCanvasRenderer::setSelection(const QRectF& selection, bool handle
                                             const QColor& shadowColor) {
     ScreenshotSelectionVisualState next = m_selectionState;
     next.region.reset();
+    next.multipleRegions.reset();
     next.confirmedRegion = {};
     next.highlightedRegion.reset();
     next.stationaryRegions.reset();
@@ -3032,7 +3042,7 @@ void ScreenshotCanvasRenderer::applySelectionState(const ScreenshotSelectionVisu
     next.effectWidth = next.present ? std::max(0, next.effectWidth) : 0;
     if (next.effectWidth == 0)
         next.effectOffset = {};
-    next.backgroundOpacityPercent = std::clamp(next.backgroundOpacityPercent, 0, 100);
+    next.backgroundOpacityPercent = selectionBackgroundOpacity(next);
     next.backgroundBlurPercent =
         next.backgroundOpacityPercent > 0 ? std::clamp(next.backgroundBlurPercent, 0, 100) : 0;
     if (!next.effectColor.isValid()) {
@@ -3147,6 +3157,7 @@ void ScreenshotCanvasRenderer::setSelectionBorderVisible(bool visible) {
 void ScreenshotCanvasRenderer::clearSelection() {
     ScreenshotSelectionVisualState next = m_selectionState;
     next.region.reset();
+    next.multipleRegions.reset();
     next.confirmedRegion = {};
     next.marquee = {};
     next.bounds = QRectF();

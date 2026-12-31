@@ -256,6 +256,7 @@ void shadowFootprintsDefineSpacing() {
 void roundedMasksSurviveJoining() {
     const auto geometry = regions({{0, 0, 20, 20}, {40, 0, 20, 20}});
     ScreenshotResultStyle style{6, 0, QColor(0, 0, 0, 150), geometry};
+    style.backgroundOpacityPercent = 100;
     const auto plan = makeScreenshotLayoutCompactionPlan(geometry, {60, 20}, 1, {true, 0});
     const auto compacted = compactedScreenshotResultStyle(style, plan);
     require(compacted.cornerRadius == 0 && compacted.region && compacted.region->custom(),
@@ -267,6 +268,12 @@ void roundedMasksSurviveJoining() {
     pixels.fill(Qt::white);
     const auto output = ScreenshotResultCompositor::compose(pixels, compacted);
     require(output.size() == QSize(40, 20), "joined rounded masks must retain content dimensions");
+    QImage background(plan.outputSize, pixels.format());
+    background.fill(Qt::blue);
+    const auto backed = ScreenshotResultCompositor::compose(pixels, compacted, 1, 1, background);
+    require(output.pixelColor(20, 0).alpha() == 0 && backed.pixelColor(20, 0) == QColor(Qt::blue) &&
+                backed.pixelColor(20, 10) == QColor(Qt::white),
+            "the background must fill the joined corner cutout and preserve the straight edge");
 }
 
 void invalidRasterRequestsFailBeforeAllocation() {

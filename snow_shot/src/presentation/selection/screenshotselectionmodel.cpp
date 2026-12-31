@@ -436,8 +436,16 @@ bool ScreenshotSelectionModel::adjustFromToolbar(int minDx, int minDy, int maxDx
 }
 
 bool ScreenshotSelectionModel::layoutCompactionAvailable() const {
-    if (regionOperationActive() || constructionActive() || !hasPixelSelection())
-        return false;
+    return !regionOperationActive() && !constructionActive() && hasPixelSelection() &&
+           hasMultipleRegions();
+}
+
+bool ScreenshotSelectionModel::backgroundEditorAvailable() const {
+    return !regionOperationActive() && !constructionActive() && hasPixelSelection() &&
+           (effectWidth() > 0 || hasMultipleRegions());
+}
+
+bool ScreenshotSelectionModel::hasMultipleRegions() const {
     if (m_createdRegions.size() >= 2)
         return true;
     if (!m_region)
@@ -1012,7 +1020,9 @@ void ScreenshotSelectionModel::setDraggedSelectionRect(const QRectF& rect,
 }
 
 ScreenshotResultStyle ScreenshotSelectionModel::resultStyle() const {
-    return currentParams().resultStyle();
+    auto style = currentParams().resultStyle();
+    style.multipleRegions = hasMultipleRegions();
+    return style;
 }
 
 void ScreenshotSelectionModel::setDraftRegion(const ScreenshotRegionGeometry& region,

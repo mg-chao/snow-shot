@@ -176,7 +176,10 @@ void opacityWheelSharesTheEffectFrame() {
     require(palette != nullptr, "main toolbar must own the real palette");
     auto* editor =
         palette->findChild<QWidget*>(QStringLiteral("screenshotSelectionBackgroundOpacityEditor"));
-    require(editor && editor->isEnabled() && editor->isVisible(), "opacity wheel editor is ready");
+    require(editor && editor->isVisible() && !editor->isEnabled(),
+            "a plain selection keeps the background editor visible and disabled");
+    fixture.workflow->setSelectionEffectWidthFromToolbar(1);
+    require(editor->isEnabled(), "a shadow enables opacity editing at zero opacity");
     p.resetCounters();
     const auto wheel = [&](int delta) {
         const QPoint point = editor->rect().center();
@@ -191,7 +194,7 @@ void opacityWheelSharesTheEffectFrame() {
         wheel(1);
     for (int i = 0; i < 7; ++i)
         wheel(-1);
-    fixture.workflow->adjustSelectionEffectsFromWheel(4, 3);
+    fixture.workflow->adjustSelectionEffectsFromWheel(4, 2);
     require(p.selection.backgroundOpacityPercent() == 30 && p.selection.cornerRadius() == 4 &&
                 p.selection.shadowWidth() == 3 && p.stateNotifications == 0,
             "ten-point opacity wheels must clamp individually and update before the shared frame");
@@ -234,6 +237,37 @@ void opacityWheelSharesTheEffectFrame() {
             "opacity must reverse from the maximum by ten points immediately");
     p.flushFrame();
     require(p.stateNotifications == 1, "reversing opacity must publish one preview frame");
+    p.selection.setBackgroundBlurPercent(45);
+    p.interaction.setSelectionBackgroundPreviewVisible(true);
+    p.interaction.setSelectionBackgroundPreviewOpacity(20);
+    p.interaction.setSelectionBackgroundPreviewBlur(30);
+    fixture.workflow->setSelectionEffectWidthFromToolbar(0);
+    require(!editor->isEnabled() && !p.interaction.selectionBackgroundPreviewVisible() &&
+                !p.interaction.selectionBackgroundPreviewOpacity() &&
+                !p.interaction.selectionBackgroundPreviewBlur(),
+            "removing the effect dismisses the background preview even with rounded corners");
+    fixture.workflow->setSelectionEffectWidthFromToolbar(3);
+    require(editor->isEnabled() && p.selection.backgroundOpacityPercent() == 90 &&
+                p.selection.backgroundBlurPercent() == 45,
+            "re-enabling the editor restores the committed opacity and blur");
+
+    p.selection.setBorderType(ScreenshotSelectionBorderType::Border);
+    p.services->updateOverlayState();
+    require(!editor->isEnabled(), "a remembered shadow width is inactive in border mode");
+    fixture.workflow->setSelectionEffectWidthFromToolbar(2);
+    require(editor->isEnabled(), "a nonzero border width enables the editor");
+    fixture.workflow->setSelectionEffectWidthFromToolbar(0);
+    const QRect overlapping(350, 250, 300, 180);
+    p.selection.beginRegionOperation(ScreenshotSelectionModel::RegionOperation::Add);
+    p.selection.setSelectionRect(overlapping);
+    p.selection.commitRegionOperation();
+    p.services->updateOverlayState();
+    require(editor->isEnabled(), "adding a second overlapping region enables the editor");
+    p.selection.beginRegionOperation(ScreenshotSelectionModel::RegionOperation::Subtract);
+    p.selection.setSelectionRect(overlapping);
+    p.selection.commitRegionOperation();
+    p.services->updateOverlayState();
+    require(!editor->isEnabled(), "removing the second region disables the editor again");
 }
 
 void wheelMovesEveryEdgeByOneUnitAndSynchronizesToolbars() {

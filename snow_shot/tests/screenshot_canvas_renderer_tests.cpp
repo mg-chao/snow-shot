@@ -10466,11 +10466,21 @@ void tiledBlurPreviewMatchesExportAtFractionalDpi() {
                             .isEmpty(),
                     "blur at zero opacity causes no paint or filter work");
             state.backgroundOpacityPercent = 76;
+            if (compound) {
+                renderer.applySelectionState(state);
+                resetSelectionRenderDiagnosticsForCurrentThread();
+                require(hidden == preview() &&
+                            selectionRenderDiagnosticsForCurrentThread().backgroundTileBuilds == 0,
+                        "one region with a hole skips background tiles even with opacity and blur");
+                // Several independently created regions can form the same ring.
+                state.multipleRegions = true;
+            }
             renderer.applySelectionState(state);
             const auto blurred = preview();
             require(blurred != hidden, "raising opacity reveals the configured blur");
 
             ScreenshotResultStyle style{state.cornerRadius, state.effectWidth, state.effectColor};
+            style.multipleRegions = state.multipleRegions;
             style.backgroundBlurPercent = state.backgroundBlurPercent;
             style.backgroundOpacityPercent = state.backgroundOpacityPercent;
             if (state.region)
@@ -10561,7 +10571,7 @@ void blurRepaintsBeyondLocalCaptureChange() {
     state.present = true;
     state.handlesVisible = false;
     state.effectPreviewVisible = true;
-    state.region = QRegion(state.bounds.toRect()).subtracted(QRect(95, 55, 170, 150));
+    state.region = QRegion(state.bounds.toRect()).subtracted(QRect(95, 30, 170, 200));
     state.backgroundOpacityPercent = 100;
     state.backgroundBlurPercent = 54;
     renderer.applySelectionState(state);
@@ -10720,7 +10730,7 @@ void compoundBackgroundBlurRepaintsAnnotationFilters() {
     state.handlesVisible = false;
     state.borderVisible = false;
     state.effectPreviewVisible = true;
-    state.region = QRegion(state.bounds.toRect()).subtracted(QRect(130, 55, 160, 150));
+    state.region = QRegion(state.bounds.toRect()).subtracted(QRect(130, 30, 160, 200));
     state.backgroundOpacityPercent = 100;
     state.backgroundBlurPercent = 54;
     renderer.applySelectionState(state);
