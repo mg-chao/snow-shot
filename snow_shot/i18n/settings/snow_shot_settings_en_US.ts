@@ -6028,8 +6028,8 @@
             <translation>Use system proxy</translation>
         </message>
         <message>
-            <source>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</source>
-            <translation>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</translation>
+            <source>Use the GPU for text recognition when available. If text recognition stops working after you enable hardware acceleration, turn it off</source>
+            <translation>Use the GPU for text recognition when available. If text recognition stops working after you enable hardware acceleration, turn it off</translation>
         </message>
         <message>
             <source>Use the standard screenshot interface for these actions</source>

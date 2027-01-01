@@ -6028,8 +6028,8 @@
             <translation>Использовать системный прокси</translation>
         </message>
         <message>
-            <source>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</source>
-            <translation>Использовать графический процессор для распознавания текста, если он доступен. При сбое аппаратного ускорения Snow Shot будет использовать ЦП до перезапуска приложения</translation>
+            <source>Use the GPU for text recognition when available. If text recognition stops working after you enable hardware acceleration, turn it off</source>
+            <translation>Использовать графический процессор для распознавания текста, если он доступен. Если после включения аппаратного ускорения распознавание текста перестанет работать, отключите аппаратное ускорение</translation>
         </message>
         <message>
             <source>Use the standard screenshot interface for these actions</source>
