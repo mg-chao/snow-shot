@@ -14,6 +14,13 @@ typedef void (*SnowMacCaptureDiagnosticCallback)(const char* stage, uint64_t ope
                                                  uint64_t duration_ms, int64_t value);
 void snow_capture_macos_set_startup_callback(SnowMacCaptureDiagnosticCallback);
 
+/* A rejected Core Graphics layout, delivered synchronously on the reading
+ * thread. The ASCII reason is static. Copy the UTF-8 details before returning.
+ * Pass NULL to stop new deliveries. An in-flight callback can still finish. */
+typedef void (*SnowMacDisplayDiagnosticCallback)(const char* reason, const uint8_t* details,
+                                                 size_t length);
+void snow_capture_macos_set_display_diagnostic_callback(SnowMacDisplayDiagnosticCallback);
+
 /* macOS 15+. Blocking calls belong on a worker thread while the host runs its
  * main run loop. They fail explicitly if invoked on the main thread.
  * Every output lease must be released. Lease clones survive stream destruction.

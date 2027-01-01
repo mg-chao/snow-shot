@@ -48,6 +48,18 @@ rotated Retina displays. These queries need neither screen recording permission
 nor a list of windows. Independent-window targets use ScreenCaptureKit for
 their geometry.
 
+When investigating a failed screenshot after wake, use **Settings → Export &
+storage → Data storage → Export logs → Copy**. The ZIP includes logs and crash
+reports. Ask for the local time of the failed attempt. Find `display.wake`
+and the next `macos.display_enumeration_failed` warning. Its `fields.reason`
+distinguishes an empty active list, a missing or mirrored primary, a failed
+mode lookup (`mode_unavailable`), and invalid display dimensions. The message
+records the generation and the IDs from that read when available. Match
+`display_id` to `display.configuration` in the same session for Qt's last
+reported refresh rate. A mode lookup failure has no native rate to report.
+The `count` in `capture.finished` counts captured frames, while `active_count`
+in the warning counts the IDs returned by Core Graphics.
+
 One Core Graphics observation supplies the geometry for all monitor workers.
 Each worker reuses its display descriptor only while the display ID and the
 reconfiguration generation still match. From the first reconfiguration

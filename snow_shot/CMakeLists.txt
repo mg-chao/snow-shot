@@ -4954,7 +4954,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         add_executable(snow-shot-macos-display-wake-tests
             tests/macos_display_wake_tests.mm src/platform/macos/displaywakeobserver.mm)
         target_include_directories(snow-shot-macos-display-wake-tests PRIVATE src/platform/macos)
-        target_link_libraries(snow-shot-macos-display-wake-tests PRIVATE Qt6::Core "-framework AppKit")
+        target_link_libraries(snow-shot-macos-display-wake-tests PRIVATE
+            snow_shot_diagnostics Qt6::Core "-framework AppKit")
         add_test(NAME snow-shot-macos-display-wake-tests COMMAND snow-shot-macos-display-wake-tests)
         set_tests_properties(snow-shot-macos-display-wake-tests PROPERTIES LABELS "unit;macos")
     endif()
