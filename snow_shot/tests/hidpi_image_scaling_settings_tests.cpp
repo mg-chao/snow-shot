@@ -136,9 +136,9 @@ void settingsDescriptionWarning(const QString& id) {
         const auto split = text.indexOf(locale.startsWith(u"zh") ? u'\u3002' : u'.') + 1;
         if (id == u"text-recognition.hardware-acceleration" && locale == u"en_US")
             require(text.mid(split).trimmed() ==
-                        u"If hardware acceleration causes a crash, Snow Shot will use the CPU "
-                        u"until it restarts",
-                    "the warning must explain how long the CPU fallback lasts");
+                        u"If text recognition stops working after you enable hardware "
+                        u"acceleration, turn it off",
+                    "the warning must explain when to turn off hardware acceleration");
         require(split > 0 && split < text.size() && field->editor()->toolTip() == text &&
                     field->editor()->accessibleDescription() == text,
                 "the complete description must remain plain text outside the label");

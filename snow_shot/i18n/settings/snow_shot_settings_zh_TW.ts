@@ -6028,8 +6028,8 @@
             <translation>使用系統代理</translation>
         </message>
         <message>
-            <source>Use the GPU for text recognition when available. If hardware acceleration causes a crash, Snow Shot will use the CPU until it restarts</source>
-            <translation>優先使用 GPU 辨識文字。若硬體加速導致辨識程序當機，重新啟動 Snow Shot 前將改用 CPU</translation>
+            <source>Use the GPU for text recognition when available. If text recognition stops working after you enable hardware acceleration, turn it off</source>
+            <translation>優先使用 GPU 辨識文字。若開啟硬體加速後無法進行文字辨識，請自行關閉</translation>
         </message>
         <message>
             <source>Use the standard screenshot interface for these actions</source>

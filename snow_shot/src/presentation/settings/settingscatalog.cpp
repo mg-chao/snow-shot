@@ -3486,8 +3486,8 @@ SettingsItemDefinition ocrHardwareAccelerationItem() {
         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Hardware acceleration")),
         settingsText(QT_TRANSLATE_NOOP(
             "SettingsCatalog",
-            "Use the GPU for text recognition when available. If hardware "
-            "acceleration causes a crash, Snow Shot will use the CPU until it restarts")),
+            "Use the GPU for text recognition when available. If text recognition stops working "
+            "after you enable hardware acceleration, turn it off")),
         {settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "GPU"))},
         QStringLiteral("text_recognition/hardware_acceleration"),
         SettingsSwitchDefinition{SettingsSwitchBinding::OcrHardwareAcceleration},
