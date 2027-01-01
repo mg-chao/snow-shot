@@ -67,6 +67,7 @@
 #include "widgets/checkbox.h"
 #include "widgets/modal.h"
 #include "widgets/message.h"
+#include "widgets/popover.h"
 #include "widgets/select.h"
 #include "snow_shot/presentation/screenshotsilentexecution.h"
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
@@ -223,8 +224,19 @@ QImage fixture() {
     return image;
 }
 
+adqt::widgets::AdButton* actionStack(ScreenshotController& controller, const QString& item) {
+    auto* palette = ScreenshotControllerTestAccess::toolbar(controller)->palette();
+    for (auto* button : palette->mainPanel()->findChildren<adqt::widgets::AdButton*>()) {
+        const auto items = button->property("screenshotToolbarPositionItems").toStringList();
+        if (!button->isHidden() && items.size() > 1 && items.contains(item))
+            return button;
+    }
+    require(false, "find the configured screenshot action stack");
+    return nullptr;
+}
+
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-void documentQuickSaveCancelsOnShutdown(const QString& directory) {
+void documentQuickSaveSubmissionAndShutdown(const QString& directory) {
     const snow_shot::storage::ScreenshotSettings settings;
     require(settings.setImageSaveDirectory(directory), "configure document output directory");
     require(settings.setAutoSaveFilenameFormat(QStringLiteral("document-shutdown")),
@@ -268,7 +280,29 @@ void documentQuickSaveCancelsOnShutdown(const QString& directory) {
     session->activate(ScreenshotRecognitionSessionController::Mode::Document);
     require(session->fileExportSnapshot().has_value(), "document export is ready");
 
+    const auto quick = QStringLiteral("quick-save");
+    const auto save = QStringLiteral("save-as-file");
+    auto* toolbar = ScreenshotControllerTestAccess::toolbar(*controller);
+    toolbar->setActionToolsLayout({{{quick, save}}, {}});
+    const auto selected = [&] {
+        return actionStack(*controller, quick)->property("screenshotToolbarItemId").toString();
+    };
+    const auto quickSave = [&] {
+        return commands.invoke(&ScreenshotToolbarCommandSink::quickSaveSelection);
+    };
+    require(selected() == save, "the document export stack starts on Save As");
     auto& coordinator = ScreenshotExportCoordinator::shared();
+    {
+        SaturatedExportQueue full(*controller);
+        const auto pending = coordinator.pendingJobCount();
+        const bool consumed = quickSave() && coordinator.pendingJobCount() == pending;
+        full.release();
+        waitUntil([&] { return coordinator.pendingJobCount() == 0; },
+                  "drain the full export queue");
+        require(consumed && selected() == save,
+                "a full queue consumes document Quick Save without changing the stack");
+    }
+
     auto entered = std::make_shared<QSemaphore>();
     auto release = std::make_shared<QSemaphore>();
     const auto blocker = coordinator.submit(
@@ -280,13 +314,19 @@ void documentQuickSaveCancelsOnShutdown(const QString& directory) {
         },
         [](const ScreenshotExportTaskResult&) {}, std::numeric_limits<qint64>::max());
     require(blocker.isValid() && entered->tryAcquire(1, 5000), "export worker is occupied");
-    const auto pendingBeforeSave = coordinator.pendingJobCount();
-    commands.quickSaveSelection();
-    const bool queued = coordinator.pendingJobCount() == pendingBeforeSave + 1;
+    const auto expectedPending = coordinator.pendingJobCount() + 1;
+    const bool queued =
+        quickSave() && coordinator.pendingJobCount() == expectedPending && selected() == quick;
+    toolbar->palette()->rememberToolbarAction(save);
+    const bool duplicateIgnored = selected() == save && quickSave() &&
+                                  coordinator.pendingJobCount() == expectedPending &&
+                                  selected() == save;
     controller.reset();
     release->release();
     waitUntil([&] { return coordinator.pendingJobCount() == 0; }, "export workers settle");
-    require(queued, "document save returns with work still queued");
+    require(queued, "an accepted document Quick Save selects its entry while the job is queued");
+    require(duplicateIgnored,
+            "a duplicate document Quick Save preserves the newer choice and the original job");
     require(!QFileInfo::exists(QDir(directory).filePath(QStringLiteral("document-shutdown.docx"))),
             "shutdown cancels the queued save before publication");
 }
@@ -971,8 +1011,15 @@ void silentOcrPreservesOversizedSelection() {
     using Origin = ScreenshotController::CaptureOrigin;
     using Shortcut = snow_shot::presentation::GlobalShortcutAction;
     const snow_shot::storage::SilentExecutionSettings silent;
-    require(silent.setScenarios({QStringLiteral("global_shortcuts")}),
-            "enable silent global shortcuts");
+    const snow_shot::storage::ScreenshotToolbarSettings toolbar;
+    constexpr auto kind = snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+    const auto original = toolbar.layout(kind);
+    const auto restore = qScopeGuard([&] { toolbar.setLayout(kind, original); });
+    const auto ocr = QStringLiteral("text-recognition");
+    const auto copy = QStringLiteral("copy");
+    require(toolbar.setLayout(kind, {{{ocr, copy}}, {}}) &&
+                silent.setScenarios({QStringLiteral("global_shortcuts")}),
+            "enable silent global shortcuts with OCR behind Copy");
     for (const bool launching : {true, false}) {
         PendingRecognition provider;
         ScreenshotController controller(nullptr, nullptr, &provider);
@@ -993,6 +1040,8 @@ void silentOcrPreservesOversizedSelection() {
                     Access::selection(controller).pixelSelection() == params.selection &&
                     !visibleRecognitionWindow() && provider.requests == 0,
                 "silent OCR obeys the pixel limit and leaves the selection editable");
+        require(actionStack(controller, ocr)->property("screenshotToolbarItemId") == copy,
+                "an oversized selection cannot change the stack through either OCR shortcut");
     }
 }
 
@@ -1388,6 +1437,9 @@ void failedRecognitionRestoresToolbar() {
         auto* toolbar = Access::toolbar(controller);
         toolbar->setRecognitionEnabled(true);
         auto* palette = toolbar->palette();
+        const auto ocr = QStringLiteral("text-recognition");
+        if (tool == Tool::Ocr)
+            toolbar->setActionToolsLayout({{{ocr, QStringLiteral("copy")}}, {}});
         for (const auto previous : {Tool::Move, Tool::SpeechBubble}) {
             if (previous != Tool::Move)
                 require(palette->activateToolShortcut(previous), "select a drawing tool");
@@ -1400,6 +1452,10 @@ void failedRecognitionRestoresToolbar() {
                         Access::interaction(controller).activeTool() == previousInteraction &&
                         palette->activeTool() == previous,
                     "failed recognition must preserve the current tool");
+            if (tool == Tool::Ocr)
+                require(actionStack(controller, ocr)->property("screenshotToolbarItemId") ==
+                            QStringLiteral("copy"),
+                        "failed OCR leaves the stack on Copy");
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION || SNOW_SHOT_ENABLE_QR_RECOGNITION
             require(settings.tableQrTool() == previousTableQrTool,
                     "failed recognition must preserve the remembered group entry");
@@ -1410,6 +1466,9 @@ void failedRecognitionRestoresToolbar() {
             require(palette->activateToolShortcut(tool) && provider.requests == 1 &&
                         visibleRecognitionWindow() && palette->activeTool() == tool,
                     "the first retry with an overlay must activate the requested tool");
+            if (tool == Tool::Ocr)
+                require(actionStack(controller, ocr)->property("screenshotToolbarItemId") == ocr,
+                        "successful interactive OCR selects its stack entry");
             require(palette->activateToolShortcut(tool) && !visibleRecognitionWindow() &&
                         Access::interaction(controller).moveToolActive() &&
                         palette->activeTool() == Tool::Move,
@@ -1418,13 +1477,128 @@ void failedRecognitionRestoresToolbar() {
     }
 }
 
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+void stackedOcrAcrossCaptures() {
+    using Access = ScreenshotControllerTestAccess;
+    using Tool = ScreenshotToolPalette::Tool;
+    using Shortcut = snow_shot::presentation::GlobalShortcutAction;
+    namespace layout = snow_shot::presentation::toolbar_layout;
+    const snow_shot::storage::ScreenshotSettings settings;
+    const snow_shot::storage::ScreenshotToolbarSettings toolbar;
+    const snow_shot::storage::DrawingSettings drawing;
+    constexpr auto kind = snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+    const auto original = toolbar.layout(kind);
+    const auto previousFollowUp = settings.autoExecuteAfterTextRecognition();
+    const bool alwaysFirst = drawing.alwaysShowFirstToolbarGroupButton();
+    const auto restore = qScopeGuard([&] {
+        toolbar.setLayout(kind, original);
+        settings.setAutoExecuteAfterTextRecognition(previousFollowUp);
+        drawing.setAlwaysShowFirstToolbarGroupButton(alwaysFirst);
+    });
+    const auto ocr = QStringLiteral("text-recognition");
+    const auto translation = QStringLiteral("text-translation");
+    const auto clickOption = [](adqt::widgets::AdButton* trigger, const QString& item) {
+        if (trigger->property("screenshotToolbarItemId") == item) {
+            trigger->click();
+            return;
+        }
+        auto* popover = trigger->findChild<adqt::widgets::AdPopover*>();
+        require(popover, "the text stack has a popover");
+        popover->show();
+        auto* content = popover->contentWidget();
+        auto* option = content ? content->findChild<adqt::widgets::AdButton*>(
+                                     QStringLiteral("screenshotActionToolGroupOption-") + item)
+                               : nullptr;
+        require(option && option->isVisible() && option->isEnabled(), "text option is available");
+        option->click();
+    };
+    const auto copyAndEnd = QStringLiteral("copy_text_and_end_screenshot");
+    struct Scenario {
+        QStringList order;
+        QString followUp;
+        std::optional<Shortcut> shortcut;
+        bool fixed = false;
+    };
+    for (const auto& [order, followUp, shortcut, fixed] :
+         {Scenario{{translation, ocr}, copyAndEnd, {}},
+          Scenario{{ocr, translation}, copyAndEnd, {}},
+          Scenario{{ocr, translation}, QStringLiteral("no_action"), Shortcut::ScreenshotOcrCopy},
+          Scenario{{ocr, translation},
+                   QStringLiteral("quick_copy_text_and_end_screenshot"),
+                   Shortcut::ScreenshotOcr},
+          Scenario{{ocr, translation}, copyAndEnd, {}, true}}) {
+        require(toolbar.setLayout(kind, {{order}, {}}) &&
+                    drawing.setAlwaysShowFirstToolbarGroupButton(fixed) &&
+                    settings.setAutoExecuteAfterTextRecognition(followUp),
+                "configure stacked translation and OCR");
+        PendingRecognition provider;
+        ScreenshotController controller(nullptr, nullptr, &provider);
+        ScreenshotSelectionParams params;
+        params.selection = QRect(10, 10, 60, 40);
+        const auto capture = [&] {
+            Access::prepareSelection(controller, fixture(), params);
+            Access::presentSelection(controller);
+            Access::overlayInput(controller).confirmSelection();
+            QCoreApplication::processEvents();
+            return actionStack(controller, ocr);
+        };
+        auto* trigger = capture();
+        clickOption(trigger, translation);
+        require(Access::toolbar(controller)->palette()->activeTool() == Tool::TextTranslation,
+                "first capture activates translation");
+        controller.mcpCancelCapture();
+        trigger = capture();
+        require(trigger->property("screenshotToolbarItemId") == translation,
+                "second capture starts on translation");
+        const auto before = provider.requests;
+        QApplication::clipboard()->clear();
+        if (shortcut) {
+            require(controller.handleActiveScreenshotShortcut(*shortcut),
+                    "request background OCR through a shortcut");
+        } else {
+            clickOption(trigger, ocr);
+        }
+        require(Access::interaction(controller).inactive() && !visibleRecognitionWindow(),
+                "background OCR closes without opening an editor");
+        waitUntil([&] { return provider.requests == before + 1 && provider.target; },
+                  "one detached OCR request starts");
+        provider.completeText(params.selection, QStringLiteral("Second capture"));
+        waitUntil([] { return QApplication::clipboard()->text() == u"Second capture"; },
+                  "the second capture publishes its own result");
+        trigger = capture();
+        const auto icon = fixed ? layout::Icon::TextTranslation : layout::Icon::TextRecognition;
+        require(trigger->property("screenshotToolbarItemId") == (fixed ? translation : ocr) &&
+                    trigger->iconRef().descriptor() == layout::icon(icon).descriptor() &&
+                    !trigger->busy() &&
+                    Access::toolbar(controller)->palette()->activeTool() == Tool::Move,
+                "third capture shows the last OCR command unless the first button is fixed");
+        controller.mcpCancelCapture();
+    }
+}
+#endif
+
 void directOcrDoesNotPrepareEditingUi() {
     using Access = ScreenshotControllerTestAccess;
     using Action = ScreenshotController::CaptureAction;
     const snow_shot::storage::ScreenshotSettings settings;
     const auto saved = settings.autoExecuteAfterTextRecognition();
-    const auto restore = qScopeGuard([&] { settings.setAutoExecuteAfterTextRecognition(saved); });
-    for (auto action : {Action::RecognizeText, Action::RecognizeTextAndCopy}) {
+    const snow_shot::storage::ScreenshotToolbarSettings toolbar;
+    constexpr auto kind = snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+    const auto original = toolbar.layout(kind);
+    const auto ocr = QStringLiteral("text-recognition");
+    const auto restore = qScopeGuard([&] {
+        settings.setAutoExecuteAfterTextRecognition(saved);
+        toolbar.setLayout(kind, original);
+    });
+    struct Case {
+        Action action;
+        bool replaceStack;
+    };
+    for (const auto& [action, replaceStack] :
+         {Case{Action::RecognizeText, false}, Case{Action::RecognizeTextAndCopy, false},
+          Case{Action::RecognizeTextAndCopy, true}}) {
+        require(toolbar.setLayout(kind, {{{ocr, QStringLiteral("copy")}}, {}}),
+                "start with Copy as the text stack's main button");
         require(settings.setAutoExecuteAfterTextRecognition(
                     action == Action::RecognizeText
                         ? QStringLiteral("quick_copy_text_and_end_screenshot")
@@ -1446,6 +1620,12 @@ void directOcrDoesNotPrepareEditingUi() {
             ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
         waitUntil([&] { return !controller.blocksMemoryTrimming(); },
                   "a newer reservation releases detached recognition without waiting on OCR");
+        if (replaceStack)
+            require(toolbar.setLayout(kind, {{{ocr, QStringLiteral("cancel")}}, {}}),
+                    "replace the stack before the toolbar is created");
+        require(actionStack(controller, ocr)->property("screenshotToolbarItemId") ==
+                    (replaceStack ? QStringLiteral("cancel") : ocr),
+                "the first toolbar remembers direct OCR only in the original stack");
     }
 }
 
@@ -1827,12 +2007,103 @@ void silentTranslationFailureReportsProviderError() {
 }
 #endif
 
+void cancelShortcutSelectsStackOnlyAfterConfirmation() {
+    using Access = ScreenshotControllerTestAccess;
+    const auto cancel = QStringLiteral("cancel");
+    const auto copy = QStringLiteral("copy");
+    const auto shortcut = QStringLiteral("cancel_screenshot");
+    const snow_shot::storage::ScreenshotSettings settings;
+    const snow_shot::storage::ScreenshotShortcutSettings bindings;
+    const auto previousConfirmation = settings.confirmBeforeExitingViaShortcut();
+    const auto previousBindings = bindings.shortcuts(shortcut);
+    const auto restore = qScopeGuard([&] {
+        settings.setConfirmBeforeExitingViaShortcut(previousConfirmation);
+        bindings.setShortcuts(shortcut, previousBindings);
+    });
+    require(bindings.setShortcuts(shortcut, {QStringLiteral("F8")}), "configure Cancel");
+    for (bool confirm : {true, false}) {
+        require(settings.setConfirmBeforeExitingViaShortcut(confirm), "set exit confirmation");
+        ScreenshotController controller;
+        ScreenshotSelectionParams selection;
+        selection.selection = QRect(10, 12, 80, 50);
+        Access::prepareSelection(controller, fixture(), selection);
+        const QPointer<ScreenshotOverlayWindow> overlay = Access::presentSelection(controller);
+        Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+        Access::toolbar(controller)->setActionToolsLayout({{{cancel, copy}}, {}});
+        QCoreApplication::processEvents();
+        const auto entry = [&] {
+            return actionStack(controller, cancel)->property("screenshotToolbarItemId").toString();
+        };
+        const auto press = [&] {
+            for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+                if (!overlay)
+                    break;
+                PhysicalKeyEvent event(type, Qt::Key_F8, Qt::NoModifier);
+                QApplication::sendEvent(overlay, &event);
+            }
+        };
+        require(entry() == copy, "the Cancel stack starts on Copy");
+        press();
+        if (confirm) {
+            const auto dialog = [&] {
+                auto* modal = overlay->findChild<adqt::widgets::AdModal*>(
+                    QStringLiteral("screenshotShortcutExitConfirmation"));
+                require(modal && modal->isOpen() && entry() == copy,
+                        "asking for confirmation leaves the selection unchanged");
+                return modal;
+            };
+            dialog()->rejectButton()->click();
+            QCoreApplication::processEvents();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(!Access::interaction(controller).inactive() && entry() == copy,
+                    "declining exit keeps both the capture and the stack selection");
+            press();
+            dialog()->acceptButton()->click();
+        }
+        require(Access::interaction(controller).inactive() && entry() == cancel,
+                "an accepted keyboard exit selects Cancel before closing the capture");
+    }
+}
+
+void saveLaunchSelectsStackEntry() {
+    using Access = ScreenshotControllerTestAccess;
+    const snow_shot::storage::ScreenshotSettings settings;
+    const auto previousDialog = settings.saveAsFileDialog();
+    const auto restore = qScopeGuard([&] { settings.setSaveAsFileDialog(previousDialog); });
+    require(settings.setSaveAsFileDialog(QStringLiteral("system")), "use the test save dialog");
+    ScreenshotController controller;
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    Access::prepareSelection(controller, fixture(), params);
+    Access::presentSelection(controller);
+    const auto save = QStringLiteral("save-as-file");
+    Access::toolbar(controller)->setActionToolsLayout({{{save, QStringLiteral("copy")}}, {}});
+    bool opened = false;
+    Access::setManualSaveDialog(controller, [&](const QString&, QString*) {
+        opened = true;
+        return QString{};
+    });
+    Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::Save);
+    waitUntil([&] { return opened; }, "the Save launch action opens the dialog");
+    require(actionStack(controller, save)->property("screenshotToolbarItemId") == save,
+            "launching Save selects the same entry as clicking Save");
+    controller.mcpCancelCapture();
+}
+
 void silentImageExports(const QString& directory) {
     using Access = ScreenshotControllerTestAccess;
     using Action = ScreenshotController::CaptureAction;
     using Origin = ScreenshotController::CaptureOrigin;
     using Type = adqt::widgets::AdMessage::Type;
     const snow_shot::storage::ScreenshotSettings settings;
+    const snow_shot::storage::ScreenshotToolbarSettings toolbar;
+    constexpr auto kind = snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
+    const auto original = toolbar.layout(kind);
+    const auto restore = qScopeGuard([&] { toolbar.setLayout(kind, original); });
+    require(toolbar.setLayout(kind, {{{QStringLiteral("copy"), QStringLiteral("pin-to-screen"),
+                                       QStringLiteral("quick-save"), QStringLiteral("cancel")}},
+                                     {}}),
+            "group the direct exports behind Cancel");
     require(settings.setImageSaveDirectory(directory) &&
                 settings.setExportTasks(ExportTrigger::ScreenshotCopy, {}) &&
                 settings.setExportTasks(ExportTrigger::ScreenshotPin, ExportTask::CopyImage) &&
@@ -1874,6 +2145,11 @@ void silentImageExports(const QString& directory) {
                       "save failures give a desktop reason");
             require(desktopMessages(Type::Success).isEmpty(), "a failed save cannot claim success");
         } else {
+            const auto item = action == Action::Copy  ? QStringLiteral("copy")
+                              : action == Action::Pin ? QStringLiteral("pin-to-screen")
+                                                      : QStringLiteral("quick-save");
+            require(actionStack(controller, item)->property("screenshotToolbarItemId") == item,
+                    "the next toolbar remembers the accepted direct export");
             const auto message =
                 action == Action::Copy  ? QStringLiteral("Screenshot copied to clipboard")
                 : action == Action::Pin ? QStringLiteral("Screenshot pinned to screen")
@@ -5140,6 +5416,44 @@ void scrollingSnapshotFailuresDuringCapture() {
                         !controller.property("saveDialogOpen").toBool() && server.count == 0,
                     "cancellation retires the retry without reporting another error");
         }
+    }
+}
+
+void rejectedQuickSavePreservesStack(const QString& directory) {
+    using Access = ScreenshotControllerTestAccess;
+    using Shortcut = snow_shot::presentation::GlobalShortcutAction;
+    const auto quick = QStringLiteral("quick-save");
+    const auto save = QStringLiteral("save-as-file");
+    const snow_shot::storage::SilentExecutionSettings silent;
+    const auto scenarios = silent.scenarios();
+    const auto restore = qScopeGuard([&] { silent.setScenarios(scenarios); });
+    require(snow_shot::storage::ScreenshotSettings().setImageSaveDirectory(directory),
+            "configure a valid quick save directory");
+    for (bool desktop : {false, true}) {
+        adqt::widgets::AdMessageService::destroyAll();
+        require(silent.setScenarios(desktop ? QStringList{QStringLiteral("global_shortcuts")}
+                                            : QStringList{}),
+                "select Quick Save feedback");
+        bool delivered = false;
+        ScreenshotController controller;
+        prepareFailingScrollingExport(controller);
+        auto* toolbar = Access::toolbar(controller);
+        toolbar->setActionToolsLayout({{{quick, save}}, {}});
+        toolbar->show();
+        QCoreApplication::processEvents();
+        auto* capture = controller.findChild<ScreenshotScrollingCaptureController*>();
+        require(capture && capture->requestTrimmedSnapshot([&](auto) { delivered = true; }),
+                "occupy the snapshot request slot");
+        auto* group = actionStack(controller, quick);
+        require(group->property("screenshotToolbarItemId") == save &&
+                    toolbar->palette()->canActivateScreenshotShortcut(QStringLiteral("quick_save")),
+                "Quick Save passes the toolbar checks while Save is displayed");
+        require(controller.handleActiveScreenshotShortcut(Shortcut::ScreenshotQuickSave) &&
+                    !Access::exportActive(controller) &&
+                    !Access::interaction(controller).inactive() &&
+                    group->property("screenshotToolbarItemId") == save,
+                "a rejected Quick Save keeps Save selected with either feedback mode");
+        waitUntil([&] { return delivered; }, "the original snapshot still completes");
     }
 }
 
@@ -9156,6 +9470,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         scrollingSnapshotFailuresDuringCapture();
         rejectedScrollingSavePreservesPendingSnapshot();
+        rejectedQuickSavePreservesStack(directory.path());
         scrollingSnapshotFailuresAfterCapture(directory.path());
         return EXIT_SUCCESS;
     }
@@ -9293,6 +9608,8 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         recognitionCopyIgnoresSilentSettings();
         QTemporaryDir output;
         require(output.isValid(), "create the quick-save directory");
+        saveLaunchSelectsStackEntry();
+        cancelShortcutSelectsStackOnlyAfterConfirmation();
         silentImageExports(output.path());
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
         silentRecognitionQuickSave(output.path());
@@ -9307,6 +9624,9 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
         require(snow_shot::storage::ScreenshotSettings().setAutoRecognizeQrCode(false),
                 "Quick OCR coverage isolates the text recognition command");
+#endif
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+        stackedOcrAcrossCaptures();
 #endif
         directOcrDoesNotPrepareEditingUi();
         recognitionUsesRectangularSelection();
@@ -9419,7 +9739,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
     if (application.arguments().contains(QStringLiteral("--document-save-shutdown-tests"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
-        documentQuickSaveCancelsOnShutdown(directory.path());
+        documentQuickSaveSubmissionAndShutdown(directory.path());
         return EXIT_SUCCESS;
     }
 #endif

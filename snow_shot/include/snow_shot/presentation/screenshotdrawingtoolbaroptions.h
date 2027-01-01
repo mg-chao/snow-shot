@@ -39,9 +39,7 @@ screenshotDrawingToolbarOptions(storage::ScreenshotToolbarLayoutKind actionLayou
     options.actionToolsLayout =
         snow_shot::storage::ScreenshotToolbarSettings().layout(options.actionToolsLayoutKind);
     options.showSaveButton = true;
-    options.saveButtonWithResultActions = true;
     options.copyButtonWithNeutralIcon = true;
-    options.separatorAfterSelect = true;
     options.separatorBeforeConfirm = true;
     options.showDrawingModeShortcutOnConfirm = true;
     options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::ConfirmAction;

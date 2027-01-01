@@ -339,13 +339,21 @@ void showPreparedChildWidget(QWidget* widget) {
 }
 } // namespace
 
-ScreenshotOverlayUiHost::ScreenshotOverlayUiHost() {
+ScreenshotOverlayUiHost::ScreenshotOverlayUiHost()
+    : m_actionStacks(
+          std::make_shared<snow_shot::presentation::toolbar_layout::ToolbarStackState>()) {
+    m_actionStacks->setLayout(snow_shot::storage::ScreenshotToolbarSettings().layout(
+        snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools));
     m_selectionToolbarHidden = snow_shot::storage::ScreenshotUiSettings().selectionToolbarHidden();
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
     connect(&configuration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
             [this](const QString& key, const QJsonValue& value) {
                 if (key == QStringLiteral("screenshot_ui/selection_toolbar_hidden")) {
                     setSelectionToolbarHidden(value.toBool());
+                } else if (!m_toolbar &&
+                           key == QStringLiteral("screenshot_toolbar/action_tools_layout")) {
+                    m_actionStacks->setLayout(
+                        snow_shot::storage::toolbar::fromJson(value.toObject()));
                 }
             });
     if (QCoreApplication::instance() != nullptr) {
@@ -426,7 +434,7 @@ ScreenshotToolbarWindow* ScreenshotOverlayUiHost::ensureToolbar() {
         if (m_toolbarCommands == nullptr) {
             return nullptr;
         }
-        auto* toolbar = new ScreenshotToolbarWindow(*m_toolbarCommands);
+        auto* toolbar = new ScreenshotToolbarWindow(*m_toolbarCommands, m_actionStacks);
         m_ownedWidgets.add(toolbar);
         m_toolbar = toolbar;
     }
@@ -436,6 +444,13 @@ ScreenshotToolbarWindow* ScreenshotOverlayUiHost::ensureToolbar() {
 
 ScreenshotToolbarWindow* ScreenshotOverlayUiHost::toolbar() const {
     return m_toolbar.data();
+}
+
+void ScreenshotOverlayUiHost::rememberToolbarAction(const QString& itemId) {
+    if (m_toolbar)
+        m_toolbar->palette()->rememberToolbarAction(itemId);
+    else
+        m_actionStacks->remember(itemId);
 }
 
 void ScreenshotOverlayUiHost::attachToolbarToOverlay(ScreenshotOverlayWindow* overlay) {

@@ -6,7 +6,7 @@
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
-#include "snow_shot/storage/screenshottoolbarlayout.h"
+#include "snow_shot/presentation/screenshottoolbarstackstate.h"
 #include "snow_shot/presentation/imageeditingmode.h"
 #include "antd_icons.h"
 
@@ -20,31 +20,6 @@
 #include <optional>
 
 namespace snow_shot::presentation::toolbar_layout {
-
-struct StackPresentation {
-    QStringList itemIds;
-    QStringList popoverItemIds;
-
-    [[nodiscard]] QString entryItemId() const {
-        return popoverItemIds.value(0);
-    }
-};
-
-template <typename IsAvailable>
-[[nodiscard]] StackPresentation stackPresentation(const QStringList& position,
-                                                  IsAvailable isAvailable) {
-    StackPresentation result;
-    for (const QString& itemId : position) {
-        if (isAvailable(itemId)) {
-            result.itemIds.push_back(itemId);
-        }
-    }
-    // Settings store a vertical stack from top to bottom. The bottom available tool is
-    // the initial trigger and the leftmost option in the horizontal popover.
-    result.popoverItemIds = result.itemIds;
-    std::reverse(result.popoverItemIds.begin(), result.popoverItemIds.end());
-    return result;
-}
 
 enum class Item {
     Select,

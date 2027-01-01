@@ -15,6 +15,11 @@
 #include <QPointer>
 #include <QRect>
 #include <QRectF>
+#include <memory>
+
+namespace snow_shot::presentation::toolbar_layout {
+class ToolbarStackState;
+}
 
 class ScreenshotColorPickerWindow;
 class ScreenshotOverlayWindow;
@@ -34,6 +39,7 @@ class ScreenshotOverlayUiHost final : public QObject {
 
     ScreenshotToolbarWindow* ensureToolbar();
     ScreenshotToolbarWindow* toolbar() const;
+    void rememberToolbarAction(const QString& itemId);
     void attachToolbarToOverlay(ScreenshotOverlayWindow* overlay);
     void undoCanvasEdit();
     void redoCanvasEdit();
@@ -91,6 +97,7 @@ class ScreenshotOverlayUiHost final : public QObject {
     ScreenshotSelectionToolbarCommandSink* m_selectionToolbarCommands = nullptr;
     QObjectCleanupHandler m_ownedWidgets;
     QPointer<ScreenshotToolbarWindow> m_toolbar;
+    std::shared_ptr<snow_shot::presentation::toolbar_layout::ToolbarStackState> m_actionStacks;
     QPointer<SnowCanvasWidget> m_toolbarStyleCanvas;
     QMetaObject::Connection m_toolbarStyleConnection;
     QPointer<QObject> m_toolbarStyleBinding;

@@ -67,7 +67,6 @@ ScreenshotToolPalette::Options canvasOptions() {
     options.showTextTool = true;
     options.showSequenceNumberTool = true;
     options.showGlobalCanvasActions = true;
-    options.separatorAfterSelect = true;
     options.toolbarLayout = storage::ScreenshotToolbarSettings().layout(
         storage::ScreenshotToolbarLayoutKind::DrawingTools);
     options.styleDefaults = screenshotCanvasToolStyleDefaults();

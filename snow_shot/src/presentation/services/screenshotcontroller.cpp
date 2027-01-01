@@ -234,8 +234,15 @@ struct PendingCaptureCommand {
 };
 
 struct CaptureActionStart {
-    bool accepted = false;
+    // A duplicate request or a locally reported failure can consume the input
+    // without starting an export. Only Started changes the toolbar selection.
+    enum Status { Rejected, Started, Consumed };
+    Status status = Rejected;
     QString error{};
+
+    [[nodiscard]] bool handled() const {
+        return status != Rejected;
+    }
 };
 
 QString captureActionMessage(CaptureAction action, bool success) {
@@ -547,9 +554,10 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void syncActiveTool();
     void commitRecognitionTool(ScreenshotActiveTool tool);
     enum class RecognitionIntent { Activate, Restore };
-    void activateRecognitionTool(ScreenshotActiveTool tool,
-                                 RecognitionIntent intent = RecognitionIntent::Activate,
-                                 CaptureCommandInvocation invocation = {});
+    CaptureActionStart
+    activateRecognitionTool(ScreenshotActiveTool tool,
+                            RecognitionIntent intent = RecognitionIntent::Activate,
+                            CaptureCommandInvocation invocation = {});
     void activateRecognitionToolForSelection(ScreenshotActiveTool tool);
     [[nodiscard]] std::optional<quint64> beginImageExport();
     enum class ShutterSoundTiming { CaptureStart, ExportStart };
@@ -772,8 +780,9 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void saveSelectionWithSnowDialog();
     void saveRecognitionResultWithSystemDialog(const ScreenshotRecognitionFileSnapshot& snapshot);
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-    void saveRecognizedDocument(ScreenshotRecognitionFileSnapshot snapshot, QString path,
-                                std::optional<QString> quickSaveBaseName = std::nullopt);
+    [[nodiscard]] CaptureActionStart
+    saveRecognizedDocument(ScreenshotRecognitionFileSnapshot snapshot, QString path,
+                           std::optional<QString> quickSaveBaseName = std::nullopt);
 #endif
     [[nodiscard]] ScreenshotSelectionImageOutput selectionImageOutput(ScreenshotExportTasks& tasks);
     [[nodiscard]] bool requestScrollingImageOutput(
@@ -1491,14 +1500,14 @@ bool ScreenshotController::Impl::invokeCaptureCommand(const ScreenshotCaptureCom
                                                       CaptureCommandInvocation invocation) {
     if (!commandState(command).enabled)
         return false;
-    if (command.pending == CaptureAction::RecognizeText) {
-        activateRecognitionTool(ScreenshotActiveTool::Ocr, RecognitionIntent::Activate, invocation);
-        return true;
-    }
-    if (command.pending == CaptureAction::RecognizeTextAndCopy)
-        return copyRecognitionInBackground(command.pending).accepted;
-    if (!command.supportsSilentExecution) {
-        (this->*command.execute)();
+    if (!invocation.directExport) {
+        if (command.selection == snow_shot::presentation::ToolbarSelection::Dispatch)
+            m_overlayCoordinator->rememberToolbarAction(command.item);
+        if (command.pending == CaptureAction::RecognizeText)
+            activateRecognitionTool(ScreenshotActiveTool::Ocr, RecognitionIntent::Activate,
+                                    invocation);
+        else
+            (this->*command.execute)();
         return true;
     }
 
@@ -1506,9 +1515,17 @@ bool ScreenshotController::Impl::invokeCaptureCommand(const ScreenshotCaptureCom
     const auto feedback = invocation.feedback;
     const bool silent = feedback == ActionFeedback::Desktop;
     const QPointer<ScreenshotController> lifetime(&owner);
+    const quint64 epoch = m_captureEpoch;
     const quint64 sessionId = m_captureState.sessionId;
     CaptureActionStart start;
     switch (action) {
+    case CaptureAction::RecognizeText:
+        start = activateRecognitionTool(ScreenshotActiveTool::Ocr, RecognitionIntent::Activate,
+                                        invocation);
+        break;
+    case CaptureAction::RecognizeTextAndCopy:
+        start = copyRecognitionInBackground(action);
+        break;
     case CaptureAction::Copy:
         start = copySelection(true, feedback);
         break;
@@ -1521,7 +1538,15 @@ bool ScreenshotController::Impl::invokeCaptureCommand(const ScreenshotCaptureCom
     default:
         Q_UNREACHABLE();
     }
-    if (!silent || start.accepted || !lifetime || sessionId != m_captureState.sessionId)
+    // Successful exports retire the session synchronously. A newer capture owns its
+    // own toolbar selection if an observer started it during teardown.
+    if (start.status == CaptureActionStart::Started && lifetime && epoch == m_captureEpoch)
+        m_overlayCoordinator->rememberToolbarAction(command.item);
+    if (start.handled() || !lifetime || sessionId != m_captureState.sessionId)
+        return true;
+    if (action == CaptureAction::RecognizeTextAndCopy)
+        return false;
+    if (!silent)
         return true;
     const auto key = action == CaptureAction::QuickSave ? kSaveMessageKey : kCopyMessageKey;
     m_messages->error(QString::fromLatin1(key),
@@ -1787,7 +1812,7 @@ bool ScreenshotController::Impl::ensureRecognitionFeature() {
             },
             m_windowShortcutManager.get(),
             [this] { return requestCancelCaptureViaShortcut(); },
-            [this] { return copyRecognitionInBackground(CaptureAction::Copy).accepted; },
+            [this] { return copyRecognitionInBackground(CaptureAction::Copy).handled(); },
         },
         &owner);
     QObject::connect(m_ocrController.get(), &ScreenshotOcrController::textResultChanged, &owner,
@@ -3179,7 +3204,7 @@ void ScreenshotController::Impl::setOcrTool() {
 }
 
 void ScreenshotController::Impl::recognizeTextAndCopy() {
-    static_cast<void>(copyRecognitionInBackground(CaptureAction::RecognizeTextAndCopy));
+    invoke(&ScreenshotToolbarCommandSink::recognizeTextAndCopy);
 }
 
 void ScreenshotController::Impl::enableCopyAfterRecognitionFromToolbar() {
@@ -3248,18 +3273,17 @@ void ScreenshotController::Impl::enableCopyAfterRecognitionFromToolbar() {
     modal->open();
 }
 
-void ScreenshotController::Impl::activateRecognitionTool(ScreenshotActiveTool tool,
-                                                         RecognitionIntent intent,
-                                                         CaptureCommandInvocation invocation) {
+CaptureActionStart ScreenshotController::Impl::activateRecognitionTool(
+    ScreenshotActiveTool tool, RecognitionIntent intent, CaptureCommandInvocation invocation) {
     if (m_interaction.inactive())
-        return;
+        return {};
 
     const auto current = beginToolActivation();
     if (!ensureRecognitionFeature() || !current())
-        return;
+        return {};
     const bool stopped = stopScrollingCapture(true);
     if (!current())
-        return;
+        return {};
     // The stopped capture cannot be restored if recognition fails to open.
     if (stopped && m_interaction.scrollingCapture())
         m_interaction.setMoveTool(m_selection.hasPixelSelection(), false);
@@ -3272,19 +3296,19 @@ void ScreenshotController::Impl::activateRecognitionTool(ScreenshotActiveTool to
         m_ocrTranslateAfterRecognition = translation;
         if (invocation.directExport) {
             m_ocrAutoActionHandledActivationId = m_ocrActivationId;
-            static_cast<void>(copyRecognitionInBackground(CaptureAction::RecognizeText));
-            return;
+            return copyRecognitionInBackground(CaptureAction::RecognizeText);
         }
         static_cast<void>(resetCanvasEditingState(/*preserveTool=*/true));
         if (!current())
-            return;
+            return {};
     }
     m_ocrController->activate(tool);
     if (!current())
-        return;
+        return {};
     m_presentationServices->updateOverlayState();
     if (current() && stopped)
         restoreToolUiAfterScrollingCapture();
+    return {CaptureActionStart::Started};
 }
 
 void ScreenshotController::Impl::handleAutomaticTextRecognitionAction(bool available) {
@@ -4051,12 +4075,12 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
             if (!desktop)
                 m_messages->error(QString::fromLatin1(kCopyMessageKey), error);
             completeScrollingResultExport(*exportGeneration);
-            return {false, std::move(error)};
+            return {CaptureActionStart::Rejected, std::move(error)};
         }
         SNOW_SHOT_PIN_PERF_MILESTONE("controller.snapshot_requested");
         playExportShutterSound(userInitiated);
         detachCaptureForExport(focus, *exportGeneration);
-        return {true};
+        return {CaptureActionStart::Started};
     }
     [[maybe_unused]] const QRect perfSelection = m_selection.pixelSelection();
     SNOW_SHOT_PIN_PERF_BEGIN("normal-selection", perfSelection.width(), perfSelection.height());
@@ -4113,8 +4137,9 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
         static_cast<void>(finishImageExport(*exportGeneration));
         if (!desktop)
             m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
-        return {false, QCoreApplication::translate("ScreenshotOcrController",
-                                                   "Unable to read the selected screenshot")};
+        return {CaptureActionStart::Rejected,
+                QCoreApplication::translate("ScreenshotOcrController",
+                                            "Unable to read the selected screenshot")};
     }
     request->recognitionResults = recognitionResults;
     request->recognitionVisible = recognitionVisible;
@@ -4186,12 +4211,13 @@ CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
         qWarning("Failed to present screenshot pin export");
         if (!desktop)
             m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
-        return {false, QCoreApplication::translate("ScreenshotController",
-                                                   "The pin window could not be opened")};
+        return {CaptureActionStart::Rejected,
+                QCoreApplication::translate("ScreenshotController",
+                                            "The pin window could not be opened")};
     }
     SNOW_SHOT_PIN_PERF_MILESTONE("controller.export_scheduled");
     detachCaptureForExport(focus, *exportGeneration);
-    return {true};
+    return {CaptureActionStart::Started};
 }
 
 void ScreenshotController::Impl::completePinExport(
@@ -5264,14 +5290,14 @@ CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback
     auto fileSnapshot =
         m_ocrController != nullptr ? m_ocrController->fileExportSnapshot() : std::nullopt;
     if (!snapshotLifetime || sessionId != m_captureState.sessionId)
-        return {true};
+        return {CaptureActionStart::Consumed};
     if (fileSnapshot) {
         const bool desktop = feedback == ActionFeedback::Desktop;
         if (desktop ? !fileSnapshot->hasContent() : fileSnapshot->isMissingTableResult()) {
             const auto error = ScreenshotRecognitionFileExport::noResultMessage();
             if (!desktop)
                 m_messages->error(QString::fromLatin1(kSaveMessageKey), error);
-            return {false, error};
+            return {CaptureActionStart::Rejected, error};
         }
         if (!m_selection.hasPixelSelection() || !ensureExportFeature() ||
             !prepareCanvasForImageExport())
@@ -5294,16 +5320,14 @@ CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback
                                                  fileActionResult(result));
                 });
             if (!job.isValid())
-                return {false, exportQueueFullMessage()};
+                return {CaptureActionStart::Rejected, exportQueueFullMessage()};
             m_recognitionSaveJobs.insert(id, std::move(job));
             detachCaptureForExport(ScreenshotCaptureFocusDisposition::RestorePrevious);
-            return {true};
+            return {CaptureActionStart::Started};
         }
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-        if (fileSnapshot->document) {
-            saveRecognizedDocument(*fileSnapshot, directory, std::optional{baseName});
-            return {true};
-        }
+        if (fileSnapshot->document)
+            return saveRecognizedDocument(std::move(*fileSnapshot), directory, baseName);
 #endif
         const auto result =
             ScreenshotRecognitionFileExport::quickSave(*fileSnapshot, directory, baseName);
@@ -5316,7 +5340,7 @@ CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback
             return {};
         }
         detachCaptureForExport(ScreenshotCaptureFocusDisposition::RestorePrevious);
-        return {true};
+        return {CaptureActionStart::Started};
     }
 #endif
     if ((!activeScrollingViewport() && !m_selection.hasPixelSelection()) ||
@@ -5399,13 +5423,13 @@ CaptureActionStart ScreenshotController::Impl::startDetachedImageExport(
             static_cast<void>(finishImageExport(*generation));
         else if (receiver)
             detachedExportFailure(*generation, error)();
-        return {false, std::move(error)};
+        return {CaptureActionStart::Rejected, std::move(error)};
     }
     if (receiver)
         playExportShutterSound();
     if (receiver)
         detachCaptureForExport(focus);
-    return {true};
+    return {CaptureActionStart::Started};
 }
 
 void ScreenshotController::Impl::printSelection() {
@@ -6032,7 +6056,7 @@ void ScreenshotController::Impl::saveRecognitionResultWithSystemDialog(
         return;
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
     if (snapshot.document) {
-        saveRecognizedDocument(snapshot, primaryPath);
+        static_cast<void>(saveRecognizedDocument(snapshot, primaryPath));
         return;
     }
 #endif
@@ -6053,11 +6077,12 @@ void ScreenshotController::Impl::saveRecognitionResultWithSystemDialog(
 }
 
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-void ScreenshotController::Impl::saveRecognizedDocument(ScreenshotRecognitionFileSnapshot snapshot,
-                                                        QString path,
-                                                        std::optional<QString> quickSaveBaseName) {
+CaptureActionStart
+ScreenshotController::Impl::saveRecognizedDocument(ScreenshotRecognitionFileSnapshot snapshot,
+                                                   QString path,
+                                                   std::optional<QString> quickSaveBaseName) {
     if (m_documentSaveJob.isValid())
-        return;
+        return {CaptureActionStart::Consumed};
     const bool manualSave = !quickSaveBaseName;
     const QPointer<ScreenshotController> lifetime(&owner);
     const auto complete = [this, lifetime, epoch = m_captureEpoch,
@@ -6084,9 +6109,11 @@ void ScreenshotController::Impl::saveRecognizedDocument(ScreenshotRecognitionFil
     };
     m_documentSaveJob = saveRecognitionFile(&owner, std::move(snapshot), std::move(path),
                                             std::move(quickSaveBaseName), complete);
-    if (!m_documentSaveJob.isValid())
-        complete(ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue,
-                                                     exportQueueFullMessage()));
+    if (m_documentSaveJob.isValid())
+        return {CaptureActionStart::Started};
+    complete(ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue,
+                                                 exportQueueFullMessage()));
+    return {CaptureActionStart::Consumed};
 }
 #endif
 
@@ -6598,11 +6625,11 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
                 m_messages->error(QString::fromLatin1(kCopyMessageKey), error);
             completeScrollingResultExport(*exportGeneration);
             ScreenshotClipboardService::cancelPublication(output.copy->id);
-            return {false, std::move(error)};
+            return {CaptureActionStart::Rejected, std::move(error)};
         }
         playExportShutterSound(userInitiated);
         detachCaptureForExport(ScreenshotCaptureFocusDisposition::RestorePrevious);
-        return {true};
+        return {CaptureActionStart::Started};
     }
     output.imageScale = imageExportScale();
     prepareFollowUpPin(output.tasks);
@@ -6637,9 +6664,10 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
         ScreenshotClipboardService::cancelPublication(output.copy->id);
         if (feedback == ActionFeedback::Capture)
             m_captureWorkflow->cancelCapture();
-        return {false, QCoreApplication::translate(
-                           "ScreenshotController",
-                           "The screenshot clipboard operation could not be started")};
+        return {
+            CaptureActionStart::Rejected,
+            QCoreApplication::translate("ScreenshotController",
+                                        "The screenshot clipboard operation could not be started")};
     }
     if (shouldSnapshotHistory && !prepareHistoryCandidate(historyCandidate.get())) {
         static_cast<void>(finishImageExport(*exportGeneration));
@@ -6650,7 +6678,7 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
     }
     playExportShutterSound(userInitiated);
     detachCaptureForExport(ScreenshotCaptureFocusDisposition::RestorePrevious);
-    return {true};
+    return {CaptureActionStart::Started};
 }
 
 void ScreenshotController::Impl::saveImageForCopy(
@@ -7270,7 +7298,7 @@ CaptureActionStart ScreenshotController::Impl::copyRecognitionInBackground(Captu
         translate, publication, error);
     if (!lifetime || sessionId != m_captureState.sessionId) {
         ScreenshotClipboardService::cancelPublication(publication);
-        return {true};
+        return {CaptureActionStart::Consumed};
     }
     if (background && manual && translate) {
         output.copy = m_copies->track(publication);
@@ -7289,11 +7317,11 @@ CaptureActionStart ScreenshotController::Impl::copyRecognitionInBackground(Captu
     }
     detachCaptureForExport(ScreenshotCaptureFocusDisposition::RestorePrevious);
     if (!lifetime)
-        return {true};
+        return {CaptureActionStart::Consumed};
     if (!session) {
         if (ScreenshotClipboardService::publicationCurrent(publication))
             showDesktopActionResult(action, {ActionOutcome::Failed, std::move(error)});
-        return {true};
+        return {CaptureActionStart::Consumed};
     }
     session->prepareBackgroundCopy(
         [session, lifetime, publication, output = std::move(output), empty = messages.empty,
@@ -7312,7 +7340,7 @@ CaptureActionStart ScreenshotController::Impl::copyRecognitionInBackground(Captu
             impl.publishRecognitionPayload(std::move(mime), publication, std::move(output),
                                            userInitiated);
         });
-    return {true};
+    return {CaptureActionStart::Started};
 }
 
 bool ScreenshotController::Impl::beginCapture(CaptureStartOptions options) {

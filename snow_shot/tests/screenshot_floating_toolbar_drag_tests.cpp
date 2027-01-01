@@ -47,6 +47,7 @@
 #include <QTemporaryDir>
 #include <QWindow>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <functional>
@@ -1549,7 +1550,6 @@ void styleToolChangesKeepThePresetWindowSize() {
     options.showOcrTool = true;
     options.showScrollingScreenshotTool = true;
     options.showScreenRecordButton = true;
-    options.separatorBeforeShape = true;
     options.actions = ScreenshotToolPalette::PinAction | ScreenshotToolPalette::CancelAction |
                       ScreenshotToolPalette::CopyAction;
     ScreenshotFloatingToolPaletteWindow window(options);
@@ -2083,8 +2083,17 @@ void screenshotActionLayoutReloadIsWindowScopedAndFitsThePreset() {
         require(
             actionToolbarButtonCount(*screenshotToolbar.palette()) ==
                     expectedDefaultActionButtonCount &&
-                screenshotToolbar.palette()->findChild<adqt::widgets::AdButton*>(
-                    QStringLiteral("screenshotTableQrButton")) != nullptr,
+                std::ranges::any_of(
+                    screenshotToolbar.palette()
+                        ->mainPanel()
+                        ->findChildren<adqt::widgets::AdButton*>(),
+                    [](const auto* button) {
+                        const auto items =
+                            button->property("screenshotToolbarPositionItems").toStringList();
+                        return !button->isHidden() &&
+                               items.contains(QStringLiteral("table-recognition")) &&
+                               items.contains(QStringLiteral("barcode-recognition"));
+                    }),
             "restoring the default layout should restore the shared recognition/conversion slot");
         require(actionToolbarButtonCount(*genericToolbar.palette()) == 2,
                 "restoring the screenshot layout must not modify generic palettes");
