@@ -5167,9 +5167,9 @@ void cachedPinnedOcrAvailableWithoutRecognitionProvider() {
     require(toolbar != nullptr && toolbarWindow->isVisible(),
             "explicit drawing activation should open the toolbar");
     auto* ocrButton = toolbarButtonNamed(*toolbar, QStringLiteral("Text recognition"));
-    auto* tableQrButton = toolbar->findChild<QWidget*>(QStringLiteral("screenshotTableQrButton"));
-    require(ocrButton != nullptr && ocrButton->isEnabled() && tableQrButton != nullptr &&
-                tableQrButton->isEnabled(),
+    require(ocrButton != nullptr && ocrButton->isEnabled() &&
+                toolbar->canActivateScreenshotShortcut(QStringLiteral("table_recognition")) &&
+                toolbar->canActivateScreenshotShortcut(QStringLiteral("qr_code_recognition")),
             "cached text, table and barcode controls must be enabled without providers");
     require(QMetaObject::invokeMethod(toolbar, "tableRequested", Qt::DirectConnection),
             "the table toolbar action should activate");
@@ -5189,7 +5189,9 @@ void cachedPinnedOcrAvailableWithoutRecognitionProvider() {
                 mimeData->text() == QStringLiteral("Saved barcode"),
             "cached barcodes must display and copy without a provider");
     session->invalidate();
-    require(!action->isEnabled() && !ocrButton->isEnabled() && !tableQrButton->isEnabled(),
+    require(!action->isEnabled() && !ocrButton->isEnabled() &&
+                !toolbar->canActivateScreenshotShortcut(QStringLiteral("table_recognition")) &&
+                !toolbar->canActivateScreenshotShortcut(QStringLiteral("qr_code_recognition")),
             "invalidated results must not leave provider-free recognition controls enabled");
 }
 
@@ -5885,12 +5887,10 @@ void pinnedLargeImageRemainsOpenWhenEnteringDrawingMode(SnowCanvasRuntime&) {
             "large pinned window did not enter drawing mode");
     ScreenshotToolPalette* toolbar =
         controller->toolbarWindow() != nullptr ? controller->toolbarWindow()->palette() : nullptr;
-    auto* tableQrButton =
-        toolbar != nullptr ? toolbar->findChild<QWidget*>(QStringLiteral("screenshotTableQrButton"))
-                           : nullptr;
-    require(tableQrButton != nullptr, "large pinned table and QR trigger was not found");
-    require(!tableQrButton->isEnabled(),
-            "large pinned images should disable the table and QR trigger");
+    require(toolbar &&
+                !toolbar->canActivateScreenshotShortcut(QStringLiteral("table_recognition")) &&
+                !toolbar->canActivateScreenshotShortcut(QStringLiteral("qr_code_recognition")),
+            "large pinned images should disable both Table and Barcode recognition");
     require(snow_shot::presentation::pinnedContentRect(guardedWindow->currentNativeGeometry()) ==
                 config.nativeGeometry,
             "large pinned window geometry changed after entering drawing mode");

@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTE_H
 
 #include "snow_shot/presentation/screenshotocrtextedit.h"
+#include "snow_shot/presentation/screenshottoolbarstackstate.h"
 #include "snow_shot/presentation/recordingkeyboardoptions.h"
 #include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
@@ -278,8 +279,11 @@ class ScreenshotToolPalette final : public QWidget,
         bool preserveParentBackground = false;
         bool showDragHandle = false;
         bool showHistoryActions = false;
-        // The host confirms tool requests through setActiveTool() after dispatch.
-        bool hostSelectsTool = false;
+        // Capture may reject requests or finish without activating a tool.
+        bool hostConfirmsSelection = false;
+        // The capture host can accept commands before the first window exists.
+        std::shared_ptr<snow_shot::presentation::toolbar_layout::ToolbarStackState>
+            actionStackState;
         bool showMoveTool = false;
         bool enableMoveOptionsToolbar = false;
         MoveToolPresentation moveToolPresentation = MoveToolPresentation::EditSelection;
@@ -314,7 +318,6 @@ class ScreenshotToolPalette final : public QWidget,
         bool showImageEditingAction = false;
         bool showOpenInAnotherAppAction = false;
         bool showAirDropButton = false;
-        bool saveButtonWithResultActions = false;
         bool copyButtonWithNeutralIcon = false;
         bool showScreenRecordButton = false;
         bool showRecordingControls = false;
@@ -322,8 +325,6 @@ class ScreenshotToolPalette final : public QWidget,
         Qt::WindowModality dialogModality = Qt::WindowModal;
         bool showTrailingDragHandle = false;
         bool enableStyleToolbar = true;
-        bool separatorAfterSelect = false;
-        bool separatorBeforeShape = false;
         bool separatorBeforeConfirm = false;
         bool showDrawingModeShortcutOnConfirm = false;
         Actions actions = NoActions;
@@ -393,6 +394,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setMoveOptionsToolbarVisible(bool visible);
     bool recordingExportSettingsVisible() const;
     void setActiveTool(Tool tool);
+    void rememberToolbarAction(const QString& itemId);
     void refreshShortcutTooltips();
     void setScreenshotShortcutContext(snow_shot::shortcuts::LocalShortcutContext context);
     void setGlobalCanvasClickThrough(bool enabled);
@@ -804,33 +806,31 @@ class ScreenshotToolPalette final : public QWidget,
                                          bool finishReconcile = true);
     bool prepareStyleControlsForActivation(Tool destinationTool);
     bool finishStyleControlsActivation(Tool destinationTool);
-    bool addMainToolButtons(const Options& options, QBoxLayout* layout);
-    bool addMainHistoryButtons(const Options& options, QBoxLayout* layout);
-    bool addMainSecondaryButtons(const Options& options, QBoxLayout* layout);
-    void addMainActionButtons(const Options& options, QBoxLayout* layout);
-    void applyMainToolbarLayout(bool notify);
+    void createDrawingButtons(const Options& options);
+    void createHistoryButtons();
+    void createActionButtons(const Options& options);
+    void createResultButtons(const Options& options);
+    void createRecordingButtons();
+    enum class LayoutChange { Initial, Drawing, Actions };
+    void applyMainToolbarLayout(LayoutChange change);
+    void createDrawingToolGroup(const QStringList& position);
+    void createActionToolGroup(const QStringList& position, bool initial);
     adqt::widgets::AdButton* drawingToolButton(const QString& itemId) const;
     adqt::widgets::AdButton* drawingItemButton(const QString& itemId) const;
-    adqt::widgets::AdButton* drawingToolEntryButton(Tool tool) const;
     Tool rememberedDrawingMode(Tool tool) const;
     void rememberDrawingMode(Tool tool);
     void rememberLastUsedDrawingTool(Tool tool);
     void recordUserDrawingToolIntent(Tool tool);
     [[nodiscard]] bool drawingToolCanBeActivated(Tool tool) const;
     [[nodiscard]] bool canActivateToolShortcut(Tool tool) const;
-    [[nodiscard]] adqt::widgets::AdButton* toolEntryButton(Tool tool) const;
-    void clearDrawingToolGroups();
-    void releaseDrawingToolGroupPopover(adqt::widgets::AdButton* trigger);
     bool activateToolFromToolbar(Tool tool, bool toggleVisibleButton = true);
     void activateDefaultToolbarTool();
     void requestToolActivation(Tool tool);
-    void selectDrawingToolGroupEntry(Tool tool);
     void selectDrawingItemGroupEntry(const QString& itemId);
     bool activateDrawingItem(const QString& itemId, bool toggleVisibleButton = true);
     [[nodiscard]] bool historyActionEnabled(const QString& itemId) const;
     [[nodiscard]] bool canActivateHistoryItem(const QString& itemId) const;
     void refreshDrawingToolGroup(int groupIndex);
-    void addRecordingControls(QBoxLayout* layout);
     [[nodiscard]] adqt::widgets::AdButton* recordingActionSourceButton(const QString& itemId) const;
     enum class RecordingAudioControl { Microphone, SystemAudio };
     void activateRecordingAudio(RecordingAudioControl control);
@@ -854,13 +854,9 @@ class ScreenshotToolPalette final : public QWidget,
     void refreshRecordingPostProcessingOptions();
     void refreshRecordingOptionRadio(adqt::widgets::AdRadio* radio, const QString& label);
     void refreshRecordingHighlightSwatch();
-    void setTableQrEntryTool(Tool tool);
-    void refreshTableQrTrigger();
-    void selectDynamicEntryTool(Tool tool);
     void refreshRecognitionProgress();
     void refreshTableEditingControls();
     void refreshTextEditingControls();
-    void updateTableQrEnabled();
     void updateToolbarGeometry();
     void updateStyleToolbarGeometryOnly();
     void commitLayout();
@@ -871,7 +867,7 @@ class ScreenshotToolPalette final : public QWidget,
     void updateToolbarRowGeometry(bool styleToolbarVisible);
     [[nodiscard]] bool annotationOptionsActive() const;
     [[nodiscard]] QAbstractButton* nextAnnotationOptionButton() const;
-    void setActiveToolButton(adqt::widgets::AdButton* activeButton);
+    void updateToolSelection(std::optional<Tool> previous);
     bool clearActiveToolState();
     bool setStyleControlsActive(Tool tool);
     QWidget* styleControlsForTool(Tool tool) const;
@@ -890,7 +886,7 @@ class ScreenshotToolPalette final : public QWidget,
     void refreshThemeDependentIcons();
     void synchronizeFilterModeGroups(Tool tool);
     void updateBrushFilterStrokeWidthControls();
-    [[nodiscard]] std::optional<RecordingCommand> recordingShortcutCommand(const QString& id) const;
+    [[nodiscard]] QString recordingShortcutItem(const QString& id) const;
     [[nodiscard]] std::optional<RecordingCommand> recordingItemCommand(const QString& id) const;
     bool invokeRecordingCommand(RecordingCommand command);
     void updateRecordingControls();
@@ -984,36 +980,23 @@ class ScreenshotToolPalette final : public QWidget,
         QVector<Tool> tools;
     };
 
-    struct DrawingToolGroup {
-        QStringList itemIds;
-        QString entryItemId;
+    struct ToolGroup {
+        snow_shot::presentation::toolbar_layout::StackPresentation stack;
         adqt::widgets::AdButton* trigger = nullptr;
         adqt::widgets::AdPopover* popover = nullptr;
         QVector<adqt::widgets::AdButton*> optionButtons;
         QVector<int> optionValues;
-        QStringList popoverItemIds;
-        bool ownsTrigger = false;
-        bool popoverConstructing = false;
-    };
-
-    struct ActionToolGroup {
-        QStringList itemIds;
-        QString entryItemId;
-        adqt::widgets::AdButton* trigger = nullptr;
-        adqt::widgets::AdPopover* popover = nullptr;
-        QVector<adqt::widgets::AdButton*> optionButtons;
-        QVector<int> optionValues;
-        QStringList popoverItemIds;
         bool ownsTrigger = false;
         bool popoverConstructing = false;
     };
 
     void ensureDrawingToolGroupPopover(adqt::widgets::AdButton* trigger);
     void ensureActionToolGroupPopover(adqt::widgets::AdButton* trigger);
-    void releaseActionToolGroupPopover(adqt::widgets::AdButton* trigger);
+    static void clearToolGroups(QVector<ToolGroup>& groups);
+    static void releaseToolGroupPopover(QVector<ToolGroup>& groups,
+                                        adqt::widgets::AdButton* trigger);
     void clearActionToolGroups();
     [[nodiscard]] adqt::widgets::AdButton* actionToolSourceButton(const QString& itemId) const;
-    [[nodiscard]] adqt::widgets::AdButton* actionToolEntryButton(const QString& itemId) const;
     [[nodiscard]] bool actionToolAvailable(const QString& itemId) const;
     struct ActionToolState {
         bool enabled = false;
@@ -1023,8 +1006,8 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] bool canActivateActionTool(const QString& itemId) const;
     bool activateActionTool(const QString& itemId, bool toggleVisibleButton = true);
     void bindActionToolButton(adqt::widgets::AdButton* button, const QString& itemId);
-    void selectActionToolGroupEntry(const QString& itemId);
-    adqt::widgets::AdButton* createActionToolGroup(const QStringList& itemIds);
+    void refreshActionToolGroupForItem(const QString& itemId);
+    [[nodiscard]] QString activeActionItemId() const;
     void refreshActionToolGroup(int groupIndex);
     class ShortcutTooltips;
     std::unique_ptr<ShortcutTooltips> m_shortcutTooltips;
@@ -1106,15 +1089,10 @@ class ScreenshotToolPalette final : public QWidget,
     QVector<QSpacerItem*> m_documentActionSpacers;
     ScreenshotRecognitionModelState m_documentRecognitionModelState;
     adqt::widgets::AdButton* m_tableButton = nullptr;
-    adqt::widgets::AdButton* m_tableOptionButton = nullptr;
     adqt::widgets::AdButton* m_qrButton = nullptr;
     adqt::widgets::AdButton* m_latexButton = nullptr;
     adqt::widgets::AdButton* m_markdownButton = nullptr;
     adqt::widgets::AdButton* m_htmlButton = nullptr;
-    adqt::widgets::AdPopover* m_tableQrPopover = nullptr;
-    QVector<adqt::widgets::AdButton*> m_tableQrOptionButtons;
-    QVector<int> m_tableQrOptionValues;
-    Tool m_tableQrEntryTool = Tool::Table;
     bool m_originalImageToggleEnabled = true;
     adqt::widgets::AdButton* m_showOriginalImageButton = nullptr;
     QSpacerItem* m_showOriginalImageSpacing = nullptr;
@@ -1282,7 +1260,6 @@ class ScreenshotToolPalette final : public QWidget,
     Tool m_lastHighlightTool = Tool::BrushHighlight;
     Tool m_lastFilterTool = Tool::BrushFilter;
     Tool m_lastEraserTool = Tool::Eraser;
-    adqt::widgets::AdButton* m_activeToolButton = nullptr;
     QVector<QFrame*> m_styleSeparatorFrames;
     QVector<QFrame*> m_recordExportSettingsSeparators;
     QVector<QFrame*> m_panelFrames;
@@ -1356,8 +1333,6 @@ class ScreenshotToolPalette final : public QWidget,
     QString m_qrCodeError;
     adqt::widgets::AdButton* m_showQrCodeButton = nullptr;
     bool m_ocrEnabled = true;
-    bool m_tableEnabled = true;
-    bool m_qrEnabled = true;
     bool m_jumpToTranslationPageVisible = false;
     Qt::CheckState m_copyAfterRecognitionState = Qt::Unchecked;
 
@@ -1394,9 +1369,10 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_moveOptionsToolbarVisible = false;
     std::optional<snow_shot::storage::ScreenshotToolbarLayout> m_toolbarLayout;
     snow_shot::storage::ScreenshotToolbarLayout m_actionToolsLayout;
-    bool m_actionToolsLayoutExplicit = false;
-    QVector<DrawingToolGroup> m_drawingToolGroups;
-    QVector<ActionToolGroup> m_actionToolGroups;
+    snow_shot::presentation::toolbar_layout::ToolbarStackState m_drawingStacks;
+    bool m_alwaysShowFirst = false;
+    QVector<ToolGroup> m_drawingToolGroups;
+    QVector<ToolGroup> m_actionToolGroups;
     FilterEditor m_filterEditor;
     FilterEditor m_brushFilterEditor;
     FilterEditor m_autoFilterEditor;

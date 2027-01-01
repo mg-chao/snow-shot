@@ -7,6 +7,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QRect>
+#include <memory>
 
 class QEnterEvent;
 class QScreen;
@@ -16,8 +17,11 @@ class ScreenshotToolbarWindow final : public ScreenshotFloatingToolPaletteWindow
     Q_OBJECT
 
   public:
-    explicit ScreenshotToolbarWindow(ScreenshotToolbarCommandSink& commands,
-                                     QWidget* parent = nullptr);
+    explicit ScreenshotToolbarWindow(
+        ScreenshotToolbarCommandSink& commands,
+        std::shared_ptr<snow_shot::presentation::toolbar_layout::ToolbarStackState> actionStacks =
+            {},
+        QWidget* parent = nullptr);
     void resetForNewCapture();
     void setToolbarSize(const QString& size);
     void setToolbarLayout(const snow_shot::storage::ScreenshotToolbarLayout& layout);

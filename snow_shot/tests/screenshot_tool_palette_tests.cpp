@@ -3886,6 +3886,21 @@ void recordingActionLayoutSupportsStacksHidingAndStatefulSlots() {
             "choosing a recording stack alternative makes it the selected action");
     palette.setRecordingSession(Status::pausedCopying());
     require(pauseGroup->busy(), "a selected Copy stack action carries the Copy spinner");
+    require(!palette.activateRecordingShortcut(QStringLiteral("toggle_recording")) &&
+                pauseGroup->property("screenshotToolbarItemId") == copy,
+            "a rejected shortcut keeps the selected recording action");
+    palette.setRecordingSession(Status::paused());
+    require(palette.activateRecordingShortcut(QStringLiteral("toggle_recording")) && resumes == 3 &&
+                pauseGroup->property("screenshotToolbarItemId") == pause,
+            "Resume selects the shared Pause/Resume entry");
+    require(palette.activateRecordingShortcut(QStringLiteral("copy_to_clipboard")) && copies == 3 &&
+                pauseGroup->property("screenshotToolbarItemId") == copy,
+            "the recording Copy shortcut selects the same entry as the popover");
+    palette.setToolbarLayout({{{QStringLiteral("arrow")}}, {}});
+    pauseGroup = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotActionToolGroupButton1"));
+    require(pauseGroup && pauseGroup->property("screenshotToolbarItemId") == copy,
+            "rebuilding drawing controls preserves the recording stack");
     palette.setRecordingSession(Status::idle());
     require(pauseGroup->property("screenshotToolbarItemId") == copy && !pauseGroup->isEnabled(),
             "state transitions preserve the selected logical alternative even when disabled");
@@ -4092,8 +4107,6 @@ void screenshotToolbarUsesCanonicalOrderAndSectionSeparators() {
     options.showTableTool = true;
     options.showScreenRecordButton = true;
     options.showScrollingScreenshotTool = true;
-    options.separatorAfterSelect = true;
-    options.separatorBeforeShape = true;
     options.enableStyleToolbar = false;
     options.actions = ScreenshotToolPalette::PinAction | ScreenshotToolPalette::CancelAction |
                       ScreenshotToolPalette::CopyAction;
@@ -5070,7 +5083,6 @@ void commandGroupsKeepFirstButtonWhenEnabled() {
     ScreenshotToolPalette::Options options;
     options.enableStyleToolbar = false;
     options.showSaveButton = true;
-    options.saveButtonWithResultActions = true;
     options.actionToolsLayout = ScreenshotToolbarLayout{
         {{QStringLiteral("quick-save"), QStringLiteral("save-as-file")}}, {}};
     ScreenshotToolPalette palette(options);
@@ -6447,7 +6459,6 @@ void selectToolAndBothSeparatorsFollowCustomLayout() {
     }
     ScreenshotToolPalette::Options options;
     options.toolbarLayout = custom;
-    options.separatorAfterSelect = true;
     options.enableStyleToolbar = false;
     ScreenshotToolPalette palette(options);
     palette.show();
@@ -6542,6 +6553,156 @@ void selectToolAndBothSeparatorsFollowCustomLayout() {
             "legacy layouts must gain the former fixed Select prefix exactly once");
 }
 
+void toolbarStackChoicesFollowConfiguredMembership() {
+    namespace layout = snow_shot::presentation::toolbar_layout;
+    const auto save = QStringLiteral("save-as-file");
+    const auto quick = QStringLiteral("quick-save");
+    const auto copy = QStringLiteral("copy");
+    const auto ocr = QStringLiteral("text-recognition");
+    const auto translate = QStringLiteral("text-translation");
+    const QStringList exports{quick, copy, save};
+    const QStringList text{translate, ocr};
+    layout::ToolbarStackState state;
+    state.setLayout({{exports, text}, {}});
+    require(state.remember(quick) && state.remember(translate) && !state.remember(quick),
+            "independent stack choices can be made before any buttons exist");
+    state.setLayout({{text, exports}, {}}, ocr);
+    const auto visible = [](const QString&) { return true; };
+    const auto recognition = layout::stackPresentation(text, visible);
+    require(recognition.selectedItemId(state) == translate &&
+                recognition.displayedItemId(state, {}, true) == ocr &&
+                recognition.displayedItemId(state, translate, true) == translate,
+            "fixed display follows the active member without overwriting the saved choice");
+    const auto filtered =
+        layout::stackPresentation(exports, [&](const auto& id) { return id != quick; });
+    require(filtered.selectedItemId(state) == save &&
+                layout::stackPresentation(exports, visible).selectedItemId(state) == quick,
+            "filtering a member uses the bottom available option without losing the choice");
+    const QStringList reordered{quick, save, copy};
+    state.setLayout({{text, reordered}, {}});
+    require(layout::stackPresentation(reordered, visible).selectedItemId(state) == copy &&
+                recognition.selectedItemId(state) == translate,
+            "only the reordered stack resets to its new default");
+    state.setLayout({{exports, text}, {}});
+    require(layout::stackPresentation(exports, visible).selectedItemId(state) == save,
+            "restoring an old order cannot resurrect a discarded selection");
+}
+
+void mixedStacksKeepCommandChoicesWhileToolsStayActive() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using snow_shot::storage::ScreenshotToolbarLayout;
+    const auto shape = QStringLiteral("shape");
+    const auto undo = QStringLiteral("undo");
+    const auto ocr = QStringLiteral("text-recognition");
+    const auto save = QStringLiteral("save-as-file");
+    const auto copy = QStringLiteral("copy");
+    ScreenshotToolPalette::Options options;
+    options.enableStyleToolbar = false;
+    options.showShapeTool = true;
+    options.showHistoryActions = true;
+    options.showOcrTool = true;
+    options.showSaveButton = true;
+    options.actions = ScreenshotToolPalette::CopyAction;
+    options.toolbarLayout = ScreenshotToolbarLayout{{{shape, undo, QStringLiteral("redo")}}, {}};
+    options.actionToolsLayout = ScreenshotToolbarLayout{{{ocr, save, copy}}, {}};
+    ScreenshotToolPalette palette(options);
+    const auto trigger = [&](const QString& item) {
+        for (auto* button : mainToolbarButtons(palette))
+            if (button->property("screenshotToolbarPositionItems").toStringList().contains(item))
+                return button;
+        require(false, "find the mixed stack on the main toolbar");
+        return static_cast<adqt::widgets::AdButton*>(nullptr);
+    };
+    SnowCanvasHistoryState history;
+    history.canUndo = true;
+    palette.setHistoryState(history);
+    palette.setActiveTool(Tool::Shape);
+    const QPointer drawing(trigger(shape));
+    require(palette.activateScreenshotShortcut(undo) && palette.activeTool() == Tool::Shape &&
+                drawing->property("screenshotToolbarItemId") == undo &&
+                drawing->buttonStyle() != adqt::widgets::AdButton::ButtonStyle::Solid,
+            "Undo becomes the entry while Shape remains active");
+    palette.setActionToolsLayout({{{save, ocr}, {copy}}, {}});
+    palette.setActiveTool(Tool::Shape);
+    require(drawing && drawing == trigger(shape) &&
+                drawing->property("screenshotToolbarItemId") == undo,
+            "changing actions and synchronizing Shape preserve the drawing trigger and Undo");
+
+    palette.setActiveTool(Tool::Ocr);
+    const QPointer action(trigger(ocr));
+    require(action->property("screenshotToolbarItemId") == ocr &&
+                palette.activateScreenshotShortcut(QStringLiteral("save_as_file")) &&
+                palette.activeTool() == Tool::Ocr &&
+                action->property("screenshotToolbarItemId") == save,
+            "Save becomes the entry while OCR remains active");
+    palette.setToolbarLayout({{{shape}}, {}});
+    require(action && action == trigger(ocr) && action->property("screenshotToolbarItemId") == save,
+            "changing drawing tools preserves the action trigger and Save");
+    palette.setActionToolsLayout({{{copy}, {save, ocr}}, {}});
+    require(trigger(ocr)->property("screenshotToolbarItemId") == save,
+            "moving a stack within its section preserves the command choice");
+    palette.setActionToolsLayout({{{ocr, copy}, {save}}, {}});
+    require(trigger(ocr)->property("screenshotToolbarItemId") == ocr,
+            "a newly formed stack presents the already active tool");
+}
+
+void leavingCropModePreservesStackChoice() {
+    using snow_shot::presentation::ImageEditingMode;
+    using snow_shot::storage::ScreenshotToolbarLayout;
+    using snow_shot::storage::ScreenshotToolbarLayoutKind;
+    const auto crop = QStringLiteral("crop-rows");
+    const auto save = QStringLiteral("save-as-file");
+    ScreenshotToolPalette::Options options;
+    options.actionToolsLayoutKind = ScreenshotToolbarLayoutKind::ImageEditingActionTools;
+    options.showSaveButton = true;
+    options.actionToolsLayout =
+        ScreenshotToolbarLayout{{{crop, save}, {QStringLiteral("expand-rows")}}, {}};
+    ScreenshotToolPalette palette(options);
+    const auto selected = [&] {
+        auto* trigger = mainActionToolbarButtons(palette).value(0);
+        require(trigger, "find the image editing stack");
+        return trigger->property("screenshotToolbarItemId").toString();
+    };
+    palette.setImageEditingMode(ImageEditingMode::CropRows, {});
+    require(selected() == crop, "entering Crop Rows selects it in the stack");
+    require(palette.activateScreenshotShortcut(QStringLiteral("save_as_file")) &&
+                selected() == save,
+            "Save As replaces Crop Rows while the crop controls are active");
+    palette.setImageEditingMode(ImageEditingMode::ExpandRows, {});
+    require(selected() == save, "leaving Crop Rows preserves the more recent Save As choice");
+    palette.setImageEditingMode(ImageEditingMode::CropRows, {});
+    require(selected() == crop, "re-entering Crop Rows selects it again");
+}
+
+void recordingLayoutKeepsActiveDrawingTrigger() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using Button = adqt::widgets::AdButton;
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    options.enableStyleToolbar = false;
+    options.showShapeTool = true;
+    options.showArrowTool = true;
+    const auto shape = QStringLiteral("shape");
+    const auto arrow = QStringLiteral("arrow");
+    options.toolbarLayout = snow_shot::storage::ScreenshotToolbarLayout{{{shape, arrow}}, {}};
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(Tool::Shape);
+    const QPointer trigger(mainDrawingToolbarButtons(palette).value(0));
+    palette.setActionToolsLayout({{{QStringLiteral("copy"), QStringLiteral("pause-resume")}}, {}});
+    require(trigger && trigger == mainDrawingToolbarButtons(palette).value(0) &&
+                trigger->property("screenshotToolbarItemId") == shape &&
+                trigger->buttonStyle() == Button::ButtonStyle::Solid,
+            "recording controls preserve the selected drawing button");
+    palette.setToolbarLayout({{{arrow, shape}}, {}});
+    auto* replacement = mainDrawingToolbarButtons(palette).value(0);
+    require(replacement && replacement->buttonStyle() == Button::ButtonStyle::Solid,
+            "a recreated recording stack highlights the active tool");
+    replacement->click();
+    require(!palette.activeTool() && palette.recordingExportSettingsVisible(),
+            "clicking the selected recording tool returns to export settings");
+}
+
 void drawingHistoryActionsFollowStacksAndHiddenShortcuts() {
     namespace layout = snow_shot::presentation::toolbar_layout;
     ScreenshotToolPalette::Options options;
@@ -6588,6 +6749,12 @@ void drawingHistoryActionsFollowStacksAndHiddenShortcuts() {
     require(undoRequests == 1 &&
                 trigger->property("screenshotToolbarItemId").toString() == QStringLiteral("undo"),
             "selecting Undo must execute it and make it the stack's visible entry");
+    palette.setActionToolsLayout({{{QStringLiteral("copy")}}, {}});
+    trigger = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotDrawingToolGroupButton0"));
+    require(trigger && trigger->property("screenshotToolbarItemId") == QStringLiteral("undo") &&
+                undoRequests == 1,
+            "rebuilding action controls preserves the drawing stack without repeating Undo");
     history.canUndo = false;
     palette.setHistoryState(history);
     materializeLazyPopover(trigger);
@@ -6909,6 +7076,11 @@ void screenshotResultActionsFollowCustomLayout() {
             "selecting Copy must execute it and update the stack trigger");
     trigger->click();
     require(copies == 4, "the selected result stack entry must execute once");
+    palette.setToolbarLayout({{{QStringLiteral("shape")}}, {}});
+    trigger = mainActionToolbarButtons(palette).constFirst();
+    require(trigger->property("screenshotToolbarItemId") == copy,
+            "rebuilding the drawing toolbar preserves the unchanged action stack");
+    popover = popoverForTrigger(trigger);
     require(palette.activateScreenshotShortcut(QStringLiteral("cancel_screenshot")) &&
                 cancels == 3 && trigger->accessibleName() == QStringLiteral("Cancel screenshot"),
             "result shortcuts must select their command in a visible stack");
@@ -6953,7 +7125,7 @@ void pinnedActionLayoutUsesGenericStacks() {
     ScreenshotToolPalette::Options options;
     options.showTableTool = options.showQrTool = options.showOcrTool = true;
     options.showTextTranslationTool = options.showImageConversionTools = true;
-    options.showSaveButton = options.saveButtonWithResultActions = true;
+    options.showSaveButton = true;
     options.showImageEditingAction = true;
     options.showOpenInAnotherAppAction = true;
     options.showAirDropButton = true;
@@ -7285,7 +7457,6 @@ void cloudUploadToolbarContracts() {
         require(storage.setSettings({}), "empty cloud toolbar configuration");
         ScreenshotToolPalette::Options options;
         options.showSaveButton = true;
-        options.saveButtonWithResultActions = pinned;
         options.actionToolsLayoutKind =
             pinned ? snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools
                    : snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
@@ -7477,7 +7648,6 @@ void quickSaveStacksAndLayoutMigration() {
         options.showImageEditingAction = true;
         options.showOpenInAnotherAppAction = true;
         options.showAirDropButton = true;
-        options.saveButtonWithResultActions = pinned;
         options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::ConfirmAction;
         options.actionToolsLayoutKind = layoutKind;
         options.actionToolsLayout = defaults;
@@ -7849,9 +8019,7 @@ void confirmActionRemainsSeparatedAndCallableForPinnedEditing() {
     options.showTextTool = true;
     options.showSequenceNumberTool = true;
     options.showSaveButton = true;
-    options.saveButtonWithResultActions = true;
     options.copyButtonWithNeutralIcon = true;
-    options.separatorAfterSelect = true;
     options.separatorBeforeConfirm = true;
     options.enableStyleToolbar = false;
     options.actionToolsLayoutKind =
@@ -9136,8 +9304,8 @@ void imageConversionToolsExposeRecognitionActions() {
         QStringLiteral("screenshotConvertToMarkdownButton"));
     auto* htmlSource = palette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotConvertToHtmlButton"));
-    auto* qr =
-        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTableQrButton"));
+    auto* qr = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotQrRecognitionButton"));
     auto* group = palette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotActionToolGroupButton0"));
     require(
@@ -25149,6 +25317,7 @@ int main(int argc, char** argv) try {
         recordingPostProcessingOptionsBindState();
         recordingEffectSettingsModal();
         recordingControlsRemainLaidOutAcrossStateChanges();
+        recordingLayoutKeepsActiveDrawingTrigger();
         recordingActionLayoutSupportsStacksHidingAndStatefulSlots();
         recordingAudioStacksUseVisibleAnchorsWithoutCompetingHoverPopovers();
         recordingExportSettingsAndDrawingAvailabilityFollowSessionState();
@@ -25370,6 +25539,8 @@ int main(int argc, char** argv) try {
         configurableToolbarLayoutSupportsArbitraryPopoverGroups();
         selectToolAndBothSeparatorsFollowCustomLayout();
         drawingHistoryActionsFollowStacksAndHiddenShortcuts();
+        toolbarStackChoicesFollowConfiguredMembership();
+        mixedStacksKeepCommandChoicesWhileToolsStayActive();
         recordingDrawingLayoutRendersConfiguredSeparator();
         arrowAndLineUseConfiguredPopoverGroup();
         highlightVariantsUseConfiguredPopoverGroup();
@@ -25404,6 +25575,7 @@ int main(int argc, char** argv) try {
     if (application.arguments().contains(QStringLiteral("--action-toolbar-layout-only"))) {
         screenshotResultActionColorsSurviveLayoutRefreshes();
         screenshotResultActionsFollowCustomLayout();
+        leavingCropModePreservesStackChoice();
         pinnedActionLayoutUsesGenericStacks();
         pinnedConfirmAndSectionSeparatorsFollowCustomLayout();
         screenshotToolbarUsesCanonicalOrderAndSectionSeparators();
@@ -25477,6 +25649,10 @@ int main(int argc, char** argv) try {
     commandGroupsKeepFirstButtonWhenEnabled();
     configurableToolbarLayoutSupportsArbitraryPopoverGroups();
     selectToolAndBothSeparatorsFollowCustomLayout();
+    toolbarStackChoicesFollowConfiguredMembership();
+    mixedStacksKeepCommandChoicesWhileToolsStayActive();
+    leavingCropModePreservesStackChoice();
+    recordingLayoutKeepsActiveDrawingTrigger();
     drawingHistoryActionsFollowStacksAndHiddenShortcuts();
     recordingDrawingLayoutRendersConfiguredSeparator();
     ocrControlReflectsLoadingState();

@@ -138,6 +138,9 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
 
     ScreenshotToolbarWindow* ensureToolbar();
     ScreenshotToolbarWindow* toolbar() const;
+    void rememberToolbarAction(const QString& itemId) {
+        m_uiHost.rememberToolbarAction(itemId);
+    }
     void attachToolbarToOverlay(ScreenshotOverlayWindow* overlay);
     void prewarmToolbarSurface(const ScreenshotDisplaySession& displaySession);
     void undoCanvasEdit();

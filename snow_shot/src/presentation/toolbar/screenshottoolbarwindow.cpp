@@ -16,15 +16,23 @@
 #include <QPointer>
 #include <QScreen>
 #include <QSignalBlocker>
+#include <utility>
 
 namespace {
-ScreenshotToolPalette::Options screenshotToolbarOptions() {
+using snow_shot::presentation::toolbar_layout::ToolbarStackState;
+
+ScreenshotToolPalette::Options screenshotToolbarOptions(std::shared_ptr<ToolbarStackState> stacks) {
     ScreenshotToolPalette::Options options;
     options.showDragHandle = true;
     options.showHistoryActions = true;
     // One capture session can have independent top-level overlays on several displays.
     options.dialogModality = Qt::ApplicationModal;
-    options.hostSelectsTool = true;
+    options.hostConfirmsSelection = true;
+    options.actionStackState = std::move(stacks);
+    const snow_shot::storage::ScreenshotToolbarSettings settings;
+    using Kind = snow_shot::storage::ScreenshotToolbarLayoutKind;
+    options.toolbarLayout = settings.layout(Kind::DrawingTools);
+    options.actionToolsLayout = settings.layout(Kind::ActionTools);
     options.showMoveTool = true;
     options.enableMoveOptionsToolbar = true;
     options.showSelectTool = true;
@@ -55,7 +63,6 @@ ScreenshotToolPalette::Options screenshotToolbarOptions() {
     options.showImageEditingAction = true;
     options.showAirDropButton = true;
     options.showOpenInAnotherAppAction = true;
-    options.separatorBeforeShape = true;
     options.actions = ScreenshotToolPalette::PinAction | ScreenshotToolPalette::CancelAction |
                       ScreenshotToolPalette::CopyAction;
     options.styleDefaults = snow_shot::presentation::screenshotCanvasStyleDefaults();
@@ -72,16 +79,13 @@ Qt::CheckState copyAfterRecognitionState() {
 }
 } // namespace
 ScreenshotToolbarWindow::ScreenshotToolbarWindow(ScreenshotToolbarCommandSink& commands,
+                                                 std::shared_ptr<ToolbarStackState> actionStacks,
                                                  QWidget* parent)
-    : ScreenshotFloatingToolPaletteWindow(screenshotToolbarOptions(), parent),
+    : ScreenshotFloatingToolPaletteWindow(screenshotToolbarOptions(std::move(actionStacks)),
+                                          parent),
       m_commands(commands) {
     snow_shot::platform::prepareWindowForCaptureExclusion(this);
     setToolbarSize(snow_shot::storage::ScreenshotUiSettings().toolbarSize());
-    const snow_shot::storage::ScreenshotToolbarSettings toolbarSettings;
-    setToolbarLayout(
-        toolbarSettings.layout(snow_shot::storage::ScreenshotToolbarLayoutKind::DrawingTools));
-    setActionToolsLayout(
-        toolbarSettings.layout(snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools));
     initializePalette();
     synchronizeJumpToTranslationPageSetting();
     setSelectionDisplayUnit(screenshotSelectionDisplayUnitFromId(

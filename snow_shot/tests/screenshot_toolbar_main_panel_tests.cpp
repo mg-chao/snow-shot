@@ -1785,7 +1785,6 @@ void toolbarSkinProfilesAndLifecycle() {
         options.showRecordingControls = index == 3;
         options.recordingDrawingMode = index == 3;
         if (index == 0) {
-            options.separatorBeforeShape = true;
             options.actions = ScreenshotToolPalette::PinAction |
                               ScreenshotToolPalette::CancelAction |
                               ScreenshotToolPalette::CopyAction;
@@ -1793,7 +1792,6 @@ void toolbarSkinProfilesAndLifecycle() {
             options.moveToolPresentation =
                 ScreenshotToolPalette::MoveToolPresentation::ResizeWindow;
             options.copyButtonWithNeutralIcon = true;
-            options.saveButtonWithResultActions = true;
             options.separatorBeforeConfirm = true;
             options.actions =
                 ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::ConfirmAction;
@@ -2133,7 +2131,6 @@ void airDropToolbarRoutingAndLayoutMigration() {
             auto options = screenshotOptions();
             options.showSaveButton = true;
             options.showAirDropButton = enabled;
-            options.saveButtonWithResultActions = kind == Kind::ActionTools;
             options.actionToolsLayoutKind = kind;
             options.actionToolsLayout = upgraded;
             ScreenshotToolPalette palette(options);
@@ -2273,7 +2270,6 @@ void printToolbarRoutingAndLayoutMigration() {
     for (int variant = 0; variant < 3; ++variant) {
         auto options = screenshotOptions();
         options.showSaveButton = true;
-        options.saveButtonWithResultActions = variant != 2;
         options.actionToolsLayoutKind = variant == 2 ? Kind::PinnedActionTools : Kind::ActionTools;
         if (variant != 0)
             options.actionToolsLayout = layout::normalizedLayout({}, options.actionToolsLayoutKind);
