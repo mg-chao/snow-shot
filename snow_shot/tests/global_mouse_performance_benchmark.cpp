@@ -118,7 +118,7 @@ QJsonObject measureSustainedMotion(BenchmarkApplication& app, Fixture& fixture, 
             const auto deadline = start + std::chrono::milliseconds(i);
             while (Clock::now() < deadline)
                 std::this_thread::yield();
-            submitted[i] = Clock::now();
+            submitted[static_cast<std::size_t>(i)] = Clock::now();
             mouse.send({Kind::Update, id, action, endpoint + QPoint(i + 1, 0)});
         }
     });
@@ -136,10 +136,10 @@ QJsonObject measureSustainedMotion(BenchmarkApplication& app, Fixture& fixture, 
     const auto ns = [](auto duration) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count();
     };
-    for (int i = 1; i < updates; ++i)
+    for (std::size_t i = 1; i < submitted.size(); ++i)
         submissionInterval.append(ns(submitted[i] - submitted[i - 1]));
     for (qsizetype i = 0; i < paints.size(); ++i) {
-        age.append(ns(paints[i].completed - submitted[paints[i].index]));
+        age.append(ns(paints[i].completed - submitted[static_cast<std::size_t>(paints[i].index)]));
         if (i > 0)
             interval.append(ns(paints[i].completed - paints[i - 1].completed));
     }

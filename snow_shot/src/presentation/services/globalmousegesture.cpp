@@ -38,15 +38,21 @@ GlobalMouseGesture::beginButtonDrag(settings::SettingsGlobalMouseAction action,
     if (pending() || m_consumedButtons != Qt::NoButton) {
         return {};
     }
-    const GlobalMouseConfiguration direct{{{action, {}, Qt::LeftButton}}, true, true};
-    auto result = handle({GlobalMouseInput::Kind::Press, position, Qt::LeftButton}, direct);
-    if (result.event) {
-        result.event->fromSettingsButton = true;
-        // Qt already received the button press, so its release must also reach Qt.
-        m_consumedButtons &= ~Qt::MouseButtons(Qt::LeftButton);
-        result.consumed = false;
-    }
-    return result;
+    return begin({action, {}, Qt::LeftButton}, position, true);
+}
+
+GlobalMouseInputResult GlobalMouseGesture::begin(const GlobalMouseBinding& binding,
+                                                 const QPointF& position, bool fromSettingsButton) {
+    m_activeId = ++m_nextId;
+    m_pendingId = m_activeId;
+    m_action = binding.action;
+    m_button = binding.button;
+    // Qt already received a Settings press, so its release must also reach Qt.
+    if (!fromSettingsButton)
+        m_consumedButtons |= m_button;
+    GlobalMouseDragEvent event{GlobalMouseDragEvent::Kind::Begin, m_activeId, m_action, position};
+    event.fromSettingsButton = fromSettingsButton;
+    return {!fromSettingsButton, binding.modifiers, event};
 }
 
 GlobalMouseInputResult GlobalMouseGesture::handle(const GlobalMouseInput& input,
@@ -65,11 +71,11 @@ GlobalMouseInputResult GlobalMouseGesture::handle(const GlobalMouseInput& input,
         }
         return result;
     }
-    // Drain every swallowed press even if capture was cancelled before its release.
-    if (input.kind == GlobalMouseInput::Kind::Release && input.button != Qt::NoButton &&
-        m_consumedButtons.testFlag(input.button)) {
-        m_consumedButtons &= ~Qt::MouseButtons(input.button);
-        result.consumed = true;
+    if (input.kind == GlobalMouseInput::Kind::Release) {
+        // Ownership outlives cancellation. A preview can finish on a release
+        // owned by Qt, and a cancelled drag still drains its swallowed press.
+        result.consumed = ownsButton(input.button);
+        m_consumedButtons.setFlag(input.button, false);
         if (active() && input.button == m_button) {
             result.event =
                 GlobalMouseDragEvent{GlobalMouseDragEvent::Kind::Finish,
@@ -77,34 +83,29 @@ GlobalMouseInputResult GlobalMouseGesture::handle(const GlobalMouseInput& input,
         }
         return result;
     }
-    if (input.kind == GlobalMouseInput::Kind::Press && m_consumedButtons != Qt::NoButton) {
-        m_consumedButtons |= input.button;
-        result.consumed = true;
+    if (input.kind == GlobalMouseInput::Kind::Press && needsMouseInput()) {
+        // A repeat keeps the initiating press's owner, including Qt previews.
+        if (active() && input.button == m_button) {
+            result.consumed = ownsButton(input.button);
+        } else {
+            m_consumedButtons |= input.button;
+            result.consumed = true;
+        }
         return result;
     }
     if (active()) {
-        result.consumed = true;
-        if (input.kind == GlobalMouseInput::Kind::Press) {
-            m_consumedButtons |= input.button;
-        } else if (input.kind == GlobalMouseInput::Kind::Move) {
+        if (input.kind == GlobalMouseInput::Kind::Move) {
             // The system must still advance the cursor. The swallowed button sequence
             // prevents this motion from becoming a drag in the foreground application.
-            result.consumed = false;
             result.event = GlobalMouseDragEvent{GlobalMouseDragEvent::Kind::Update, m_activeId,
                                                 m_action, input.position};
-        } else if (input.kind == GlobalMouseInput::Kind::Release) {
-            result.consumed = false;
-            if (input.button == m_button) {
-                result.event =
-                    GlobalMouseDragEvent{GlobalMouseDragEvent::Kind::Finish,
-                                         std::exchange(m_activeId, 0), m_action, input.position};
-            }
+        } else {
+            result.consumed = true;
         }
         return result;
     }
     if (input.kind != GlobalMouseInput::Kind::Press || pending() ||
-        (input.heldButtons & ~Qt::MouseButtons(input.button)) != Qt::NoButton ||
-        m_consumedButtons != Qt::NoButton) {
+        (input.heldButtons & ~Qt::MouseButtons(input.button)) != Qt::NoButton) {
         return result;
     }
     const GlobalMouseBinding* match = nullptr;
@@ -122,16 +123,7 @@ GlobalMouseInputResult GlobalMouseGesture::handle(const GlobalMouseInput& input,
         (configuration.focusBlocked && configuration.focusBlocked->load())) {
         return result;
     }
-    m_activeId = ++m_nextId;
-    m_pendingId = m_activeId;
-    m_action = match->action;
-    m_button = input.button;
-    m_consumedButtons |= m_button;
-    result.consumed = true;
-    result.activationModifiers = match->modifiers;
-    result.event = GlobalMouseDragEvent{GlobalMouseDragEvent::Kind::Begin, m_activeId, m_action,
-                                        input.position};
-    return result;
+    return begin(*match, input.position, false);
 }
 
 void GlobalMouseGesture::cancel(quint64 id) {
