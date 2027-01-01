@@ -86,6 +86,8 @@ class GlobalMouseGesture final {
     }
 
   private:
+    [[nodiscard]] GlobalMouseInputResult begin(const GlobalMouseBinding& binding,
+                                               const QPointF& position, bool fromSettingsButton);
     quint64 m_nextId = 0;
     quint64 m_activeId = 0;
     quint64 m_pendingId = 0;

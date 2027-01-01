@@ -175,6 +175,10 @@ void directButtonDragPreservesQtInputAndLatchesAction() {
             "direct drags must start without activation keys and preserve the Qt press");
     require(!gesture.beginButtonDrag(Action::ScreenshotCopy, {}).event,
             "another action must not replace a pending drag");
+    require(gesture.handle({InputKind::Press, {20, 35}, Qt::RightButton}, {}).consumed,
+            "a secondary press during the preview belongs to the gesture");
+    require(!gesture.handle({InputKind::Press, {20, 40}, Qt::LeftButton}, {}).consumed,
+            "a repeated preview press must keep Qt ownership");
     require(gesture.handle({InputKind::Move, {50, 80}}, {}).event.has_value(),
             "direct drag movement must survive disabled global capture settings");
     const auto finish = gesture.handle({InputKind::Release, {60, 90}, Qt::LeftButton}, {});
@@ -185,6 +189,8 @@ void directButtonDragPreservesQtInputAndLatchesAction() {
     require(!gesture.handle({InputKind::Release, {60, 90}, Qt::LeftButton}, {}).event,
             "duplicate local releases must not execute twice");
     gesture.cancel(begin.event->id);
+    const auto extra = gesture.handle({InputKind::Release, {}, Qt::RightButton}, {});
+    require(extra.consumed && !extra.event, "the secondary release drains after the preview");
     const auto next = gesture.beginButtonDrag(Action::ScreenshotPinToScreen, {});
     require(next.event.has_value(), "a completed local drag must allow another gesture");
     gesture.cancel(next.event->id);
@@ -213,6 +219,8 @@ void suppressionAndCancellationPreserveInputPairs() {
             "global mouse must not take over another application drag already in progress");
     const auto begin = gesture.handle(press, config);
     require(begin.event.has_value(), "valid gesture must start");
+    const auto repeated = gesture.handle(press, config);
+    require(repeated.consumed && !repeated.event, "a claimed repeat must never start a new drag");
     require(gesture.handle({InputKind::Press, {}, Qt::BackButton}, config).consumed,
             "additional button presses must be swallowed during the drag");
     require(!gesture.handle({InputKind::Release, {}, Qt::BackButton}, config).event,

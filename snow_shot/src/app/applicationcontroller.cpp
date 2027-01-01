@@ -1492,12 +1492,17 @@ class ApplicationController::Impl {
 #ifdef Q_OS_MACOS
         permissions.setMicrophoneEnabled(storage::RecordingSettings().microphoneEnabled());
         globalMouseManager.usePermissionSnapshot(false, false);
-        QObject::connect(&permissions, &presentation::AppPermissionService::changed, &q, [this] {
+        const auto updateMouseAccess = [this] {
             const auto& snapshot = permissions.snapshot();
             globalMouseManager.usePermissionSnapshot(
                 snapshot.granted(presentation::AppPermission::InputMonitoring),
                 snapshot.granted(presentation::AppPermission::Accessibility));
-        });
+        };
+        QObject::connect(&permissions, &presentation::AppPermissionService::changed, &q,
+                         updateMouseAccess);
+        // A refresh can also confirm unchanged grants after a transient tap failure.
+        QObject::connect(&permissions, &presentation::AppPermissionService::refreshed, &q,
+                         updateMouseAccess);
         QObject::connect(&permissions, &presentation::AppPermissionService::refreshed, &q, [this] {
             const auto missing = permissions.takeStartupMissing();
             if (!missing.isEmpty())

@@ -22,6 +22,11 @@ CGEventFlags nativeModifierMask(CGEventFlags flags) {
         flags |= NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK;
     return flags;
 }
+bool isPress(CGEventType type) {
+    return type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown ||
+           type == kCGEventOtherMouseDown;
+}
+
 Qt::MouseButton buttonForEvent(CGEventType type, CGEventRef event) {
     if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp ||
         type == kCGEventLeftMouseDragged)
@@ -34,7 +39,7 @@ Qt::MouseButton buttonForEvent(CGEventType type, CGEventRef event) {
         return Qt::NoButton;
     const auto button = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
     // Preserve ownership even for auxiliary buttons with no configurable action.
-    if (button >= 2 && button <= 26)
+    if (button >= 2 && button < macMouseButtonCount)
         return static_cast<Qt::MouseButton>(quint32{1} << static_cast<unsigned>(button));
     return Qt::NoButton;
 }
@@ -52,117 +57,189 @@ GlobalMouseModifiers modifiersForFlags(CGEventFlags flags) {
 }
 } // namespace
 
+MacMouseStreams MacGlobalMouseInput::subscriptions(bool hasBindings) const {
+    const bool pointer = gesture.needsMouseInput();
+    const bool keyboard = gesture.pending() || escapeConsumed || maskedFlags != 0;
+    return {hasBindings || pointer || keyboard, pointer, keyboard};
+}
+
 GlobalMouseModifiers MacGlobalMouseInput::maskedModifiers() const {
     return modifiersForFlags(maskedFlags);
 }
 
-GlobalMouseInputResult MacGlobalMouseInput::handle(CGEventType type, CGEventRef event,
-                                                   const GlobalMouseConfiguration& configuration) {
-    if (!event)
+void MacGlobalMouseInput::updatePosition(CGEventRef event) {
+    // Quartz session coordinates are global desktop points, including negative origins.
+    const CGPoint point = CGEventGetLocation(event);
+    constexpr auto limit = std::numeric_limits<int>::max() - 1.0;
+    if (std::abs(point.x) <= limit && std::abs(point.y) <= limit)
+        lastPosition = QPointF(point.x, point.y);
+}
+
+void MacGlobalMouseInput::stripActivationFlags(CGEventRef event, CGEventFlags flags) const {
+    if (maskedFlags)
+        CGEventSetFlags(event, flags & ~nativeModifierMask(maskedFlags));
+}
+
+GlobalMouseInputResult MacGlobalMouseInput::keyboard(CGEventType type, CGEventRef event,
+                                                     CGEventFlags flags) {
+    // Preserve the actual left/right key transitions. Never manufacture a release.
+    if (type == kCGEventFlagsChanged)
         return {};
-    // The session tap also receives input forwarded by accessibility tools and
-    // remote mice. A posting PID is provenance, not a reason to drop a press or
-    // its matching release (including releases of drags begun by a Qt button).
-    const CGEventFlags flags = CGEventGetFlags(event);
-    // Retire only modifiers physically released; masking survives Finish/Cancel
-    // and never steals a later independent press of the same modifier.
-    maskedFlags &= flags;
-    if (type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged) {
-        GlobalMouseInputResult result;
-        if (type != kCGEventFlagsChanged &&
-            CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 53) {
-            if (type == kCGEventKeyUp) {
-                result.consumed = std::exchange(escapeConsumed, false);
-            } else if (escapeConsumed) {
-                result.consumed = true;
-            } else if (gesture.pending()) {
-                result =
-                    gesture.handle({GlobalMouseInput::Kind::Cancel, lastPosition}, configuration);
-                escapeConsumed = result.consumed;
+    if (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 53) {
+        if (type == kCGEventKeyUp && std::exchange(escapeConsumed, false))
+            return {.consumed = true};
+        if (type == kCGEventKeyDown) {
+            if (escapeConsumed)
+                return {.consumed = true};
+            // A repeat can be the first Escape we see after enabling the keyboard
+            // tap. Its original press and matching release belong to the foreground.
+            if (!CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) {
+                auto result = gesture.handle({GlobalMouseInput::Kind::Cancel, lastPosition}, {});
+                if (result.consumed) {
+                    escapeConsumed = true;
+                    return result;
+                }
             }
         }
-        // Preserve physical modifier transitions (including both sides), balancing
-        // the presses delivered before ownership. Actual key/pointer events lose
-        // the activation chord; a flagsChanged event must not impersonate a release.
-        if (type != kCGEventFlagsChanged)
-            CGEventSetFlags(event, flags & ~nativeModifierMask(maskedFlags));
-        return result;
     }
+    stripActivationFlags(event, flags);
+    return {};
+}
 
+GlobalMouseInputResult MacGlobalMouseInput::pointer(CGEventType type, CGEventRef event,
+                                                    CGEventFlags flags) {
+    // A disabled tap may still have a queued event. Pending UI work or a held
+    // activation key alone must never change mouse flags after the last release.
+    if (!gesture.needsMouseInput())
+        return {};
     if (type == kCGEventScrollWheel) {
-        CGEventSetFlags(event, flags & ~nativeModifierMask(maskedFlags));
+        stripActivationFlags(event, flags);
         return {};
     }
-    GlobalMouseInput input;
-    const bool dragged = type == kCGEventLeftMouseDragged || type == kCGEventRightMouseDragged ||
-                         type == kCGEventOtherMouseDragged;
-    if (dragged || type == kCGEventMouseMoved)
-        input.kind = GlobalMouseInput::Kind::Move;
-    else if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown ||
-             type == kCGEventOtherMouseDown)
-        input.kind = GlobalMouseInput::Kind::Press;
-    else if (type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp ||
-             type == kCGEventOtherMouseUp)
-        input.kind = GlobalMouseInput::Kind::Release;
-    else
-        return {};
-    const CGPoint point = CGEventGetLocation(event);
-    const bool validPosition = std::isfinite(point.x) && std::isfinite(point.y) &&
-                               std::abs(point.x) <= std::numeric_limits<int>::max() - 1.0 &&
-                               std::abs(point.y) <= std::numeric_limits<int>::max() - 1.0;
-    // Quartz desktop points and Qt Cocoa global logical coordinates share a
-    // top-left origin. Never multiply by DPR or query QScreen on the tap thread.
-    if (validPosition)
-        lastPosition = QPointF(point.x, point.y);
-    input.position = lastPosition;
-    input.button = buttonForEvent(type, event);
-    input.modifiers = modifiersForFlags(flags);
-    input.heldButtons = heldButtons;
-    if (input.kind == GlobalMouseInput::Kind::Press && input.button != Qt::NoButton &&
-        !gesture.active() && !gesture.ownsButton(input.button) &&
-        heldButtons.testFlag(input.button)) {
-        CGEventSetFlags(event, flags & ~nativeModifierMask(maskedFlags));
-        return {};
-    }
-    const bool ownedMotion = gesture.ownsButton(input.button);
-    auto result = gesture.handle(input, configuration);
-    if (input.kind == GlobalMouseInput::Kind::Press)
-        heldButtons |= input.button;
-    if (input.kind == GlobalMouseInput::Kind::Release)
-        heldButtons &= ~Qt::MouseButtons(input.button);
-    if (result.event && result.event->kind == GlobalMouseDragEvent::Kind::Begin)
-        maskedFlags = flags & activationFlags;
-    if (!result.consumed) {
-        CGEventSetFlags(event, flags & ~nativeModifierMask(maskedFlags));
-        // macOS represents dragging as a different event type. An application
-        // whose press we swallowed must receive ordinary cursor movement.
-        if (dragged && ownedMotion)
+    if (type != kCGEventMouseMoved) {
+        const auto button = buttonForEvent(type, event);
+        if (button == Qt::NoButton)
+            return {};
+        // The foreground application never saw a claimed press. A Qt preview,
+        // however, must keep its original drag and release.
+        if (gesture.ownsButton(button))
             CGEventSetType(event, kCGEventMouseMoved);
     }
+    stripActivationFlags(event, flags);
+    if (!gesture.active())
+        return {};
+    updatePosition(event);
+    return gesture.handle({GlobalMouseInput::Kind::Move, lastPosition}, {});
+}
+
+void MacGlobalMouseInput::recordButton(CGEventType type, CGEventRef event) {
+    heldButtons.setFlag(buttonForEvent(type, event), isPress(type));
+}
+
+GlobalMouseInputResult MacGlobalMouseInput::button(CGEventType type, CGEventRef event,
+                                                   CGEventFlags flags,
+                                                   const GlobalMouseConfiguration& configuration,
+                                                   ButtonDelivery delivery) {
+    const auto button = buttonForEvent(type, event);
+    if (button == Qt::NoButton)
+        return {};
+    const bool press = isPress(type);
+    const auto previous = heldButtons;
+    if (delivery == ButtonDelivery::Direct) {
+        heldButtons.setFlag(button, press);
+        if (press && previous.testFlag(button))
+            return {.consumed = gesture.ownsButton(button)};
+        if (!gesture.needsMouseInput() && (!press || !(flags & activationFlags)))
+            return {};
+    } else if (!gesture.needsMouseInput()) {
+        // A transition queued before disarming cannot initiate a new gesture.
+        return {};
+    }
+    updatePosition(event);
+    auto result =
+        gesture.handle({press ? GlobalMouseInput::Kind::Press : GlobalMouseInput::Kind::Release,
+                        lastPosition, button, modifiersForFlags(flags), false, previous},
+                       configuration);
+    if (result.event && result.event->kind == GlobalMouseDragEvent::Kind::Begin)
+        maskedFlags = flags & activationFlags;
     return result;
+}
+
+GlobalMouseInputResult MacGlobalMouseInput::handle(CGEventType type, CGEventRef event,
+                                                   const GlobalMouseConfiguration& configuration,
+                                                   ButtonDelivery delivery) {
+    if (!event)
+        return {};
+    // Only retain modifiers still present on the session event. Once retired,
+    // later independent presses must remain visible while capture is pending.
+    const auto flags = CGEventGetFlags(event);
+    maskedFlags &= flags;
+    switch (type) {
+    case kCGEventFlagsChanged:
+    case kCGEventKeyDown:
+    case kCGEventKeyUp:
+        return keyboard(type, event, flags);
+    case kCGEventMouseMoved:
+    case kCGEventLeftMouseDragged:
+    case kCGEventRightMouseDragged:
+    case kCGEventOtherMouseDragged:
+    case kCGEventScrollWheel:
+        return pointer(type, event, flags);
+    case kCGEventLeftMouseDown:
+    case kCGEventRightMouseDown:
+    case kCGEventOtherMouseDown:
+    case kCGEventLeftMouseUp:
+    case kCGEventRightMouseUp:
+    case kCGEventOtherMouseUp:
+        return button(type, event, flags, configuration, delivery);
+    default:
+        return {};
+    }
+}
+
+GlobalMouseInputResult MacGlobalMouseInput::beginPreview(settings::SettingsGlobalMouseAction action,
+                                                         const QPointF& position) {
+    auto result = gesture.beginButtonDrag(action, position);
+    if (result.event) {
+        heldButtons |= Qt::LeftButton;
+        lastPosition = position;
+    }
+    return result;
+}
+
+GlobalMouseInputResult MacGlobalMouseInput::finishPreview(const QPointF& position) {
+    heldButtons.setFlag(Qt::LeftButton, false);
+    lastPosition = position;
+    return gesture.handle({GlobalMouseInput::Kind::Release, position, Qt::LeftButton}, {});
 }
 
 std::optional<GlobalMouseDragEvent> MacGlobalMouseInput::interrupt() {
     return gesture.handle({GlobalMouseInput::Kind::Cancel, lastPosition}, {}).event;
 }
-void MacGlobalMouseInput::resynchronize(const MacGlobalMouseInputState& state) {
-    // A timeout can hide releases. Retire only those pairs known to have ended;
-    // still-held swallowed presses remain owned until their real releases arrive.
-    const auto released = heldButtons & ~state.buttons;
-    for (unsigned i = 0; i < 27; ++i) {
-        const auto button = static_cast<Qt::MouseButton>(quint32{1} << i);
-        if (released.testFlag(button))
-            static_cast<void>(
-                gesture.handle({GlobalMouseInput::Kind::Release, lastPosition, button}, {}));
+void MacGlobalMouseInput::resynchronize(const MacGlobalMouseInputState& state,
+                                        MacMouseStreams interrupted) {
+    // A session snapshot can be ahead of queued events on another port. Only
+    // the stream that lost delivery may retire an owned press from the snapshot.
+    if (interrupted.pointer) {
+        for (unsigned i = 0; i < macMouseButtonCount; ++i) {
+            const auto button = static_cast<Qt::MouseButton>(quint32{1} << i);
+            if (gesture.ownsButton(button) && !state.buttons.testFlag(button))
+                static_cast<void>(
+                    gesture.handle({GlobalMouseInput::Kind::Release, lastPosition, button}, {}));
+        }
     }
-    heldButtons = state.buttons;
+    if (interrupted.buttons || interrupted.pointer)
+        heldButtons = state.buttons;
+    if (interrupted.keyboard)
+        escapeConsumed = escapeConsumed && state.escapeDown;
+    // All three streams carry modifier flags. No modifier transition is swallowed.
     maskedFlags &= state.modifierFlags;
-    escapeConsumed = escapeConsumed && state.escapeDown;
 }
 void MacGlobalMouseInput::reset() {
     gesture.reset();
     heldButtons = {};
     maskedFlags = 0;
     escapeConsumed = false;
+    lastPosition = {};
 }
 } // namespace snow_shot::presentation::detail
