@@ -192,11 +192,16 @@ QJsonObject DiagnosticRecordEncoder::payload(QtMsgType level, const QString& cat
                                        QStringLiteral("exception_address")};
     const bool captureTimeout =
         category == u"snow_shot.capture" && event == u"capture.first_frame_timeout";
+    const bool displayConfiguration =
+        category == u"snow_shot.platform" && event == u"display.configuration";
     for (auto it = fields.begin(); it != fields.end(); ++it) {
         const bool timeoutField =
             captureTimeout && (it.key() == u"target" || it.key() == u"elapsed_ms" ||
                                it.key() == u"budget_ms" || it.key() == u"blocking_call");
-        if ((allowed.contains(it.key()) || timeoutField) && !it.value().isObject() &&
+        // The session-local Quartz ID links refresh changes to failed mode reads.
+        const bool displayId =
+            displayConfiguration && it.key() == u"display_id" && it.value().isDouble();
+        if ((allowed.contains(it.key()) || timeoutField || displayId) && !it.value().isObject() &&
             !it.value().isArray()) {
             safeFields.insert(it.key(), it.value().isString()
                                             ? QJsonValue(DiagnosticsService::sanitize(

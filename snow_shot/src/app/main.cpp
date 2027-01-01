@@ -69,9 +69,11 @@ int runMcpSourceResolverTests(int argc, char** argv);
 #ifdef Q_OS_MACOS
 #include "snow_capture_macos.h"
 #include "snow_recording_macos.h"
+#include "snow_shot/diagnostics/macosdisplaydiagnostics.h"
 #include "snow_shot/diagnostics/microphonediagnostics.h"
 #include "snow_shot/platform/macos/loginitemservice.h"
 #include "snow_shot/platform/macos/rastercolorspace.h"
+#include "snow_shot/presentation/screenshotgeometry.h"
 #include <QScopeGuard>
 #include <future>
 #include <thread>
@@ -459,6 +461,7 @@ int main(int argc, char* argv[]) {
             snow_capture_set_first_frame_timeout_callback(nullptr);
 #endif
 #ifdef Q_OS_MACOS
+            snow_capture_macos_set_display_diagnostic_callback(nullptr);
             snow_capture_macos_set_startup_callback(nullptr);
 #endif
             snow_shot::diagnostics::stopFfmpegDiagnostics();
@@ -629,6 +632,8 @@ int main(int argc, char* argv[]) {
              {QStringLiteral("duration_ms"), static_cast<qint64>(durationMs)},
              {QStringLiteral("code"), static_cast<qint64>(value)}});
     });
+    snow_capture_macos_set_display_diagnostic_callback(
+        snow_shot::diagnostics::recordDisplayEnumerationFailure);
     snow_recording_macos_set_microphone_diagnostic_callback(
         snow_shot::diagnostics::recordMicrophoneFailure);
 #endif
@@ -641,9 +646,11 @@ int main(int argc, char* argv[]) {
 #ifdef Q_OS_MACOS
     const auto logDisplay = [](QScreen* screen) {
         const QRect geometry = screen->geometry();
+        const auto displayId = ScreenshotGeometryMapper::nativeDisplayIdForScreen(*screen);
         snow_shot::diagnostics::logEvent(
             QStringLiteral("snow_shot.platform"), QStringLiteral("display.configuration"),
-            {{QStringLiteral("width"), geometry.width()},
+            {{QStringLiteral("display_id"), static_cast<qint64>(displayId)},
+             {QStringLiteral("width"), geometry.width()},
              {QStringLiteral("height"), geometry.height()},
              {QStringLiteral("x"), geometry.x()},
              {QStringLiteral("y"), geometry.y()},

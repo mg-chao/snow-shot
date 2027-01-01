@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "displaywakeobserver.h"
+#include "snow_shot/diagnostics/diagnostics.h"
 
 #import <AppKit/AppKit.h>
 
@@ -16,14 +17,18 @@ class DisplayWakeObserver final : public QObject {
         auto* workspace = NSWorkspace.sharedWorkspace;
         m_center = workspace.notificationCenter;
         const QPointer<DisplayWakeObserver> observer(this);
-        m_token = [[m_center addObserverForName:NSWorkspaceScreensDidWakeNotification
-                                         object:workspace
-                                          queue:NSOperationQueue.mainQueue
-                                     usingBlock:^(NSNotification*) {
-                                       // Publish the invalidation in this main-thread callback.
-                                       if (observer)
-                                           observer->m_onWake();
-                                     }] retain];
+        m_token =
+            [[m_center addObserverForName:NSWorkspaceScreensDidWakeNotification
+                                   object:workspace
+                                    queue:NSOperationQueue.mainQueue
+                               usingBlock:^(NSNotification*) {
+                                 // Publish the invalidation in this main-thread callback.
+                                 if (observer) {
+                                     diagnostics::logEvent(QStringLiteral("snow_shot.platform"),
+                                                           QStringLiteral("display.wake"));
+                                     observer->m_onWake();
+                                 }
+                               }] retain];
     }
 
     ~DisplayWakeObserver() override {

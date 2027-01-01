@@ -17,6 +17,13 @@ pub extern "C" fn snow_capture_macos_set_startup_callback(
     snow_macos::startup::set_callback(callback);
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_capture_macos_set_display_diagnostic_callback(
+    callback: Option<snow_macos::display::DisplayDiagnosticCallback>,
+) {
+    snow_macos::display::set_diagnostic_callback(callback);
+}
+
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnowMacStatus {

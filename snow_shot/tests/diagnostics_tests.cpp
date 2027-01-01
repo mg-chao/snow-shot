@@ -431,23 +431,33 @@ void displayMetadata() {
         {QStringLiteral("width"), 1920}, {QStringLiteral("height"), 1080},
         {QStringLiteral("x"), -1920},    {QStringLiteral("y"), 0},
         {QStringLiteral("scale"), 2.0},  {QStringLiteral("refresh_rate"), 60.0},
-        {QStringLiteral("count"), 2}};
+        {QStringLiteral("count"), 2},    {QStringLiteral("display_id"), 29}};
     auto input = fields;
     input.insert(QStringLiteral("display_serial"), QStringLiteral("private-serial"));
     service.record(QtInfoMsg, QStringLiteral("snow_shot.platform"),
                    QStringLiteral("display.configuration"), {}, input);
+    service.record(QtInfoMsg, QStringLiteral("snow_shot.platform"),
+                   QStringLiteral("display.configuration"), {},
+                   {{QStringLiteral("display_id"), QStringLiteral("private-identifier")}});
+    service.record(QtInfoMsg, QStringLiteral("snow_shot.platform"),
+                   QStringLiteral("display.removed"), {}, {{QStringLiteral("display_id"), 29}});
     const auto exported = service.exportDay(QDate::currentDate()).get();
     require(exported.success, "display metadata exports");
-    bool found = false;
+    int configurations = 0;
+    bool removed = false;
     for (const auto& line : read(exported.path).split('\n')) {
         const auto record = QJsonDocument::fromJson(line).object();
+        const auto metadata = record.value(QStringLiteral("fields")).toObject();
         if (record.value(QStringLiteral("event")) == QStringLiteral("display.configuration")) {
-            require(record.value(QStringLiteral("fields")).toObject() == fields,
-                    "display geometry and scaling survive while hardware identifiers are excluded");
-            found = true;
+            require(metadata == (configurations == 0 ? fields : QJsonObject{}),
+                    "only numeric display IDs survive alongside geometry and refresh rate");
+            ++configurations;
+        } else if (record.value(QStringLiteral("event")) == QStringLiteral("display.removed")) {
+            require(metadata.isEmpty(), "display IDs are scoped to configuration events");
+            removed = true;
         }
     }
-    require(found, "display event persisted");
+    require(configurations == 2 && removed, "display events persisted");
 }
 
 #ifdef Q_OS_WIN
