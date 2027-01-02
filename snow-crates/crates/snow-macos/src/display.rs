@@ -1,18 +1,22 @@
 //! Desktop geometry is independent of capture permission and shareable windows.
-use crate::{MacError, MacResult};
-use objc2_core_foundation::CGRect;
+use crate::{CancellationToken, MacError, MacResult, deadline::Deadline};
+use objc2_core_foundation::{CGRect, CGSize};
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayChangeSummaryFlags, CGDisplayCopyDisplayMode,
     CGDisplayMirrorsDisplay, CGDisplayMode, CGError, CGGetActiveDisplayList, CGMainDisplayID,
 };
 use snow_media::geometry::{DesktopRect, DesktopSpace, PixelSize};
 use std::{
+    cell::LazyCell,
     ffi::{CStr, c_char},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+mod appkit;
+use appkit::ScreenSize;
 
 /// Synchronous, failure-only diagnostics. The receiver must copy the details
 /// before returning and remain callable for the lifetime of the process.
@@ -32,6 +36,10 @@ struct ReadFailure {
 
 impl ReadFailure {
     fn report(self, generation: u64) -> MacError {
+        // A request abandoned by its caller says nothing about the displays.
+        if matches!(self.error, MacError::Canceled) {
+            return self.error;
+        }
         let callback = *DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(callback) = callback {
             let message = format!("generation={generation} {}", self.details);
@@ -124,12 +132,32 @@ pub fn main_display_id() -> u32 {
     CGMainDisplayID()
 }
 
-/// Reject a desktop assembled across a reconfiguration, including changes
-/// where the primary display stays the same.
+/// Standalone enumeration has no capture budget. Only create a token and
+/// start the main-thread timeout if Quartz is missing a mode.
 pub fn active_displays() -> MacResult<Vec<DisplayInfo>> {
-    stable_layout(topology, read_displays)
+    enumerate(|| {
+        appkit::screen_sizes(
+            Deadline::new(appkit::MAIN_THREAD_TIMEOUT)?,
+            &CancellationToken::default(),
+        )
+    })
 }
 
+pub(crate) fn active_displays_for_capture(
+    deadline: Deadline,
+    cancellation: &CancellationToken,
+) -> MacResult<Vec<DisplayInfo>> {
+    enumerate(|| appkit::screen_sizes(deadline, cancellation))
+}
+
+fn enumerate(
+    read_screens: impl FnOnce() -> MacResult<Vec<ScreenSize>>,
+) -> MacResult<Vec<DisplayInfo>> {
+    stable_layout(topology, |initial| read_displays(initial, read_screens))
+}
+
+/// Reject a desktop assembled across a reconfiguration, including changes
+/// where the primary display stays the same.
 fn stable_layout(
     generation: impl Fn() -> MacResult<u64>,
     read: impl FnOnce(u64) -> Result<Vec<DisplayInfo>, ReadFailure>,
@@ -145,7 +173,10 @@ fn stable_layout(
 
 /// Read the entire list once. The extra slot detects truncation at Snow Shot's
 /// display limit without racing a separate count query during hot-plug.
-fn read_displays(topology: u64) -> Result<Vec<DisplayInfo>, ReadFailure> {
+fn read_displays(
+    topology: u64,
+    read_screens: impl FnOnce() -> MacResult<Vec<ScreenSize>>,
+) -> Result<Vec<DisplayInfo>, ReadFailure> {
     const MAX_DISPLAYS: usize = 128;
     let mut ids = [0; MAX_DISPLAYS + 1];
     let mut count = 0;
@@ -169,49 +200,66 @@ fn read_displays(topology: u64) -> Result<Vec<DisplayInfo>, ReadFailure> {
             details: format!("returned_count={count} limit={MAX_DISPLAYS}"),
         });
     }
-    layout(topology, &ids[..count as usize], main_display_id(), |id| {
-        // Software mirrors can be active too. Only their source owns a desktop.
-        if CGDisplayMirrorsDisplay(id) != 0 {
-            return Ok(None);
-        }
-        let mode = CGDisplayCopyDisplayMode(id).ok_or((c"mode_unavailable", String::new()))?;
-        let bounds = desktop_rect(CGDisplayBounds(id));
-        let logical = (
-            CGDisplayMode::width(Some(&mode)),
-            CGDisplayMode::height(Some(&mode)),
-        );
-        let backing = (
-            CGDisplayMode::pixel_width(Some(&mode)),
-            CGDisplayMode::pixel_height(Some(&mode)),
-        );
-        let pixels = backing_size(bounds, logical, backing).map_err(|reason| {
-            let refresh = CGDisplayMode::refresh_rate(Some(&mode));
-            (
-                reason,
-                format!(
-                    "bounds=({},{},{},{}) logical={}x{} pixels={}x{} refresh_hz={refresh}",
-                    bounds.x,
-                    bounds.y,
-                    bounds.width,
-                    bounds.height,
-                    logical.0,
-                    logical.1,
-                    backing.0,
-                    backing.1
-                ),
-            )
-        })?;
-        Ok(Some((bounds, pixels)))
-    })
+    layout(
+        topology,
+        &ids[..count as usize],
+        main_display_id(),
+        quartz_geometry,
+        read_screens,
+    )
 }
 
-type GeometryRead = Result<Option<(DesktopRect, PixelSize)>, (&'static CStr, String)>;
+enum QuartzGeometry {
+    Mirror,
+    WithMode(DesktopRect, PixelSize),
+    MissingMode(DesktopRect),
+}
+
+type GeometryRead = Result<QuartzGeometry, (&'static CStr, String)>;
+
+fn quartz_geometry(id: u32) -> GeometryRead {
+    // Software mirrors can be active too. Only their source owns a desktop.
+    if CGDisplayMirrorsDisplay(id) != 0 {
+        return Ok(QuartzGeometry::Mirror);
+    }
+    let bounds = desktop_rect(CGDisplayBounds(id));
+    let Some(mode) = CGDisplayCopyDisplayMode(id) else {
+        return Ok(QuartzGeometry::MissingMode(bounds));
+    };
+    let logical = (
+        CGDisplayMode::width(Some(&mode)),
+        CGDisplayMode::height(Some(&mode)),
+    );
+    let backing = (
+        CGDisplayMode::pixel_width(Some(&mode)),
+        CGDisplayMode::pixel_height(Some(&mode)),
+    );
+    let pixels = backing_size(bounds, logical, backing).map_err(|reason| {
+        let refresh = CGDisplayMode::refresh_rate(Some(&mode));
+        (
+            reason,
+            format!(
+                "bounds=({},{},{},{}) logical={}x{} pixels={}x{} refresh_hz={refresh}",
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+                logical.0,
+                logical.1,
+                backing.0,
+                backing.1
+            ),
+        )
+    })?;
+    Ok(QuartzGeometry::WithMode(bounds, pixels))
+}
 
 fn layout(
     topology: u64,
     ids: &[u32],
     primary: u32,
-    mut geometry: impl FnMut(u32) -> GeometryRead,
+    mut read_geometry: impl FnMut(u32) -> GeometryRead,
+    read_screens: impl FnOnce() -> MacResult<Vec<ScreenSize>>,
 ) -> Result<Vec<DisplayInfo>, ReadFailure> {
     // Keep the exact, bounded list from this read. Querying it again can hide
     // a transient missing display immediately after wake.
@@ -236,6 +284,9 @@ fn layout(
     if ids.is_empty() {
         return Err(reject(c"empty_active_list", None, ""));
     }
+    // A mode can stay unavailable after wake. Share one fresh AppKit read
+    // between affected displays, never across layout reads or generations.
+    let screens = LazyCell::new(read_screens);
     let mut displays = Vec::with_capacity(ids.len());
     for (index, &id) in ids.iter().enumerate() {
         if id == 0 {
@@ -244,17 +295,36 @@ fn layout(
         if ids[..index].contains(&id) {
             return Err(reject(c"duplicate_display_id", Some(id), ""));
         }
-        if let Some((bounds, pixels)) =
-            geometry(id).map_err(|(reason, detail)| reject(reason, Some(id), &detail))?
-        {
-            displays.push(DisplayInfo {
-                id,
-                bounds,
-                pixels,
-                primary: id == primary,
-                topology,
-            });
-        }
+        let geometry =
+            read_geometry(id).map_err(|(reason, detail)| reject(reason, Some(id), &detail))?;
+        let (bounds, pixels) = match geometry {
+            QuartzGeometry::Mirror => continue,
+            QuartzGeometry::WithMode(bounds, pixels) => (bounds, pixels),
+            QuartzGeometry::MissingMode(bounds) => {
+                let unavailable = |cause: &str| {
+                    reject(c"mode_unavailable", Some(id), &format!("fallback={cause}"))
+                };
+                let screens = screens.as_deref().map_err(|error| {
+                    let cause = match error {
+                        MacError::Timeout => "appkit_timeout",
+                        _ => "appkit_unavailable",
+                    };
+                    ReadFailure {
+                        error: error.clone(),
+                        ..unavailable(cause)
+                    }
+                })?;
+                let pixels = screen_backing_size(id, bounds, screens).map_err(unavailable)?;
+                (bounds, pixels)
+            }
+        };
+        displays.push(DisplayInfo {
+            id,
+            bounds,
+            pixels,
+            primary: id == primary,
+            topology,
+        });
     }
     if !displays.iter().any(|d| d.primary) {
         let reason = if ids.contains(&primary) {
@@ -265,6 +335,34 @@ fn layout(
         return Err(reject(reason, None, ""));
     }
     Ok(displays)
+}
+
+fn screen_backing_size(
+    id: u32,
+    bounds: DesktopRect,
+    screens: &[ScreenSize],
+) -> Result<PixelSize, &'static str> {
+    bounds.validate().map_err(|_| "invalid_bounds")?;
+    let screen = screens
+        .iter()
+        .find(|screen| screen.id == id)
+        .ok_or("screen_missing")?;
+    // AppKit and Quartz use different desktop origins. Compare oriented
+    // point extents and borrow only the pixel dimensions from AppKit.
+    if screen.points != CGSize::new(bounds.width, bounds.height) {
+        return Err("size_mismatch");
+    }
+    Ok(PixelSize {
+        width: pixel_dimension(screen.pixels.width).ok_or("invalid_pixels")?,
+        height: pixel_dimension(screen.pixels.height).ok_or("invalid_pixels")?,
+    })
+}
+
+fn pixel_dimension(value: f64) -> Option<u32> {
+    let size = value.round();
+    (1.0..=f64::from(i32::MAX))
+        .contains(&size)
+        .then_some(size as u32)
 }
 
 fn backing_size(
@@ -282,11 +380,7 @@ fn backing_size(
         if backing == 0 {
             return Err(c"zero_pixel_size");
         }
-        let size = (points * backing as f64 / logical as f64).round();
-        if !(1.0..=f64::from(i32::MAX)).contains(&size) {
-            return Err(c"pixel_size_out_of_range");
-        }
-        Ok(size as u32)
+        pixel_dimension(points * backing as f64 / logical as f64).ok_or(c"pixel_size_out_of_range")
     };
     Ok(PixelSize {
         width: dimension(bounds.width, mode.0, pixels.0)?,
@@ -297,6 +391,7 @@ fn backing_size(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use QuartzGeometry::{Mirror, MissingMode, WithMode};
 
     const PORTRAIT: DesktopRect = DesktopRect {
         space: DesktopSpace::Points,
@@ -305,32 +400,39 @@ mod tests {
         width: 900.0,
         height: 1440.0,
     };
+    const PRIMARY: DesktopRect = DesktopRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1080.0,
+        ..PORTRAIT
+    };
+    const LEFT: ScreenSize = ScreenSize {
+        id: 2,
+        points: CGSize::new(PORTRAIT.width, PORTRAIT.height),
+        pixels: CGSize::new(1800.0, 2880.0),
+    };
+
+    fn no_appkit() -> MacResult<Vec<ScreenSize>> {
+        panic!("must not query AppKit without a missing mode")
+    }
+
+    fn primary_mode(_: u32) -> GeometryRead {
+        let pixels = backing_size(PRIMARY, (1920, 1080), (1920, 1080)).unwrap();
+        Ok(WithMode(PRIMARY, pixels))
+    }
 
     #[test]
     fn layout_preserves_display_ids_oriented_retina_pixels_and_point_origins() {
-        let displays = layout(1, &[42, 7, 9], 7, |id| {
-            if id == 9 {
-                return Ok(None);
-            }
-            if id == 42 {
-                return Ok(Some((
-                    PORTRAIT,
-                    backing_size(PORTRAIT, (1440, 900), (2880, 1800)).unwrap(),
-                )));
-            }
-            let bounds = DesktopRect {
-                x: 0.0,
-                y: 0.0,
-                width: 1920.0,
-                height: 1080.0,
-                ..PORTRAIT
-            };
-            Ok(Some((
-                bounds,
-                backing_size(bounds, (1920, 1080), (1920, 1080)).unwrap(),
-            )))
-        })
-        .unwrap();
+        let read = |id| match id {
+            9 => Ok(Mirror),
+            42 => Ok(WithMode(
+                PORTRAIT,
+                backing_size(PORTRAIT, (1440, 900), (2880, 1800)).unwrap(),
+            )),
+            _ => primary_mode(id),
+        };
+        let displays = layout(1, &[42, 7, 9], 7, read, no_appkit).unwrap();
         assert_eq!(displays.len(), 2);
         assert_eq!(displays[0].id, 42);
         assert!(!displays[0].primary);
@@ -339,6 +441,135 @@ mod tests {
         assert_eq!(displays[1].id, 7);
         assert!(displays[1].primary);
         assert_eq!(displays[1].pixels, PixelSize::new(1920, 1080).unwrap());
+    }
+
+    #[test]
+    fn missing_secondary_mode_after_wake_keeps_both_displays() {
+        let read = |id| match id {
+            2 => Ok(MissingMode(PORTRAIT)),
+            _ => primary_mode(id),
+        };
+        // The first screen has the same point size but the wrong ID and scale.
+        let other = ScreenSize {
+            id: 7,
+            pixels: LEFT.points,
+            ..LEFT
+        };
+        let displays = layout(2, &[3, 2], 3, read, || Ok(vec![other, LEFT])).unwrap();
+        assert_eq!(displays.len(), 2);
+        assert!(displays[0].primary);
+        assert_eq!(displays[0].pixels, PixelSize::new(1920, 1080).unwrap());
+        assert_eq!(displays[1].id, 2);
+        assert!(!displays[1].primary);
+        assert_eq!(displays[1].bounds, PORTRAIT);
+        assert_eq!(displays[1].pixels, PixelSize::new(1800, 2880).unwrap());
+        assert_eq!(displays[1].topology, 2);
+    }
+
+    #[test]
+    fn missing_modes_share_one_snapshot_only_within_the_current_read() {
+        let read = |id| Ok(MissingMode(if id == 2 { PORTRAIT } else { PRIMARY }));
+        let primary = ScreenSize {
+            id: 3,
+            points: CGSize::new(PRIMARY.width, PRIMARY.height),
+            pixels: CGSize::new(3840.0, 2160.0),
+        };
+        let displays = layout(2, &[3, 2], 3, read, || Ok(vec![LEFT, primary])).unwrap();
+        assert_eq!(displays[0].pixels, PixelSize::new(3840, 2160).unwrap());
+        assert_eq!(displays[1].pixels, PixelSize::new(1800, 2880).unwrap());
+        let failed = layout(2, &[3, 2], 3, read, || {
+            Err(snow_core::cancellation::WaitError::Disconnected.into())
+        })
+        .unwrap_err();
+        assert!(matches!(failed.error, MacError::Native { .. }));
+        assert_eq!(failed.reason, c"mode_unavailable");
+        assert!(
+            failed
+                .details
+                .ends_with("display_id=3 fallback=appkit_unavailable")
+        );
+    }
+
+    #[test]
+    fn expired_or_canceled_capture_cannot_use_the_appkit_fallback() {
+        let read = |deadline, cancellation: &CancellationToken| {
+            layout(
+                1,
+                &[2],
+                2,
+                |_| Ok(MissingMode(PORTRAIT)),
+                || appkit::screen_sizes(deadline, cancellation),
+            )
+            .unwrap_err()
+            .error
+        };
+        let token = CancellationToken::default();
+        assert!(matches!(
+            read(Deadline::expired(), &token),
+            MacError::Timeout
+        ));
+        token.cancel();
+        assert!(matches!(
+            read(Deadline::expired(), &token),
+            MacError::Canceled
+        ));
+    }
+
+    #[test]
+    fn changing_displays_during_appkit_lookup_invalidates_the_snapshot() {
+        let state = DisplayTopology::default();
+        let result = stable_layout(
+            || state.generation(),
+            |initial| {
+                layout(
+                    initial,
+                    &[2],
+                    2,
+                    |_| Ok(MissingMode(PORTRAIT)),
+                    || {
+                        state.changed(CGDisplayChangeSummaryFlags::SetModeFlag);
+                        Ok(vec![LEFT])
+                    },
+                )
+            },
+        );
+        assert!(matches!(result, Err(MacError::DisplayChanged)));
+    }
+
+    #[test]
+    fn appkit_cannot_override_inconsistent_or_invalid_geometry() {
+        let stale = ScreenSize {
+            points: CGSize::new(1440.0, 900.0),
+            ..LEFT
+        };
+        assert_eq!(
+            screen_backing_size(2, PORTRAIT, &[stale]),
+            Err("size_mismatch")
+        );
+        let invalid = DesktopRect {
+            x: f64::NAN,
+            ..PORTRAIT
+        };
+        assert_eq!(
+            screen_backing_size(2, invalid, &[LEFT]),
+            Err("invalid_bounds")
+        );
+        for width in [
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::from(i32::MAX) + 1.0,
+        ] {
+            let screen = ScreenSize {
+                pixels: CGSize::new(width, 2880.0),
+                ..LEFT
+            };
+            assert_eq!(
+                screen_backing_size(2, PORTRAIT, &[screen]),
+                Err("invalid_pixels")
+            );
+        }
     }
 
     #[test]
@@ -367,10 +598,11 @@ mod tests {
         let result = stable_layout(
             || state.generation(),
             |initial| {
-                layout(initial, &[1, 2], 1, |_| {
+                let read = |id| {
                     state.changed(CGDisplayChangeSummaryFlags::SetModeFlag);
-                    Ok(Some((PORTRAIT, PixelSize::new(900, 1440).unwrap())))
-                })
+                    primary_mode(id)
+                };
+                layout(initial, &[1, 2], 1, read, no_appkit)
             },
         );
         assert!(matches!(result, Err(MacError::DisplayChanged)));
@@ -379,9 +611,13 @@ mod tests {
             || state.generation(),
             |initial| {
                 state.changed(CGDisplayChangeSummaryFlags::BeginConfigurationFlag);
-                layout(initial, &[1], 1, |_| {
-                    Err((c"mode_unavailable", String::new()))
-                })
+                layout(
+                    initial,
+                    &[1],
+                    1,
+                    |_| Ok(MissingMode(PRIMARY)),
+                    || Err(MacError::Timeout),
+                )
             },
         );
         assert!(matches!(result, Err(MacError::DisplayChanged)));
@@ -402,41 +638,49 @@ mod tests {
         }
         let state = DisplayTopology::default();
         let generation = || state.generation();
-        let empty = |initial| layout(initial, &[], 12, |_| unreachable!());
+        let empty = |initial| layout(initial, &[], 12, |_| unreachable!(), no_appkit);
         set_diagnostic_callback(Some(observe));
         let rejected = stable_layout(generation, empty);
         let stale = stable_layout(generation, |initial| {
             state.changed(CGDisplayChangeSummaryFlags::SetModeFlag);
             empty(initial)
         });
-        let recovered = stable_layout(generation, |initial| {
-            layout(initial, &[12], 12, |_| {
-                Ok(Some((PORTRAIT, PixelSize::new(900, 1440).unwrap())))
-            })
+        let missing_mode =
+            |initial, screens| layout(initial, &[2], 2, |_| Ok(MissingMode(PORTRAIT)), || screens);
+        let canceled = stable_layout(generation, |initial| {
+            missing_mode(initial, Err(MacError::Canceled))
         });
+        let timed_out = stable_layout(generation, |initial| {
+            missing_mode(initial, Err(MacError::Timeout))
+        });
+        let recovered = stable_layout(generation, |initial| missing_mode(initial, Ok(vec![LEFT])));
         set_diagnostic_callback(None);
         let disconnected = stable_layout(generation, empty);
 
         assert!(matches!(rejected, Err(MacError::TargetUnavailable)));
         assert!(matches!(stale, Err(MacError::DisplayChanged)));
+        assert!(matches!(canceled, Err(MacError::Canceled)));
+        assert!(matches!(timed_out, Err(MacError::Timeout)));
         assert!(recovered.is_ok());
         assert!(matches!(disconnected, Err(MacError::TargetUnavailable)));
         assert_eq!(
             EVENTS.take(),
-            ["empty_active_list generation=0 active_count=0 active_ids=[] primary_id=12"]
+            [
+                "empty_active_list generation=0 active_count=0 active_ids=[] primary_id=12",
+                "mode_unavailable generation=1 active_count=1 active_ids=[2] primary_id=2 display_id=2 fallback=appkit_timeout",
+            ]
         );
     }
 
     #[test]
     fn incomplete_or_invalid_displays_do_not_publish_a_partial_layout() {
-        let valid = |_| Ok(Some((PORTRAIT, PixelSize::new(900, 1440).unwrap())));
         for (ids, reason) in [
             (&[][..], c"empty_active_list"),
             (&[0], c"zero_display_id"),
             (&[1, 1], c"duplicate_display_id"),
             (&[2], c"primary_missing"),
         ] {
-            let failure = layout(1, ids, 1, valid).unwrap_err();
+            let failure = layout(1, ids, 1, primary_mode, no_appkit).unwrap_err();
             assert!(matches!(failure.error, MacError::TargetUnavailable));
             assert_eq!(failure.reason, reason);
         }
@@ -444,22 +688,32 @@ mod tests {
             1,
             &[1, 2],
             1,
-            |id| if id == 1 { Ok(None) } else { valid(id) },
+            |id| {
+                if id == 1 {
+                    Ok(Mirror)
+                } else {
+                    primary_mode(id)
+                }
+            },
+            no_appkit,
         );
         assert_eq!(mirrored.unwrap_err().reason, c"primary_mirrored");
-        let failure = layout(1, &[1, 2], 1, |id| {
+        let read = |id| {
             if id == 2 {
-                Err((c"mode_unavailable", String::new()))
+                Ok(MissingMode(PORTRAIT))
             } else {
-                valid(id)
+                primary_mode(id)
             }
+        };
+        let failure = layout(1, &[1, 2], 1, read, || {
+            Ok(vec![ScreenSize { id: 1, ..LEFT }])
         })
         .unwrap_err();
         assert!(matches!(failure.error, MacError::TargetUnavailable));
         assert_eq!(failure.reason, c"mode_unavailable");
         assert_eq!(
             failure.details,
-            "active_count=2 active_ids=[1, 2] primary_id=1 display_id=2"
+            "active_count=2 active_ids=[1, 2] primary_id=1 display_id=2 fallback=screen_missing"
         );
     }
 
