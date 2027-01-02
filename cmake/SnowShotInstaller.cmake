@@ -11,6 +11,14 @@ function(snow_shot_nsis_replace original replacement)
     string(REPLACE "${original}" "${replacement}" _snow_nsis_template "${_snow_nsis_template}")
     set(_snow_nsis_template "${_snow_nsis_template}" PARENT_SCOPE)
 endfunction()
+# CPack variants can override the install identity after configuration. Resolve
+# every registry reference from the same final identity as CPack itself.
+snow_shot_nsis_replace("@CPACK_NSIS_DEFINES@" [=[
+!define SNOW_SHOT_SCREENCLIP_KEY "@CPACK_PACKAGE_INSTALL_REGISTRY_KEY@"
+!define SNOW_SHOT_SCREENCLIP_ROOT "Software"
+!define MUI_LANGDLL_REGISTRY_KEY "Software\@CPACK_PACKAGE_VENDOR@\@CPACK_PACKAGE_INSTALL_REGISTRY_KEY@"
+@CPACK_NSIS_DEFINES@
+]=])
 set(_snow_nsis_init "Function .onInit\n")
 string(FIND "${_snow_nsis_template}" "${_snow_nsis_init}" _snow_nsis_init_position)
 if(_snow_nsis_init_position EQUAL -1)
@@ -137,6 +145,7 @@ snow_shot_nsis_replace("@CPACK_NSIS_INSTALLER_MUI_FINISHPAGE_RUN_CODE@" [=[
 # installation like any other missing file, so uninstallation still completes.
 snow_shot_nsis_replace("@CPACK_NSIS_DELETE_FILES@" [=[
   !insertmacro SnowShotUninstallOwnedCleanup
+  !insertmacro SnowShotScreenClip "remove" "${SNOW_SHOT_SCREENCLIP_ROOT}"
 @CPACK_NSIS_DELETE_FILES@
 ]=])
 # Keep CPack's staged inventory for uninstall generation and installed-size
@@ -163,6 +172,8 @@ string(REGEX REPLACE "^(${_snow_nsis_utf8_bom})+" "" _snow_nsis_template "${_sno
 file(WRITE "${SNOW_SHOT_NSIS_DIRECTORY}/NSIS.template.in"
     "${_snow_nsis_utf8_bom}${_snow_nsis_template}")
 list(PREPEND CMAKE_MODULE_PATH "${SNOW_SHOT_NSIS_DIRECTORY}")
+cmake_path(CONVERT "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/ScreenClip.nsh"
+    TO_NATIVE_PATH_LIST _snow_nsis_screenclip_native NORMALIZE)
 set(_snow_nsis_guard "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/RunningApplication.nsh")
 cmake_path(NATIVE_PATH _snow_nsis_guard NORMALIZE _snow_nsis_guard_native)
 set(_snow_nsis_launch "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/InstallerLaunch.nsh")
@@ -193,7 +204,10 @@ if(NOT CPACK_SNOW_SHOT_NSIS_PICKER_DIR)
         endif()
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${_snow_picker_source}/CMakeLists.txt" "${_snow_picker_source}/folderpicker.cpp")
+        "${_snow_picker_source}/CMakeLists.txt" "${_snow_picker_source}/folderpicker.cpp"
+        "${_snow_picker_source}/nsisstack.h" "${_snow_picker_source}/protocol.cpp"
+        "${_snow_picker_source}/../../include/snow_shot/platform/windows/screenclipregistry.h"
+        "${_snow_picker_source}/../../src/platform/windows/screenclipregistry.cpp")
     execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_snow_picker_source}" -B "${_snow_picker_build}"
         -G "${_snow_picker_generator}" -A Win32 ${_snow_picker_instance}
         COMMAND_ERROR_IS_FATAL ANY)
@@ -207,6 +221,7 @@ if(NOT SNOW_WINDOWS_ARCHITECTURE)
 endif()
 string(APPEND CPACK_NSIS_DEFINES "\nVar SnowShotPreviousRoot\nUnicode true\n!include \"${_snow_nsis_guard_native}\"\n"
     "!addplugindir /x86-unicode \"${_snow_nsis_picker_native}\"\n"
+    "!include \"${_snow_nsis_screenclip_native}\"\n"
     "!include \"${_snow_nsis_launch_native}\"\n"
     "!include \"${_snow_nsis_owned_cleanup_native}\"\n"
     "!include \"${_snow_nsis_upgrade_helper_native}\"\n"
@@ -216,7 +231,6 @@ string(APPEND CPACK_NSIS_DEFINES "\nVar SnowShotPreviousRoot\nUnicode true\n!inc
     "!define SNOW_SHOT_INSTALLER_ARCHITECTURE \"${SNOW_WINDOWS_ARCHITECTURE}\"\n"
     "!include \"${_snow_nsis_architecture_native}\"\n"
     "!define MUI_LANGDLL_REGISTRY_ROOT SHCTX\n"
-    "!define MUI_LANGDLL_REGISTRY_KEY \"Software\\${CPACK_PACKAGE_VENDOR}\\${CPACK_PACKAGE_INSTALL_REGISTRY_KEY}\"\n"
     "!define MUI_LANGDLL_REGISTRY_VALUENAME \"InstallerLanguage\"\n")
 # MUI normally saves on the visible progress page; also persist silent installs.
 string(APPEND CPACK_NSIS_EXTRA_INSTALL_COMMANDS "\n!insertmacro MUI_LANGDLL_SAVELANGUAGE\n")
@@ -237,4 +251,5 @@ snowStartupMigrationFailed:
   SetErrorLevel 13
   Abort
 snowStartupMigrated:
+  !insertmacro SnowShotScreenClip "install" "${SNOW_SHOT_SCREENCLIP_ROOT}"
 ]=])

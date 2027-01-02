@@ -537,6 +537,17 @@ class SettingsPageWidget::Impl {
                         config.resumeGlobalShortcuts = [this](quint64 handle) {
                             runtimeSession.resumeGlobalShortcuts(handle);
                         };
+                        if (payload.shortcutAction ==
+                            snow_shot::presentation::GlobalShortcutAction::Screenshot) {
+                            if (const auto* target = registry.fieldForAction(
+                                    settings::SettingsActionBinding::OpenDefaultApps)) {
+                                config.showDefaultAppSetting = [this, target] {
+                                    emit q.commandRequested(
+                                        {settings::SettingsCommandKind::Navigate,
+                                         {target->pageId, target->sectionId, target->id}});
+                                };
+                            }
+                        }
                         config.adjustableDelay =
                             payload.adjustment ==
                             settings::SettingsShortcutAdjustment::ScreenshotDelaySeconds;

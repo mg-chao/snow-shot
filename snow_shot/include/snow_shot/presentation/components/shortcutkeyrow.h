@@ -58,6 +58,7 @@ struct ShortcutKeyRowConfig {
     ConflictClearer clearConflict;
     std::function<quint64()> suspendGlobalShortcuts;
     std::function<void(quint64)> resumeGlobalShortcuts;
+    std::function<void()> showDefaultAppSetting;
     bool adjustableDelay = false;
     int delaySeconds = 3;
     std::function<bool(int)> delaySetter;
@@ -125,6 +126,7 @@ class ShortcutKeyRow : public ActionRow {
     ShortcutKeyRowConfig::ConflictClearer m_clearConflict;
     std::function<quint64()> m_suspendGlobalShortcuts;
     std::function<void(quint64)> m_resumeGlobalShortcuts;
+    std::function<void()> m_showDefaultAppSetting;
 };
 
 #endif // SNOW_SHOT_PRESENTATION_COMPONENTS_SHORTCUTKEYROW_H

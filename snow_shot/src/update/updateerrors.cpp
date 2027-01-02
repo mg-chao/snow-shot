@@ -11,7 +11,7 @@ namespace {
     QT_TRANSLATE_NOOP("UpdateErrors", "The update coordinator identity could not be verified"),
     QT_TRANSLATE_NOOP("UpdateErrors", "Could not verify the running update coordinator"),
     QT_TRANSLATE_NOOP("UpdateErrors", "Invalid previous installation path"),
-    QT_TRANSLATE_NOOP("UpdateErrors", "Could not update Snow Shot context menu registration"),
+    QT_TRANSLATE_NOOP("UpdateErrors", "Could not update Snow Shot shell registration"),
     QT_TRANSLATE_NOOP("UpdateErrors", "Invalid semantic version"),
     QT_TRANSLATE_NOOP("UpdateErrors", "Invalid update file size"),
     QT_TRANSLATE_NOOP("UpdateErrors", "Invalid update checksum"),

@@ -5,33 +5,29 @@
 #include <QPointer>
 #include <QTimer>
 
-#include <array>
-#include <cstddef>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <utility>
 
 namespace snow_shot::app {
 
-// Own the finite work deferred until the first explicit file launch has presented. Each step
+// Own the finite work deferred until the first requested file or capture has presented. Each step
 // observes current admission, including a pause acquired reentrantly by the preceding step.
 // The composition root owns services and decides availability; this owner only retains work.
 // All calls are on the context's thread. Step and admission callbacks must not throw.
 class DeferredStartup final {
   public:
     using Action = std::function<void()>;
-    struct Steps {
-        Action startUpdates;
-        Action maintainRegistrations;
-        Action prewarmCapture;
-        Action restorePins;
-        Action configureOcr;
-    };
+    using Steps = std::deque<Action>;
 
-    DeferredStartup(QObject& context, std::function<bool()> available)
+    DeferredStartup(
+        QObject& context, std::function<bool()> available,
+        std::function<bool()> idle = [] { return true; })
         : m_state(std::make_shared<State>()) {
         m_state->context = &context;
         m_state->available = std::move(available);
+        m_state->idle = std::move(idle);
     }
     DeferredStartup(const DeferredStartup&) = delete;
     DeferredStartup& operator=(const DeferredStartup&) = delete;
@@ -39,15 +35,14 @@ class DeferredStartup final {
         stop();
     }
 
-    // The first-file continuation may complete more than once; work is still admitted once.
-    void start(Steps steps) {
+    // The first presentation continuation may complete more than once; work is still admitted once.
+    void start(Steps afterPresentation, Steps whenIdle = {}) {
         const auto state = m_state;
         if (state->started || state->stopped)
             return;
         state->started = true;
-        state->steps = {std::move(steps.startUpdates), std::move(steps.maintainRegistrations),
-                        std::move(steps.prewarmCapture), std::move(steps.restorePins),
-                        std::move(steps.configureOcr)};
+        state->afterPresentation = std::move(afterPresentation);
+        state->whenIdle = std::move(whenIdle);
         schedule(state);
     }
 
@@ -57,16 +52,19 @@ class DeferredStartup final {
     }
     void stop() {
         m_state->stopped = true;
-        m_state->steps = {};
+        m_state->afterPresentation.clear();
+        m_state->whenIdle.clear();
         m_state->available = {};
+        m_state->idle = {};
     }
 
   private:
     struct State {
         QPointer<QObject> context;
         std::function<bool()> available;
-        std::array<Action, 5> steps;
-        std::size_t next = 0;
+        std::function<bool()> idle;
+        Steps afterPresentation;
+        Steps whenIdle;
         bool started = false;
         bool stopped = false;
         bool scheduled = false;
@@ -75,7 +73,7 @@ class DeferredStartup final {
 
     static void schedule(const std::shared_ptr<State>& state) {
         if (!state->started || state->stopped || state->scheduled || state->executing ||
-            !state->context || state->next == state->steps.size())
+            !state->context || (state->afterPresentation.empty() && state->whenIdle.empty()))
             return;
         state->scheduled = true;
         QTimer::singleShot(0, state->context, [weak = std::weak_ptr<State>(state)] {
@@ -86,12 +84,18 @@ class DeferredStartup final {
             if (pending->stopped || !pending->context)
                 return;
             pending->executing = true;
-            const auto available = pending->available;
-            if (!available() || pending->stopped || !pending->context) {
+            // An admission callback may destroy the owner and clear both predicates.
+            const auto admitted = [&pending](std::function<bool()> check) {
+                return check() && !pending->stopped && pending->context;
+            };
+            const bool needsIdle = pending->afterPresentation.empty();
+            if (!admitted(pending->available) || (needsIdle && !admitted(pending->idle))) {
                 pending->executing = false;
                 return;
             }
-            auto step = std::move(pending->steps[pending->next++]);
+            auto& steps = needsIdle ? pending->whenIdle : pending->afterPresentation;
+            auto step = std::move(steps.front());
+            steps.pop_front();
             if (step)
                 step();
             // The step may destroy its controller or this owner. Shared state carries only

@@ -88,7 +88,8 @@ int main(int argc, char** argv) {
                                                        environment.value(QStringLiteral("PATH")));
         const auto imagePath = isolated.filePath(QString::fromUtf8("selected-雪.png"));
         QStringList arguments{QStringLiteral("--e2e-instance-id=") + instance};
-        arguments.append(snow_shot::app::shellImageLaunchArguments({imagePath}));
+        const QStringList fileArguments{QStringLiteral("--edit-with-snow-shot"), imagePath};
+        arguments.append(fileArguments);
         if (parser.isSet(QStringLiteral("offscreen")))
             arguments.append({QStringLiteral("-platform"), QStringLiteral("offscreen")});
         QElapsedTimer timer;
@@ -96,7 +97,7 @@ int main(int argc, char** argv) {
         int deliveries = 0;
         primary.setLaunchRequestHandler([&](const QStringList& forwarded) {
             const auto request = snow_shot::app::parseShellImageLaunchRequest(forwarded);
-            require(request.valid && request.paths == QStringList{imagePath},
+            require(request.valid && request.replayArguments == fileArguments,
                     "forwarded shell request retains its Unicode path");
             deliveredNs = timer.nsecsElapsed();
             ++deliveries;

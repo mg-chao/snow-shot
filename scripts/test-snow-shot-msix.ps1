@@ -184,11 +184,17 @@ include("@ROOT@/CMakeLists.txt")
     # Evaluate the real update module without a compiler or generated build tree.
     # A preprocessor macro does not set a CMake variable: Store must gate helpers
     # using the distribution channel even when SNOW_SHOT_STORE_BUILD is undefined.
+    # Model an older updater checkout that has Cargo.toml but no shared layout.
+    $staleUpdater = Join-Path $testRoot 'rust/snow-shot-updater'
+    $null = New-Item -ItemType Directory -Path $staleUpdater
+    [IO.File]::WriteAllText((Join-Path $staleUpdater 'Cargo.toml'), '')
     foreach ($channel in @('store', 'standalone')) {
         $module = (Join-Path $script:SnowMsixRepoRoot 'cmake/SnowShotUpdates.cmake').Replace('\', '/')
         $guardFixture = @'
 cmake_minimum_required(VERSION 4.2)
 set(APPLE FALSE)
+# Keep generated headers inside the temporary fixture when cmake -P runs in the source tree.
+set(CMAKE_CURRENT_BINARY_DIR "${CMAKE_CURRENT_LIST_DIR}")
 set(SNOW_SHOT_DISTRIBUTION_CHANNEL "@CHANNEL@")
 set(SNOW_SHOT_BUILD_UPDATE_TESTS OFF)
 set(helper_built FALSE)
@@ -222,7 +228,16 @@ endif()
 '@
         $guardPath = Join-Path $testRoot "$channel-helper-guard.cmake"
         [IO.File]::WriteAllText($guardPath, $guardFixture.Replace('@CHANNEL@', $channel).Replace('@MODULE@', $module))
-        & cmake -P $guardPath
+        # Only standalone builds should need the current updater checkout.
+        $guardSource = $testRoot
+        if ($channel -eq 'standalone') {
+            $staleError = (& cmake -E chdir $testRoot cmake -P $guardPath 2>&1 | Out-String)
+            $updateCommand = 'git submodule update --init --recursive -- snow_shot/rust/snow-shot-updater'
+            Require ($LASTEXITCODE -ne 0 -and ($staleError -replace '\s+', ' ').Contains($updateCommand)) `
+                'Standalone must explain how to update a checkout missing the installation layout.'
+            $guardSource = Join-Path $script:SnowMsixRepoRoot 'snow_shot'
+        }
+        & cmake -E chdir $guardSource cmake -P $guardPath
         if ($LASTEXITCODE -ne 0) { throw "Updater build/install channel regression: $channel" }
     }
     Require ($identity.Name -ceq 'SnowApps.SnowShot' -and $identity.PackageFamilyName -ceq 'SnowApps.SnowShot_3pp9w6ncw7bs0') 'Partner Center identity must remain stable.'
@@ -348,6 +363,8 @@ endif()
     $types = @($manifest.SelectNodes('//uap:FileType', $ns) | ForEach-Object InnerText)
     Require (($types -join ',') -ceq ((Get-SnowMsixFileExtensions) -join ',')) 'File associations must follow supportedPinFileExtensions.'
     Require ($types -ccontains '.tif' -and $types -ccontains '.tiff') 'Both TIFF suffixes must be registered for file activation.'
+    $screenClip = $manifest.SelectSingleNode('//uap3:Extension[@Category="windows.protocol"]/uap3:Protocol', $ns)
+    Require ($screenClip.Name -ceq 'ms-screenclip' -and $screenClip.Parameters -ceq '--screenclip "%1"') 'MSIX must pass a single typed screen clipping URI.'
     $association = $manifest.SelectSingleNode('//uap3:FileTypeAssociation', $ns)
     Require ($association.Parameters -ceq '--edit-with-snow-shot "%1"' -and
         $association.MultiSelectModel -ceq 'Document') 'Open with and default file activation must retain typed file arguments.'

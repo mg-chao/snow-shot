@@ -125,9 +125,18 @@ Ownership tryOwn(Reservation& reservation, const QString& name) {
     const auto result = claimName(name, lease);
     if (result != Ownership::Acquired)
         return result;
+#endif
+    // On Windows the named lease arbitrates across installations before we probe a
+    // portable root. A sender only needs a file lock if it can become the primary.
+    const auto& paths = storage::storageLayout();
+    if (!reservation.ownership)
+        reservation.ownership = makePrimaryLock(primaryLockPath(paths.runtimeDirectory, name));
+    if (!reservation.ownership)
+        return Ownership::Unavailable;
+#ifdef Q_OS_WIN
     // A running pre-mutex release already created its runtime directory. Coordinate
     // in both directions there, without provisioning AppData for a portable launch.
-    const auto& previousRoot = storage::storageLayout().previousRuntimeDirectory;
+    const auto& previousRoot = paths.previousRuntimeDirectory;
     const auto previousPath = primaryLockPath(previousRoot, name);
     std::unique_ptr<QLockFile> previous;
     if (!previousPath.isEmpty() && QDir(previousRoot).exists() &&
@@ -143,8 +152,6 @@ Ownership tryOwn(Reservation& reservation, const QString& name) {
             previous.reset();
         }
     }
-#else
-    Q_UNUSED(name);
 #endif
     const auto status = claimFile(*reservation.ownership);
     if (status != Ownership::Acquired)
@@ -156,15 +163,26 @@ Ownership tryOwn(Reservation& reservation, const QString& name) {
     return Ownership::Acquired;
 }
 
-const QLockFile& blockingLock(const Reservation& reservation) {
+void markPrimaryStarting(Reservation& reservation, const QString& name) {
 #ifdef Q_OS_WIN
+    claimName(startupName(name), reservation.starting);
     if (reservation.previousOwnership)
-        return *reservation.previousOwnership;
+        reservation.previousStartup = makeStartupLock(*reservation.previousOwnership);
+#else
+    Q_UNUSED(name);
 #endif
-    return *reservation.ownership;
+    reservation.startup = makeStartupLock(*reservation.ownership);
 }
 
-bool primaryIsStarting(const QString& name, const QLockFile& ownership) {
+const QLockFile* blockingLock(const Reservation& reservation) {
+#ifdef Q_OS_WIN
+    if (reservation.previousOwnership)
+        return reservation.previousOwnership.get();
+#endif
+    return reservation.ownership.get();
+}
+
+bool primaryIsStarting(const QString& name, const QLockFile* ownership) {
 #ifdef Q_OS_WIN
     const auto object = QStringLiteral("Global\\") + startupName(name);
     Reservation::Handle marker(
@@ -174,14 +192,16 @@ bool primaryIsStarting(const QString& name, const QLockFile& ownership) {
 #else
     Q_UNUSED(name);
 #endif
-    const QLockFile startup(startupLockPath(ownership.fileName()));
+    if (!ownership)
+        return false;
+    const QLockFile startup(startupLockPath(ownership->fileName()));
     qint64 starterPid = 0;
     QString starterHost;
     if (!startup.getLockInfo(&starterPid, &starterHost, nullptr))
         return false;
     qint64 ownerPid = 0;
     QString ownerHost;
-    return ownership.getLockInfo(&ownerPid, &ownerHost, nullptr) && ownerPid == starterPid &&
+    return ownership->getLockInfo(&ownerPid, &ownerHost, nullptr) && ownerPid == starterPid &&
            ownerHost == starterHost;
 }
 
@@ -229,11 +249,7 @@ SingleInstanceCoordinator::SingleInstanceCoordinator(PrimaryReservation reservat
                                                      QObject* parent)
     : QObject(parent), m_legacyServerName(instanceName()),
       m_receiptServerName(m_legacyServerName + QStringLiteral("-v2")),
-      m_reservation(std::move(reservation)) {
-    m_lockFilePath = m_reservation ? m_reservation.ownership->fileName()
-                                   : primaryLockPath(storage::storageLayout().runtimeDirectory,
-                                                     m_legacyServerName);
-}
+      m_reservation(std::move(reservation)) {}
 
 SingleInstanceCoordinator::~SingleInstanceCoordinator() {
     stopAcceptingLaunchRequests();
@@ -241,18 +257,24 @@ SingleInstanceCoordinator::~SingleInstanceCoordinator() {
 
 SingleInstanceCoordinator::PrimaryReservation SingleInstanceCoordinator::reservePrimaryLock() {
     const auto name = instanceName();
-    const auto path = primaryLockPath(storage::storageLayout().runtimeDirectory, name);
     PrimaryReservation reservation;
-    reservation.ownership = makePrimaryLock(path);
-    if (!reservation.ownership || tryOwn(reservation, name) != Ownership::Acquired)
+    if (tryOwn(reservation, name) != Ownership::Acquired)
         return {};
-#ifdef Q_OS_WIN
-    claimName(startupName(name), reservation.starting);
-    if (reservation.previousOwnership)
-        reservation.previousStartup = makeStartupLock(*reservation.previousOwnership);
-#endif
-    reservation.startup = makeStartupLock(*reservation.ownership);
+    markPrimaryStarting(reservation, name);
     return reservation;
+}
+
+SingleInstanceResult SingleInstanceCoordinator::forwardOrReserve(const QStringList& arguments,
+                                                                 PrimaryReservation& reservation) {
+    if (reservation)
+        return {SingleInstanceOutcome::Primary, {}};
+    SingleInstanceCoordinator sender;
+    auto result = sender.claimOrForward(arguments, defaultForwardingTimeout);
+    if (result.outcome == SingleInstanceOutcome::Primary) {
+        markPrimaryStarting(sender.m_reservation, sender.m_legacyServerName);
+        reservation = std::move(sender.m_reservation);
+    }
+    return result;
 }
 
 void SingleInstanceCoordinator::finishPrimaryStartup() {
@@ -268,12 +290,22 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
                                             int forwardingTimeoutMilliseconds) {
     if (m_primary)
         return {SingleInstanceOutcome::Primary, {}};
-    auto& file = m_reservation.ownership;
-    if (!file)
-        file = makePrimaryLock(m_lockFilePath);
-    if (!file)
-        return {SingleInstanceOutcome::Failed,
-                QStringLiteral("The single-instance runtime directory is unavailable")};
+    if (!m_reservation) {
+        auto result = claimOrForward(arguments, forwardingTimeoutMilliseconds);
+        if (result.outcome != SingleInstanceOutcome::Primary)
+            return result;
+    }
+    QString error;
+    if (!startServer(&error)) {
+        m_reservation = {};
+        return {SingleInstanceOutcome::Failed, error};
+    }
+    m_primary = true;
+    return {SingleInstanceOutcome::Primary, {}};
+}
+
+SingleInstanceResult SingleInstanceCoordinator::claimOrForward(const QStringList& arguments,
+                                                               int forwardingTimeoutMilliseconds) {
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
     int forwardTimeoutMilliseconds = std::max(1, forwardingTimeoutMilliseconds);
     QElapsedTimer timer;
@@ -282,19 +314,12 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
     bool receiptRequired = false;
     do {
         const auto ownership = tryOwn(m_reservation, m_legacyServerName);
-        if (ownership == Ownership::Acquired) {
-            QString error;
-            if (!startServer(&error)) {
-                m_reservation = {};
-                return {SingleInstanceOutcome::Failed, error};
-            }
-            m_primary = true;
+        if (ownership == Ownership::Acquired)
             return {SingleInstanceOutcome::Primary, {}};
-        }
         if (ownership == Ownership::Unavailable)
             return {
                 SingleInstanceOutcome::Failed,
-                QStringLiteral("Cannot create the single-instance lock in %1").arg(m_lockFilePath)};
+                QStringLiteral("Cannot create the single-instance lock in %1").arg(lockFilePath())};
         const int remaining = forwardTimeoutMilliseconds - static_cast<int>(timer.elapsed());
         if (remaining > 0) {
             const auto forwarded = forwardRequest(arguments, requestId, std::min(500, remaining),
@@ -313,11 +338,13 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
         QThread::msleep(25);
     } while (timer.elapsed() < forwardTimeoutMilliseconds);
 
+    const auto* lock = blockingLock(m_reservation);
+    if (!lock)
+        return {SingleInstanceOutcome::Failed, forwardError};
     qint64 processId = 0;
     QString hostName;
     QString applicationName;
-    static_cast<void>(
-        blockingLock(m_reservation).getLockInfo(&processId, &hostName, &applicationName));
+    static_cast<void>(lock->getLockInfo(&processId, &hostName, &applicationName));
     return {
         SingleInstanceOutcome::Failed,
         QStringLiteral("Another Snow Shot process owns the storage lock but could not be "
@@ -355,7 +382,9 @@ bool SingleInstanceCoordinator::isPrimary() const {
 }
 
 QString SingleInstanceCoordinator::lockFilePath() const {
-    return m_lockFilePath;
+    if (m_reservation.ownership)
+        return m_reservation.ownership->fileName();
+    return primaryLockPath(storage::storageLayout().runtimeDirectory, m_legacyServerName);
 }
 
 void SingleInstanceCoordinator::setLaunchRequestAdmission(

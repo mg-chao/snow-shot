@@ -1,5 +1,7 @@
 *.onnx binary
 *.dll binary
+# The Store asset manifest records the source SVG byte digest.
+/snow_shot/resources/app-icon.svg text eol=lf
 # Preserve the original bytes of shared vcpkg ABI inputs across Windows checkouts.
 /cmake/SnowBuildToolchain.cmake text eol=lf
 /scripts/build-toolchain.json text eol=lf

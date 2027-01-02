@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "snow_shot/app/edition.h"
+
+namespace snow_shot::update::layout {
+inline constexpr auto workDirectory = app::edition::isMini ? u"@_update_mini@" : u"@_update_full@";
+inline constexpr auto journal = L"@_update_journal@";
+} // namespace snow_shot::update::layout

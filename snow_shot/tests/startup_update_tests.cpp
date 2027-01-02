@@ -1,6 +1,6 @@
+#include "../src/app/startuplaunch.h"
 #include "snow_shot/app/singleinstancecoordinator.h"
 #include "snow_shot/app/applicationinputguard.h"
-#include "snow_shot/app/shellimagelaunch.h"
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/update/startupupdate.h"
 #include "snow_shot/update/relaunchintent.h"
@@ -113,17 +113,16 @@ int fakeSidecar(int argc, char** argv) {
             if (scenario == u"timeout")
                 continue;
             status("Applying");
-            if (scenario == u"late-ready") {
+            if (scenario == u"late-ready" || scenario.startsWith(u"late-forward") ||
+                scenario == u"delayed") {
                 require(QDir().mkpath(cache), "create gated startup cache");
                 const QString release = QDir(cache).filePath(QStringLiteral("release-ready"));
                 QElapsedTimer wait;
                 wait.start();
                 while (!QFileInfo::exists(release) && wait.elapsed() < 5000)
                     QThread::msleep(1);
-                require(QFileInfo::exists(release), "parent releases late readiness after timeout");
+                require(QFileInfo::exists(release), "parent releases startup readiness");
             }
-            if (scenario == u"delayed")
-                QThread::msleep(250);
             frame({{QStringLiteral("protocol"), 2},
                    {QStringLiteral("type"), QStringLiteral("handoff_ready")}});
         } else if (name == u"handoff_decision") {
@@ -352,11 +351,7 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     if (!argument(argc, argv, "--forward-startup-test").isEmpty()) {
         snow_shot::app::SingleInstanceCoordinator secondary;
-        auto forwarded = app.arguments().mid(3);
-        if (forwarded.isEmpty())
-            forwarded.append(QStringLiteral("--show-main-window"));
-        forwarded.prepend(QStringLiteral("snow-shot"));
-        return secondary.acquireOrForward(forwarded).outcome ==
+        return secondary.acquireOrForward(app.arguments().mid(3)).outcome ==
                        snow_shot::app::SingleInstanceOutcome::Forwarded
                    ? EXIT_SUCCESS
                    : EXIT_FAILURE;
@@ -416,20 +411,13 @@ int main(int argc, char** argv) {
                 "oversized intent is explicitly refused before mutating service state");
     }
     require(snow_shot::update::isStartupUpdateRelaunch(original), "detect updater relaunch guard");
-    require(snow_shot::update::startupUpdateMayDelayLaunch(original) &&
-                !snow_shot::update::startupUpdateMayDelayLaunch(
-                    snow_shot::app::shellImageLaunchArguments(
-                        {QDir::temp().filePath(QStringLiteral("edit.png"))})) &&
-                !snow_shot::update::startupUpdateMayDelayLaunch(
-                    {QStringLiteral("--edit-with-snow-shot")}),
-            "ordinary startup can update, while file opens and invalid operands resolve promptly");
     require(snow_shot::update::normalStartupArguments(original) ==
                 QStringList{QStringLiteral("snow-shot"), QStringLiteral("--autostart")},
             "strip updater guard before ordinary launch processing");
-    require(snow_shot::update::startupUpdateRelaunchArguments() ==
+    require(snow_shot::update::startupUpdateShellArguments(false, {}) ==
                 QStringList{QStringLiteral("--autostart"), QStringLiteral("--skip-startup-update")},
             "automatic updates relaunch in the tray and skip the startup gate once");
-    require(snow_shot::update::startupUpdateRelaunchArguments(true) ==
+    require(snow_shot::update::startupUpdateShellArguments(true, {}) ==
                 QStringList{QStringLiteral("--show-main-window"),
                             QStringLiteral("--skip-startup-update")},
             "a new foreground request opens the replacement and skips the startup gate once");
@@ -460,15 +448,39 @@ int main(int argc, char** argv) {
         return result;
     };
 
-    const QStringList initialImages{directory.filePath(QStringLiteral("\u56fe\u7247 one.png")),
-                                    directory.filePath(QStringLiteral("second image.avif"))};
+    const auto launch = [](QProcess& client, const QStringList& arguments) {
+        client.start(QCoreApplication::applicationFilePath(),
+                     QStringList{QStringLiteral("--forward-startup-test"),
+                                 QCoreApplication::applicationName()} +
+                         arguments);
+    };
+    // Let the helper advance only once the sender has seen its receipt.
+    const auto releaseOnReceipt = [](QProcess& client, const QString& cache, const QString& marker,
+                                     bool accepted) {
+        QObject::connect(&client, &QProcess::finished, &client,
+                         [cache, marker, accepted](int code, QProcess::ExitStatus status) {
+                             require(status == QProcess::NormalExit &&
+                                         code == (accepted ? EXIT_SUCCESS : EXIT_FAILURE),
+                                     "launch receipt matches handoff admission");
+                             saveCommand(cache, {}, marker);
+                         });
+    };
+    // Fits in the sender's command line, but exceeds the updater's serialized UTF-8 limit.
+    const QStringList oversized{
+        QStringLiteral("--edit-with-snow-shot"),
+        directory.filePath(QString(9000, QChar(0x96ea)) + QStringLiteral(".png"))};
     {
-        auto value = options(QStringLiteral("ready"));
+        using namespace snow_shot::app;
+        SingleInstanceCoordinator primary;
+        require(primary.acquireOrForward({}).outcome == SingleInstanceOutcome::Primary,
+                "acquire singleton for large launch");
+        auto value = options(QStringLiteral("delayed"));
         const QString cache = value.cacheDirectory;
         UpdateService service(std::move(value));
         service.setMode(QStringLiteral("next_launch"));
-        const QStringList acceptedPaths{
-            directory.filePath(QString(snow_shot::update::kMaximumRelaunchArgumentsBytes, u'x'))};
+        QProcess secondary;
+        releaseOnReceipt(secondary, cache, QStringLiteral("release-ready"), true);
+        launch(secondary, oversized);
         int commits = 0;
         QString reportedReason;
         QObject::connect(&service, &UpdateService::statusChanged, &app, [&] {
@@ -476,108 +488,19 @@ int main(int argc, char** argv) {
                 reportedReason = service.status().error;
         });
         QObject::connect(&service, &UpdateService::handoffCommitted, &app, [&] { ++commits; });
-        require(snow_shot::update::runStartupUpdate(
-                    service, [] { return true; }, {}, std::chrono::seconds(5),
-                    [&] {
-                        return snow_shot::update::startupUpdateRelaunchArguments(false,
-                                                                                 acceptedPaths);
-                    }) == StartupUpdateResult::ContinueStartup &&
-                    commits == 0 && !service.handoffPending(),
-                "already accepted oversized intent refuses handoff before helper commitment");
-        require(!handoff(cache).value(QStringLiteral("proceed")).toBool(true) &&
-                    acceptedPaths.size() == 1 &&
+        const auto result = runUpdateWithLaunchRequests(
+            primary, service, false, [] { return true; }, std::chrono::seconds(8));
+        require(result == StartupUpdateResult::ContinueStartup && commits == 0 &&
+                    !service.handoffPending() &&
+                    !handoff(cache).value(QStringLiteral("proceed")).toBool(true) &&
                     reportedReason ==
                         QCoreApplication::translate(
                             "UpdateErrors", "The selected files exceed the update restart limit"),
-                "refused update preserves the caller's complete intent for normal startup");
-    }
-    const auto initialIntent =
-        snow_shot::update::startupUpdateRelaunchArguments(false, initialImages);
-    require(!initialIntent.contains(QStringLiteral("--autostart")) &&
-                !initialIntent.contains(QStringLiteral("--show-main-window")) &&
-                snow_shot::app::parseShellImageLaunchRequest(initialIntent).paths == initialImages,
-            "shell relaunch preserves all image paths without opening the main window");
-    require(snow_shot::app::parseShellImageLaunchRequest(
-                snow_shot::update::startupUpdateRelaunchArguments(true, initialImages))
-                    .paths == initialImages,
-            "an explicit foreground request does not erase shell images");
-
-    for (const QString& scenario :
-         {QStringLiteral("ready"), QStringLiteral("commit-failed"), QStringLiteral("late-forward"),
-          QStringLiteral("late-forward-failed"), QStringLiteral("late-forward-disconnected")}) {
-        const bool late = scenario.startsWith(u"late-forward");
-        const bool accepted = scenario == u"ready" || scenario == u"late-forward";
-        snow_shot::app::SingleInstanceCoordinator primary;
-        require(primary.acquireOrForward({QStringLiteral("snow-shot")}).outcome ==
-                    snow_shot::app::SingleInstanceOutcome::Primary,
-                "acquire shell startup singleton");
-        auto value = options(scenario);
-        const QString cache = value.cacheDirectory;
-        UpdateService service(std::move(value));
-        service.setMode(QStringLiteral("next_launch"));
-        QStringList images = initialImages;
-        const QStringList forwardedImages{directory.filePath(QStringLiteral("late \u96ea.jpeg")),
-                                          directory.filePath(QStringLiteral("last image.webp"))};
-        QProcess secondary;
-        QObject::connect(&service, &UpdateService::handoffPendingChanged, &app, [&](bool pending) {
-            if (pending && late)
-                QTimer::singleShot(0, &app, [&] {
-                    QStringList arguments{QStringLiteral("--forward-startup-test"),
-                                          QCoreApplication::applicationName()};
-                    arguments.append(snow_shot::app::shellImageLaunchArguments(forwardedImages));
-                    secondary.start(QCoreApplication::applicationFilePath(), arguments);
-                });
-        });
-        const auto connection = QObject::connect(
-            &primary, &snow_shot::app::SingleInstanceCoordinator::launchRequestReceived, &app,
-            [&](const QStringList& arguments) {
-                const auto request = snow_shot::app::parseShellImageLaunchRequest(arguments);
-                require(request.valid && request.paths == forwardedImages,
-                        "shell paths preserve Unicode and spaces through single-instance IPC");
-                images.append(request.paths);
-                service.setRelaunchArguments(
-                    snow_shot::update::startupUpdateRelaunchArguments(false, images));
-                QFile marker(QDir(cache).filePath(QStringLiteral("forwarded")));
-                require(marker.open(QIODevice::WriteOnly), "acknowledge shell forwarding");
-            });
-        const auto result = snow_shot::update::runStartupUpdate(
-            service, [] { return true; }, {}, std::chrono::seconds(5),
-            [&] { return snow_shot::update::startupUpdateRelaunchArguments(false, images); });
-        QObject::disconnect(connection);
-        if (result != (accepted ? StartupUpdateResult::ExitForUpdate
-                                : StartupUpdateResult::ContinueStartup)) {
-            std::cerr << "Shell startup scenario " << scenario.toStdString() << ": "
-                      << service.status().error.toStdString() << '\n';
-        }
-        require(result == (accepted ? StartupUpdateResult::ExitForUpdate
-                                    : StartupUpdateResult::ContinueStartup),
-                "shell relaunch acknowledgment gates startup exit");
-        require(handoff(cache).value(QStringLiteral("relaunchArguments")).toArray() ==
-                    QJsonArray::fromStringList(initialIntent),
-                "initial shell images are included in the committed handoff request");
-        if (late) {
-            require(
-                (secondary.state() == QProcess::NotRunning || secondary.waitForFinished(3000)) &&
-                    secondary.exitCode() == 0,
-                "late shell launch forwards successfully");
-            require(images == initialImages + forwardedImages &&
-                        handoff(cache, QStringLiteral("relaunch.json"))
-                                .value(QStringLiteral("relaunchArguments"))
-                                .toArray() ==
-                            QJsonArray::fromStringList(
-                                snow_shot::update::startupUpdateRelaunchArguments(false, images)),
-                    "late shell images reach the replacement without erasing initial images");
-            if (!accepted) {
-                int handled = 0;
-                primary.setLaunchRequestHandler([&](const QStringList& arguments) {
-                    require(snow_shot::app::parseShellImageLaunchRequest(arguments).paths ==
-                                forwardedImages,
-                            "failed handoff retains the original forwarded shell request");
-                    ++handled;
-                });
-                require(handled == 1, "failed handoff dispatches a shell request exactly once");
-            }
-        }
+                "oversized intent accepted before handoff blocks the update");
+        QList<QStringList> handled;
+        primary.setLaunchRequestHandler([&](const QStringList& args) { handled.append(args); });
+        require(handled == QList<QStringList>{oversized},
+                "the original oversized request is delivered locally exactly once");
     }
 
     for (const QString& scenario :
@@ -593,7 +516,8 @@ int main(int argc, char** argv) {
                 ++flushes;
                 return true;
             },
-            {}, scenario == u"timeout" ? std::chrono::milliseconds(100) : std::chrono::seconds(5));
+            {.timeout = scenario == u"timeout" ? std::chrono::milliseconds(100)
+                                               : std::chrono::seconds(5)});
         require(result == StartupUpdateResult::ContinueStartup,
                 "cache no-op, rejected handoff, malformed response, and timeout continue startup");
         require(flushes == (scenario == u"commit-failed" ? 1 : 0),
@@ -611,13 +535,13 @@ int main(int argc, char** argv) {
         QObject::connect(&service, &UpdateService::handoffPendingChanged, &app,
                          [&](bool pending) { suspensions += pending ? 1 : 0; });
         QObject::connect(&service, &UpdateService::handoffCommitted, &app, [&] { ++commits; });
-        require(snow_shot::update::runStartupUpdate(
-                    service,
-                    [&] {
-                        ++flushes;
-                        return true;
-                    },
-                    {}, std::chrono::seconds(1)) == StartupUpdateResult::ContinueStartup &&
+        require(snow_shot::update::runStartupUpdate(service,
+                                                    [&] {
+                                                        ++flushes;
+                                                        return true;
+                                                    },
+                                                    {.timeout = std::chrono::seconds(1)}) ==
+                        StartupUpdateResult::ContinueStartup &&
                     service.status().state == snow_shot::update::UpdateState::Applying,
                 "startup timeout returns while readiness remains gated in helper");
         QFile release(QDir(cache).filePath(QStringLiteral("release-ready")));
@@ -638,8 +562,12 @@ int main(int argc, char** argv) {
         const QString cache = value.cacheDirectory;
         UpdateService service(std::move(value));
         service.setMode(QStringLiteral("next_launch"));
-        const auto result = snow_shot::update::runStartupUpdate(
-            service, [] { return true; }, [&] { return foregroundRequested; });
+        using namespace snow_shot::app;
+        SingleInstanceCoordinator primary;
+        require(primary.acquireOrForward({}).outcome == SingleInstanceOutcome::Primary,
+                "acquire singleton for initial activation");
+        const auto result = runUpdateWithLaunchRequests(
+            primary, service, foregroundRequested, [] { return true; }, std::chrono::seconds(5));
         require(result == StartupUpdateResult::ExitForUpdate,
                 "automatic update commits the requested launch behavior");
         require(handoff(cache).value(QStringLiteral("relaunchArguments")).toArray() ==
@@ -673,9 +601,42 @@ int main(int argc, char** argv) {
                     "autostart stays in the tray and skips the next startup gate once");
     }
 
+    {
+        using namespace snow_shot::app;
+        SingleInstanceCoordinator primary;
+        require(primary.acquireOrForward({}).outcome == SingleInstanceOutcome::Primary,
+                "acquire singleton for transient launch");
+        UpdateService service(options(QStringLiteral("timeout")));
+        service.setMode(QStringLiteral("next_launch"));
+        QProcess secondary;
+        const QStringList capture{QStringLiteral("--screenclip"), QStringLiteral("ms-screenclip:")};
+        launch(secondary, capture);
+        int flushes = 0;
+        const auto result = runUpdateWithLaunchRequests(
+            primary, service, false,
+            [&] {
+                ++flushes;
+                return true;
+            },
+            std::chrono::seconds(4));
+        require(result == StartupUpdateResult::ContinueStartup && !flushes &&
+                    primary.hasPendingLaunchRequests(),
+                "capture interrupts preparation without handoff");
+        int captures = 0;
+        primary.setLaunchRequestHandler([&](const QStringList& args) {
+            require(args == capture, "capture remains local to this instance");
+            ++captures;
+        });
+        require(
+            captures == 1 && !primary.hasPendingLaunchRequests() &&
+                (secondary.state() == QProcess::NotRunning || secondary.waitForFinished(3000)) &&
+                secondary.exitCode() == 0,
+            "one accepted capture is delivered exactly once");
+    }
+
     for (const bool flushSucceeds : {false, true}) {
         snow_shot::app::SingleInstanceCoordinator primary;
-        require(primary.acquireOrForward({QStringLiteral("snow-shot")}).outcome ==
+        require(primary.acquireOrForward({}).outcome ==
                     snow_shot::app::SingleInstanceOutcome::Primary,
                 "acquire startup singleton");
         auto value = options(QStringLiteral("delayed"));
@@ -683,27 +644,10 @@ int main(int argc, char** argv) {
         UpdateService service(std::move(value));
         service.setMode(QStringLiteral("next_launch"));
         QProcess secondary;
-        bool secondaryStarted = false;
-        bool foreground = false;
-        QObject::connect(&service, &UpdateService::statusChanged, &app, [&] {
-            if (service.status().state == snow_shot::update::UpdateState::Applying &&
-                !secondaryStarted) {
-                secondaryStarted = true;
-                secondary.start(QCoreApplication::applicationFilePath(),
-                                {QStringLiteral("--forward-startup-test"),
-                                 QCoreApplication::applicationName()});
-            }
-        });
-        const auto connection = QObject::connect(
-            &primary, &snow_shot::app::SingleInstanceCoordinator::launchRequestReceived, &app,
-            [&](const QStringList&) { foreground = true; });
-        const auto result = snow_shot::update::runStartupUpdate(
-            service, [&] { return flushSucceeds; }, [&] { return foreground; });
-        QObject::disconnect(connection);
-        require(secondaryStarted && foreground, "duplicate launch forwards during startup apply");
-        require((secondary.state() == QProcess::NotRunning || secondary.waitForFinished(3000)) &&
-                    secondary.exitCode() == 0,
-                "duplicate launch does not become a second primary");
+        releaseOnReceipt(secondary, cache, QStringLiteral("release-ready"), true);
+        launch(secondary, {QStringLiteral("--show-main-window")});
+        const auto result = snow_shot::app::runUpdateWithLaunchRequests(
+            primary, service, false, [&] { return flushSucceeds; }, std::chrono::seconds(8));
         require(result == (flushSucceeds ? StartupUpdateResult::ExitForUpdate
                                          : StartupUpdateResult::ContinueStartup),
                 "forwarded activation preserves the startup handoff result");
@@ -725,66 +669,83 @@ int main(int argc, char** argv) {
           QStringLiteral("late-forward-disconnected")}) {
         const bool accepted = scenario == u"late-forward";
         snow_shot::app::SingleInstanceCoordinator primary;
-        require(primary.acquireOrForward({QStringLiteral("snow-shot")}).outcome ==
+        require(primary.acquireOrForward({}).outcome ==
                     snow_shot::app::SingleInstanceOutcome::Primary,
                 "acquire late-forward startup singleton");
         auto value = options(scenario);
         const QString cache = value.cacheDirectory;
         UpdateService service(std::move(value));
         service.setMode(QStringLiteral("next_launch"));
-        QProcess secondary;
-        bool foreground = false;
-        bool suspended = false;
+        const QStringList early{QStringLiteral("--edit-with-snow-shot"),
+                                directory.filePath(QStringLiteral("\u56fe\u7247 one.png")),
+                                QStringLiteral("--explorer-selection"),
+                                QStringLiteral("{be2c0d98-226f-4dd2-b3b7-f57b8ee36c7a}")};
+        const QStringList late{
+            QStringLiteral("--show-main-window"), QStringLiteral("--explorer-file=stitch_images"),
+            directory.filePath(QStringLiteral("late \u96ea.jpeg")), early.first(), early.at(1)};
+        QProcess first;
+        QProcess second;
+        releaseOnReceipt(first, cache, QStringLiteral("release-ready"), true);
+        releaseOnReceipt(second, cache, QStringLiteral("forwarded"), true);
+        launch(first, early);
+        QObject::connect(&service, &UpdateService::handoffPendingChanged, &second,
+                         [&](bool pending) {
+                             if (pending)
+                                 launch(second, late);
+                         });
         int commits = 0;
-        QObject::connect(&service, &UpdateService::handoffPendingChanged, &app, [&](bool pending) {
-            suspended = pending;
-            if (pending)
-                QTimer::singleShot(0, &app, [&] {
-                    secondary.start(QCoreApplication::applicationFilePath(),
-                                    {QStringLiteral("--forward-startup-test"),
-                                     QCoreApplication::applicationName()});
-                });
-        });
-        const auto connection = QObject::connect(
-            &primary, &snow_shot::app::SingleInstanceCoordinator::launchRequestReceived, &app,
-            [&](const QStringList&) {
-                require(suspended && commits == 0, "forwarded launch arrives during commitment");
-                foreground = true;
-                service.setRelaunchArguments(
-                    snow_shot::update::startupUpdateRelaunchArguments(foreground));
-                QFile marker(QDir(cache).filePath(QStringLiteral("forwarded")));
-                require(marker.open(QIODevice::WriteOnly),
-                        "acknowledge late forwarding to fixture");
-            });
-        QObject::connect(&service, &UpdateService::handoffCommitted, &app, [&] {
-            require(foreground && suspended, "commit follows the accepted late relaunch intent");
-            ++commits;
-        });
-        const auto result = snow_shot::update::runStartupUpdate(service, [] { return true; });
-        QObject::disconnect(connection);
-        require(
-            foreground &&
-                (secondary.state() == QProcess::NotRunning || secondary.waitForFinished(3000)) &&
-                secondary.exitCode() == 0,
-            "late foreground request is successfully forwarded");
-        require(
-            handoff(cache).value(QStringLiteral("relaunchArguments")).toArray() ==
-                QJsonArray{QStringLiteral("--autostart"), QStringLiteral("--skip-startup-update")},
-            "initial handoff predates the foreground request");
+        QObject::connect(&service, &UpdateService::handoffCommitted, &app, [&] { ++commits; });
+        const auto result = snow_shot::app::runUpdateWithLaunchRequests(
+            primary, service, false, [] { return true; }, std::chrono::seconds(10));
+        const QStringList guard{QStringLiteral("--skip-startup-update")};
+        require(handoff(cache).value(QStringLiteral("relaunchArguments")).toArray() ==
+                    QJsonArray::fromStringList(early + guard),
+                "early files and selection tokens transfer without foreground activation");
+        const auto expected = QStringList{late.first()} + early + late.mid(1) + guard;
         require(handoff(cache, QStringLiteral("relaunch.json"))
                         .value(QStringLiteral("relaunchArguments"))
-                        .toArray() == QJsonArray{QStringLiteral("--show-main-window"),
-                                                 QStringLiteral("--skip-startup-update")},
-                "late foreground intent reaches the updater before the application exits");
+                        .toArray() == QJsonArray::fromStringList(expected),
+                "late handoff retains foreground, actions, Unicode paths, order and repeats");
         require(result == (accepted ? StartupUpdateResult::ExitForUpdate
                                     : StartupUpdateResult::ContinueStartup) &&
-                    commits == (accepted ? 1 : 0) && suspended == accepted,
+                    commits == (accepted ? 1 : 0) && service.handoffPending() == accepted,
                 "relaunch acknowledgment gates exit and failure restores suspended actions");
         if (!accepted) {
-            bool handled = false;
-            primary.setLaunchRequestHandler([&](const QStringList&) { handled = true; });
-            require(handled, "failed commitment retains foreground requests for normal startup");
+            QList<QStringList> handled;
+            primary.setLaunchRequestHandler([&](const QStringList& args) { handled.append(args); });
+            require(handled == QList<QStringList>{early, late},
+                    "failed handoff dispatches each original request exactly once in order");
         }
+    }
+
+    const QStringList invalid{QStringLiteral("--edit-with-snow-shot")};
+    const QStringList captureRequest{QStringLiteral("--screenclip"),
+                                     QStringLiteral("ms-screenclip:")};
+    for (const auto& rejected : {invalid, captureRequest, oversized}) {
+        using namespace snow_shot::app;
+        SingleInstanceCoordinator primary;
+        require(primary.acquireOrForward({}).outcome == SingleInstanceOutcome::Primary,
+                "acquire singleton for rejected operands");
+        auto value = options(QStringLiteral("late-forward"));
+        const auto cache = value.cacheDirectory;
+        UpdateService service(std::move(value));
+        service.setMode(QStringLiteral("next_launch"));
+        QProcess before;
+        QProcess during;
+        releaseOnReceipt(before, cache, QStringLiteral("release-ready"), false);
+        releaseOnReceipt(during, cache, QStringLiteral("forwarded"), false);
+        launch(before, invalid);
+        QObject::connect(&service, &UpdateService::handoffPendingChanged, &during,
+                         [&](bool pending) {
+                             if (pending)
+                                 launch(during, rejected);
+                         });
+        const auto result = runUpdateWithLaunchRequests(
+            primary, service, false, [] { return true; }, std::chrono::seconds(10));
+        require(result == StartupUpdateResult::ExitForUpdate &&
+                    !primary.hasPendingLaunchRequests() &&
+                    !QFileInfo::exists(QDir(cache).filePath(QStringLiteral("relaunch.json"))),
+                "malformed, transient and oversized launches cannot enter a pending handoff");
     }
 #endif
     return 0;

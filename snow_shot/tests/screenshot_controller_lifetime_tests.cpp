@@ -6,9 +6,12 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
 #include "snow_shot/app/applicationcontroller.h"
+#include "snow_shot/app/mcp/screenshotmcpserver.h"
+#include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
+#include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
@@ -40,6 +43,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
+#include <QLockFile>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QScreen>
@@ -808,6 +812,130 @@ void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode, SecondDisplayCanva
     checkSelection();
 }
 
+#ifdef Q_OS_WIN
+void screenClipStartupDefersMaintenance(QApplication& application, const QTemporaryDir& directory) {
+    using snow_shot::app::ShellLaunchCoordinator;
+    using snow_shot::app::mcp::ScreenshotMcpServer;
+    auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
+    QMap<QString, QJsonValue> isolated{{QStringLiteral("tray/enabled"), false},
+                                       {QStringLiteral("tray/icon"), QStringLiteral("snow-dark")},
+                                       {QStringLiteral("mcp/enabled"), true},
+                                       {QStringLiteral("updates/mode"), QStringLiteral("manual")}};
+    const auto snapshot = configuration.snapshot();
+    for (auto it = snapshot.cbegin(); it != snapshot.cend(); ++it) {
+        if (it.key().startsWith(QStringLiteral("global_shortcuts/")) && it.value().isArray())
+            isolated.insert(it.key(), QJsonArray{});
+        if (it.key().startsWith(QStringLiteral("global_mouse/")) && it.value().isObject())
+            isolated.insert(it.key(), QJsonObject{});
+    }
+    qputenv("SNOW_SHOT_MCP_DESCRIPTOR",
+            directory.filePath(QStringLiteral("descriptor.json")).toUtf8());
+    QLockFile endpointLock(directory.filePath(QStringLiteral("endpoint.lock")));
+    require(endpointLock.tryLock(0) && configuration.setValues(isolated) &&
+                snow_shot::storage::RecordingSettings().setOutputFormat(QStringLiteral("m4a")),
+            "isolate desktop services and open audio controls without recording");
+    snow_shot::presentation::LanguageManager::instance().initialize();
+    snow_shot::presentation::styles::ThemeManager::instance().initialize(application);
+    const auto drainStartup = [] {
+        for (int i = 0; i < 12; ++i)
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    };
+    const auto capture = ShellLaunchCoordinator::parse(
+        snow_shot::app::screenClipArguments(snow_shot::app::CaptureLaunch::ScreenRecord));
+    for (const bool forwarded : {false, true}) {
+        const auto initial = forwarded ? ShellLaunchCoordinator::parse({}) : capture;
+        snow_shot::app::ApplicationController app(application, initial);
+        auto* tray = app.findChild<snow_shot::presentation::SystemTrayController*>();
+        int deliveries = 0;
+        int maintenance = 0;
+        app.start({
+            .startLaunchDelivery =
+                [&] {
+                    ++deliveries;
+                    if (forwarded) {
+                        // A request accepted during the startup update is delivered on an
+                        // otherwise ordinary launch. Nested events must not overtake it.
+                        drainStartup();
+                        require(maintenance == 0, "pending launches precede maintenance");
+                        app.handleLaunchRequest(capture);
+                    }
+                },
+            .maintenance = [&] { ++maintenance; },
+        });
+        auto* controller = app.findChild<ScreenshotController*>();
+        require(controller && tray && deliveries == 0 && maintenance == 0,
+                "startup work is posted after initial dispatch");
+        if (!forwarded)
+            require(controller->recordingOpen() && tray->iconSelection() != u"snow-dark" &&
+                        !app.findChild<ScreenshotMcpServer*>(),
+                    "protocol launch opens the controls before tray configuration or MCP startup");
+        drainStartup();
+        require(deliveries == 1 && controller->recordingOpen() && !controller->captureIdle() &&
+                    tray->iconSelection() == u"snow-dark" &&
+                    app.findChild<ScreenshotMcpServer*>() && maintenance == 0,
+                "desktop services run while maintenance waits for initial or forwarded capture");
+        require(controller->automationRecordingController()->controlAutomation(
+                    QStringLiteral("close"), {}, nullptr),
+                "close the audio controls");
+        drainStartup();
+        require(maintenance == 1, "closing the first recorder resumes startup maintenance");
+        app.start({.maintenance = [&] { ++maintenance; }});
+        drainStartup();
+        require(deliveries == 1 && maintenance == 1, "startup work is never repeated");
+    }
+}
+
+void screenClipUsesExistingActions(QApplication& application) {
+    using Action = ScreenshotController::CaptureAction;
+    using Launches = snow_shot::app::ShellLaunchCoordinator;
+    const snow_shot::storage::RecordingSettings settings;
+    const auto previousFormat = settings.outputFormat();
+    require(settings.setOutputFormat(QStringLiteral("gif")), "prepare GIF recording");
+    snow_shot::app::ApplicationController app(application);
+    app.restorePinnedWindows();
+    auto* controller = app.findChild<ScreenshotController*>();
+    require(controller, "initialize the real capture dispatcher");
+    QList<Action> actions;
+    QObject::connect(controller, &ScreenshotController::captureActivityChanged, controller,
+                     [&](const QString& source, bool active) {
+                         if (active && source == u"selection") {
+                             actions.append(Access::pendingCaptureAction(*controller));
+                             // Inspect the actual command without acquiring the desktop.
+                             controller->setCaptureSuspended(true);
+                         }
+                     });
+    const auto screenshot = Launches::parse(
+        {QStringLiteral("--screenclip"),
+         QStringLiteral("ms-screenclip://capture/image?window&enabledModes=RectangleRecord"
+                        "&auto-save&redirect-uri=other://ignored")});
+    const auto recording = Launches::parse(
+        snow_shot::app::screenClipArguments(snow_shot::app::CaptureLaunch::ScreenRecord));
+    int completions = 0;
+    const auto done = [&] { ++completions; };
+    app.handleLaunchRequest(screenshot, done);
+    require(actions == QList<Action>{Action::None} && completions == 1,
+            "the ordinary screenshot command has no pending export or recording");
+    app.handleLaunchRequest(recording, done);
+    require(actions.size() == 1 && completions == 2,
+            "suspended captures settle startup without starting another selection");
+    controller->setCaptureSuspended(false);
+    app.handleLaunchRequest(recording, done);
+    require(actions == QList<Action>{Action::None, Action::StartVideo} && completions == 3 &&
+                settings.outputFormat() == u"gif",
+            "recording uses the existing region action and preserves the selected format");
+
+    controller->setCaptureSuspended(false);
+    require(settings.setOutputFormat(QStringLiteral("m4a")), "prepare audio-only controls");
+    app.handleLaunchRequest(recording, done);
+    require(controller->recordingOpen() && actions.size() == 2 && completions == 4,
+            "the local audio preference opens the recorder without forcing a video selection");
+    app.handleLaunchRequest(screenshot, done);
+    require(actions.size() == 2 && completions == 5 && controller->recordingOpen(),
+            "an active recorder cannot be interrupted by a shell launch");
+    require(settings.setOutputFormat(previousFormat), "restore recording format");
+}
+#endif
+
 void recordingHandoffPreservesEditableSelection() {
     for (const bool scrolling : {false, true}) {
         ScreenshotController controller;
@@ -839,6 +967,9 @@ void recordingHandoffPreservesEditableSelection() {
                          });
         commands.startScreenRecording();
         require(handedOff, "recording must preserve the selection through handoff");
+        require(!controller.captureAvailable() && controller.blocksApplicationUpdate() &&
+                    controller.blocksMemoryTrimming(),
+                "a queued recording reserves the capture until the controls open");
         require(scrollingState(controller).value(QStringLiteral("active")) == false,
                 "scrolling must stop before the deferred recording window opens");
         QCoreApplication::processEvents();
@@ -910,14 +1041,15 @@ void audioShortcutOpensWithoutCapturingTheDesktop() {
             return false;
         });
         controller.setCaptureSuspended(true);
-        controller.captureAndStartScreenRecording();
+        controller.requestInteractiveCapture(ScreenshotController::InteractiveCapture::Recording);
         require(!controller.automationRecordingController()->isOpen() && checks == 0,
                 "audio launch observes capture suspension without querying permissions");
         controller.setCaptureSuspended(false);
         if (copy)
             controller.startOrStopScreenRecordingAndCopy();
         else
-            controller.captureAndStartScreenRecording();
+            controller.requestInteractiveCapture(
+                ScreenshotController::InteractiveCapture::Recording);
         auto* recorder = controller.automationRecordingController();
         require(recorder && recorder->isOpen() && checks == 0,
                 "the real recording shortcut opens controls without admitting a screen capture");
@@ -933,7 +1065,7 @@ void audioShortcutOpensWithoutCapturingTheDesktop() {
         require(screen && !mic && !input, "only screen access is needed for region selection");
         return false;
     });
-    controller.captureAndStartScreenRecording();
+    controller.requestInteractiveCapture(ScreenshotController::InteractiveCapture::Recording);
     require(checks == 1 && !controller.automationRecordingController()->isOpen(),
             "denying screen access keeps the video selector closed");
 }
@@ -1312,20 +1444,76 @@ void capturePreparationSurvivesControllerRetirement() {
     }
 }
 
-void delayedPresentationWaitsForSuspensionRestoration() {
-    auto& storage = snow_shot::storage::ApplicationStorage::instance();
-    require(storage.configuration().setValue(
-                QStringLiteral("pin_to_screen/automatic_text_recognition"), false),
-            "disable recognition in the isolated restore fixture");
+snow_shot::storage::PinnedWindowRecord pinFixture(const QString& id, Qt::GlobalColor color) {
     snow_shot::storage::PinnedWindowRecord record;
-    record.id = QStringLiteral("22222222-2222-4222-8222-222222222222");
+    record.id = id;
     record.image = QImage(8, 8, QImage::Format_RGBA8888);
-    record.image.fill(Qt::blue);
+    record.image.fill(color);
     record.nativeGeometry = QRect(0, 0, 8, 8);
     record.canvasSourceRect = QRectF(record.nativeGeometry);
     record.contentCanvasRect = record.canvasSourceRect;
     record.surfaceCanvasRect = record.canvasSourceRect;
     record.initialWindowSize = record.image.size();
+    return record;
+}
+
+ScreenshotPinnedWindow*
+waitForRestoredPin(const QString& id, const ScreenshotController& controller, const auto& settled) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 5000) {
+        QCoreApplication::processEvents();
+        if (auto* pin = fixturePin(id);
+            pin && pin->isVisible() &&
+            pin->automationState().value(QStringLiteral("ready")).toBool() && settled())
+            return pin;
+        QThread::msleep(1);
+    }
+    reportRestoreFailure(id, controller);
+    return nullptr;
+}
+
+void groupSwitchRestoresPinsWithAudioControlsOpen() {
+    using snow_shot::presentation::PinnedWindowGroupManager;
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    auto& repository = storage.pinnedWindows();
+    PinnedWindowGroupManager groups(&repository);
+    const auto destination = groups.createGroup(QStringLiteral("Recording"));
+    require(destination.has_value(), "create a second group for the saved pin");
+    auto record = pinFixture(QStringLiteral("44444444-4444-4444-8444-444444444444"), Qt::red);
+    record.groupId = *destination;
+    require(repository.upsert(record).success && repository.flush().success,
+            "persist a pin outside the current group");
+    const snow_shot::storage::RecordingSettings settings;
+    const auto previousFormat = settings.outputFormat();
+    require(settings.setOutputFormat(QStringLiteral("m4a")), "select audio-only controls");
+    {
+        ScreenshotController controller(nullptr, &groups);
+        QObject::connect(&groups, &PinnedWindowGroupManager::restoreActiveGroupWindowsRequested,
+                         &controller, &ScreenshotController::restoreActivePinnedGroupWindows);
+        controller.requestInteractiveCapture(ScreenshotController::InteractiveCapture::Recording);
+        require(controller.recordingOpen() && !controller.captureIdle(),
+                "opening audio controls holds background work");
+        controller.restorePinnedWindows();
+        require(groups.setActiveGroup(*destination), "switch groups during recording");
+        auto* restored = waitForRestoredPin(record.id, controller, [] { return true; });
+        require(restored && controller.recordingOpen() && !controller.captureIdle(),
+                "the selected group is visible without closing the recorder");
+        requireFixturePixels(*restored, record.image);
+        closeFixturePin(record.id);
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(groups.deleteSpecifiedGroup(*destination) && settings.setOutputFormat(previousFormat),
+            "remove the temporary group and restore recording preferences");
+}
+
+void delayedPresentationWaitsForSuspensionRestoration() {
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    require(storage.configuration().setValue(
+                QStringLiteral("pin_to_screen/automatic_text_recognition"), false),
+            "disable recognition in the isolated restore fixture");
+    const auto record =
+        pinFixture(QStringLiteral("22222222-2222-4222-8222-222222222222"), Qt::blue);
     require(storage.pinnedWindows().upsert(record).success &&
                 storage.pinnedWindows().flush().success,
             "persist isolated content for delayed restoration");
@@ -1344,21 +1532,8 @@ void delayedPresentationWaitsForSuspensionRestoration() {
                     "queued prewarm and restore cannot construct presentation while suspended");
         }
         controller.setCaptureSuspended(false);
-        QElapsedTimer timer;
-        timer.start();
-        QPointer<ScreenshotPinnedWindow> restored;
-        while (!restored && timer.elapsed() < 5000) {
-            QCoreApplication::processEvents();
-            if (auto* pin = fixturePin(record.id);
-                pin && pin->isVisible() &&
-                pin->automationState().value(QStringLiteral("ready")).toBool() &&
-                !controller.blocksApplicationUpdate(false))
-                restored = pin;
-            if (!restored)
-                QThread::msleep(1);
-        }
-        if (!restored)
-            reportRestoreFailure(record.id, controller);
+        auto* restored = waitForRestoredPin(
+            record.id, controller, [&] { return !controller.blocksApplicationUpdate(false); });
         require(restored, "resuming retains and presents the deferred persisted pin");
         int preparedToolbars = 0;
         for (QWidget* widget : QApplication::topLevelWidgets()) {
@@ -1378,15 +1553,8 @@ void delayedPresentationWaitsForSuspensionRestoration() {
 
 void acceptedRestorationBlocksApplicationTransitionsUntilPresentationSettles() {
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
-    snow_shot::storage::PinnedWindowRecord record;
-    record.id = QStringLiteral("33333333-3333-4333-8333-333333333333");
-    record.image = QImage(8, 8, QImage::Format_RGBA8888);
-    record.image.fill(Qt::green);
-    record.nativeGeometry = QRect(0, 0, 8, 8);
-    record.canvasSourceRect = QRectF(record.nativeGeometry);
-    record.contentCanvasRect = record.canvasSourceRect;
-    record.surfaceCanvasRect = record.canvasSourceRect;
-    record.initialWindowSize = record.image.size();
+    const auto record =
+        pinFixture(QStringLiteral("33333333-3333-4333-8333-333333333333"), Qt::green);
     require(storage.pinnedWindows().upsert(record).success &&
                 storage.pinnedWindows().flush().success,
             "persist isolated content for accepted restoration");
@@ -1439,6 +1607,14 @@ int runScreenshotControllerLifetimeTests(int argc, char** argv) {
                 storage.initialize(isolatedStorageOptions(temporary.path())).success,
             "controller lifetime tests require isolated storage");
 
+#ifdef Q_OS_WIN
+    if (application.arguments().contains(QStringLiteral("--screen-clip-tests"))) {
+        screenClipUsesExistingActions(application);
+        screenClipStartupDefersMaintenance(application, temporary);
+        return 0;
+    }
+#endif
+
     if (application.arguments().contains(QStringLiteral("--recording-shortcut-launch-tests"))) {
         recordingFolderShortcut(application, temporary.path());
         recordingHandoffPreservesEditableSelection();
@@ -1482,6 +1658,7 @@ int runScreenshotControllerLifetimeTests(int argc, char** argv) {
     cancellingWhileRecapturePreparesReleasesInput();
     drainRetiredCaptureSurfaces();
     delayedPresentationWaitsForSuspensionRestoration();
+    groupSwitchRestoresPinsWithAudioControlsOpen();
     acceptedRestorationBlocksApplicationTransitionsUntilPresentationSettles();
     auto controller = std::make_unique<ScreenshotController>();
     require(!controller->blocksApplicationUpdate(), "idle capture initially permits handoff");

@@ -3430,6 +3430,10 @@ void ScreenRecordingController::open(const QRect& recordingRegion) {
     m_impl->open(recordingRegion);
 }
 
+bool ScreenRecordingController::desktopCaptureActive() const {
+    return m_impl->desktopCaptureActive;
+}
+
 bool ScreenRecordingController::isOpen() const {
     return m_impl->isOpen();
 }

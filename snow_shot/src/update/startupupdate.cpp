@@ -1,6 +1,10 @@
 #include "snow_shot/storage/internalpaths.h"
 #include "snow_shot/update/startupupdate.h"
-#include "snow_shot/app/shellimagelaunch.h"
+#include "snow_shot/app/distribution.h"
+#if defined(Q_OS_WIN) && !SNOW_SHOT_STORE_BUILD
+#include "installationlayout.h"
+#endif
+#include "snow_shot/update/relaunchintent.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -17,12 +21,12 @@
 #include <QElapsedTimer>
 #include <QProcess>
 #include <QRegularExpression>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #endif
 
 namespace snow_shot::update {
-namespace {
-constexpr auto kSkipStartupUpdate = "--skip-startup-update";
-}
 
 UpdateService::Options defaultUpdateServiceOptions() {
     UpdateService::Options options;
@@ -34,6 +38,25 @@ UpdateService::Options defaultUpdateServiceOptions() {
 
 #ifndef Q_OS_MACOS
 namespace {
+#if defined(Q_OS_WIN) && !SNOW_SHOT_STORE_BUILD
+// Only a missing leaf is conclusive. Let the updater handle inaccessible directories,
+// junctions, unexpected entries and any existing journal.
+bool transactionJournalAbsent(const QString& root) {
+    if (!QDir::isAbsolutePath(root))
+        return false;
+    const auto work = QDir(root).filePath(QString::fromUtf16(layout::workDirectory));
+    const auto directory = QDir::toNativeSeparators(work).toStdWString();
+    const auto attributes = GetFileAttributesW(directory.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+        return GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return false;
+    const auto journal = directory + L"\\" + layout::journal;
+    return GetFileAttributesW(journal.c_str()) == INVALID_FILE_ATTRIBUTES &&
+           GetLastError() == ERROR_FILE_NOT_FOUND;
+}
+#endif
+
 std::optional<bool> probeTransaction(const QString& helperPath, const QString& root,
                                      const QProcessEnvironment& environment,
                                      int timeoutMilliseconds, bool& timedOut) {
@@ -126,6 +149,10 @@ std::optional<bool> probeTransaction(const QString& helperPath, const QString& r
 
 std::optional<bool> updateTransactionPending(const QString& helperPath, const QString& root,
                                              int timeoutMilliseconds) {
+#if defined(Q_OS_WIN) && !SNOW_SHOT_STORE_BUILD
+    if (transactionJournalAbsent(root))
+        return false;
+#endif
     auto environment = diagnostics::DiagnosticsService::instance().childProcessEnvironment();
     bool timedOut = false;
     const auto result =
@@ -179,37 +206,13 @@ bool isStartupUpdateRelaunch(const QStringList& arguments) {
     return arguments.contains(QString::fromLatin1(kSkipStartupUpdate));
 }
 
-bool startupUpdateMayDelayLaunch(const QStringList& arguments) {
-    return !app::parseShellImageLaunchRequest(arguments).requested;
-}
-
 QStringList normalStartupArguments(QStringList arguments) {
     arguments.removeAll(QString::fromLatin1(kSkipStartupUpdate));
     return arguments;
 }
 
-QStringList startupUpdateRelaunchArguments(bool foregroundRequested,
-                                           const QStringList& imagePaths) {
-    return startupUpdateShellArguments(foregroundRequested,
-                                       app::shellImageLaunchArguments(imagePaths));
-}
-
-QStringList startupUpdateShellArguments(bool foregroundRequested,
-                                        const QStringList& fileArguments) {
-    QStringList arguments;
-    if (foregroundRequested)
-        arguments.append(QStringLiteral("--show-main-window"));
-    else if (fileArguments.isEmpty())
-        arguments.append(QStringLiteral("--autostart"));
-    arguments.append(fileArguments);
-    arguments.append(QString::fromLatin1(kSkipStartupUpdate));
-    return arguments;
-}
-
 StartupUpdateResult runStartupUpdate(UpdateService& service, const std::function<bool()>& flush,
-                                     const std::function<bool()>& foregroundRequested,
-                                     std::chrono::milliseconds timeout,
-                                     const std::function<QStringList()>& relaunchArguments) {
+                                     const StartupUpdateOptions& options) {
     if (!service.capabilities().install)
         return StartupUpdateResult::ContinueStartup;
     QEventLoop loop;
@@ -225,16 +228,19 @@ StartupUpdateResult runStartupUpdate(UpdateService& service, const std::function
     QObject::connect(&service, &UpdateService::operationFinished, &loop,
                      [&](const QString&, const QString&) { finish(); });
     service.setHandoffApproval(&loop, [&] {
+        if (finished)
+            return false;
         if (!flush || !flush()) {
             service.reportBlocked(QCoreApplication::translate(
                 "snow_shot::app::ApplicationController",
                 "Your settings could not be saved. Please retry before updating"));
             return false;
         }
-        if (!service.setRelaunchArguments(
-                relaunchArguments ? relaunchArguments()
-                                  : startupUpdateRelaunchArguments(foregroundRequested &&
-                                                                   foregroundRequested()))) {
+        if (finished)
+            return false;
+        const auto arguments = options.relaunchArguments ? options.relaunchArguments()
+                                                         : startupUpdateShellArguments(false, {});
+        if (!service.setRelaunchArguments(arguments)) {
             service.reportBlocked(QCoreApplication::translate(
                 "UpdateErrors", "The selected files exceed the update restart limit"));
             return false;
@@ -254,7 +260,15 @@ StartupUpdateResult runStartupUpdate(UpdateService& service, const std::function
         service.cancel();
         finish();
     });
-    deadline.start(timeout);
+    const std::stop_callback interrupt(options.interruption, [&] {
+        if (finished || service.handoffPending())
+            return;
+        finish();
+        service.cancel();
+    });
+    if (finished)
+        return result;
+    deadline.start(options.timeout);
     service.applyAtStartup();
     if (!finished)
         loop.exec();

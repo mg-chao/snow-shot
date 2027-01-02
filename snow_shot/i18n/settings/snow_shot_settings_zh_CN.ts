@@ -2912,6 +2912,14 @@
             <translation>核心应用程序设置</translation>
         </message>
         <message>
+            <source>Could not open Windows Default apps settings</source>
+            <translation>无法打开 Windows 默认应用设置</translation>
+        </message>
+        <message>
+            <source>Could not register Snow Shot in Windows Default apps</source>
+            <translation>无法在 Windows 默认应用中注册 Snow Shot</translation>
+        </message>
+        <message>
             <source>Crash reports</source>
             <translation>崩溃报告</translation>
         </message>
@@ -3046,6 +3054,10 @@
         <message>
             <source>Default PDF page size</source>
             <translation>PDF 默认页面大小</translation>
+        </message>
+        <message>
+            <source>Default app</source>
+            <translation>默认应用</translation>
         </message>
         <message>
             <source>Default device</source>
@@ -4236,6 +4248,10 @@
             <translation>在独立窗口中翻译选中的文本</translation>
         </message>
         <message>
+            <source>Open settings</source>
+            <translation>打开设置</translation>
+        </message>
+        <message>
             <source>Open the folder where recorded videos are saved</source>
             <translation>打开保存录制视频的文件夹</translation>
         </message>
@@ -5174,6 +5190,10 @@
         <message>
             <source>Server address</source>
             <translation>服务器地址</translation>
+        </message>
+        <message>
+            <source>Set Snow Shot as your default screenshot app (MS-SCREENCLIP) to quickly launch it with system screenshot shortcuts</source>
+            <translation>将 Snow Shot 设置为默认的截图应用（MS-SCREENCLIP）以通过系统截图快捷键快速唤起 Snow Shot 进行截图</translation>
         </message>
         <message>
             <source>Set font sizes for the watermark tool</source>
@@ -6495,6 +6515,10 @@ Unavailable: %2</source>
         <message>
             <source>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</source>
             <translation>此快捷键已暂时禁用并解除注册，其他应用程序可以使用该组合键。启用全局快捷键且当前焦点窗口允许使用时，将恢复此快捷键</translation>
+        </message>
+        <message>
+            <source>Use Win+Shift+S or Print Screen to take a screenshot</source>
+            <translation>使用 Win+Shift+S 或 Print Screen 截图</translation>
         </message>
     </context>
     <context>

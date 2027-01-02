@@ -58,13 +58,22 @@ class SingleInstanceCoordinator final : public QObject {
 
     // Reserve primary startup before QApplication. The IPC servers start in acquireOrForward.
     [[nodiscard]] static PrimaryReservation reservePrimaryLock();
+    // A core-only sender can become the next primary. Carry ownership across Qt teardown
+    // without publishing a server that cannot dispatch requests yet.
+    [[nodiscard]] static SingleInstanceResult forwardOrReserve(const QStringList& arguments,
+                                                               PrimaryReservation& reservation);
     void finishPrimaryStartup();
     // Modern primaries acknowledge receipt IDs on a versioned endpoint. Legacy primaries
     // retain one-way forwarding, with no retry once a write has started.
-    [[nodiscard]] SingleInstanceResult acquireOrForward(const QStringList& arguments,
-                                                        int forwardingTimeoutMilliseconds = 1500);
+    static constexpr int defaultForwardingTimeout = 1500;
+    [[nodiscard]] SingleInstanceResult
+    acquireOrForward(const QStringList& arguments,
+                     int forwardingTimeoutMilliseconds = defaultForwardingTimeout);
     [[nodiscard]] bool isPrimary() const;
     [[nodiscard]] QString lockFilePath() const;
+    [[nodiscard]] bool hasPendingLaunchRequests() const {
+        return !m_pendingRequests.isEmpty();
+    }
     void setLaunchRequestHandler(std::function<void(const QStringList&)> handler);
     // Synchronous inspection before dispatch/receipt; must not dispatch or pump events.
     // Rejected intent is never queued or remembered.
@@ -80,6 +89,8 @@ class SingleInstanceCoordinator final : public QObject {
   private:
     enum class ForwardResult { Forwarded, Retry, Failed };
 
+    [[nodiscard]] SingleInstanceResult claimOrForward(const QStringList& arguments,
+                                                      int forwardingTimeoutMilliseconds);
     [[nodiscard]] bool startServer(QString* error);
     [[nodiscard]] ForwardResult forwardRequest(const QStringList& arguments,
                                                const QString& requestId, int timeoutMilliseconds,
@@ -88,7 +99,6 @@ class SingleInstanceCoordinator final : public QObject {
     void readSocket(QLocalSocket* socket, int protocolVersion);
     void dispatchRequest(QStringList arguments);
 
-    QString m_lockFilePath;
     QString m_legacyServerName;
     QString m_receiptServerName;
     PrimaryReservation m_reservation;

@@ -21,5 +21,6 @@ LangString SnowShotEnvironmentCurrent 1049 "Выбраны переменные 
 LangString SnowShotDownloadFailed 1049 "Не удалось скачать: $1"
 LangString SnowShotDesktopLaunchFailed 1049 "Не удалось запустить ${SNOW_SHOT_INSTALLER_PRODUCT_NAME} на рабочем столе. Запустите его из меню «Пуск»"
 LangString SnowShotStartupCleanupFailed 1049 "Не удалось завершить очистку ${SNOW_SHOT_INSTALLER_PRODUCT_NAME}. Закройте ${SNOW_SHOT_INSTALLER_PRODUCT_NAME} и повторите попытку с правами администратора"
+LangString SnowShotScreenClipFailed 1049 "Не удалось обновить регистрацию ${SNOW_SHOT_INSTALLER_PRODUCT_NAME} в списке приложений по умолчанию Windows, поэтому существующие записи оставлены без изменений"
 LangString SnowShotExtractingPayload 1049 "Извлечение файлов установки…"
 LangString SnowShotPayloadExtractionFailed 1049 "Не удалось извлечь файлы установки. Запустите установщик ещё раз"

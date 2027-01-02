@@ -2912,6 +2912,14 @@
             <translation>Core application settings</translation>
         </message>
         <message>
+            <source>Could not open Windows Default apps settings</source>
+            <translation>Could not open Windows Default apps settings</translation>
+        </message>
+        <message>
+            <source>Could not register Snow Shot in Windows Default apps</source>
+            <translation>Could not register Snow Shot in Windows Default apps</translation>
+        </message>
+        <message>
             <source>Crash reports</source>
             <translation>Crash reports</translation>
         </message>
@@ -3046,6 +3054,10 @@
         <message>
             <source>Default PDF page size</source>
             <translation>Default PDF page size</translation>
+        </message>
+        <message>
+            <source>Default app</source>
+            <translation>Default app</translation>
         </message>
         <message>
             <source>Default device</source>
@@ -4236,6 +4248,10 @@
             <translation>Open selected text translation in a standalone window</translation>
         </message>
         <message>
+            <source>Open settings</source>
+            <translation>Open settings</translation>
+        </message>
+        <message>
             <source>Open the folder where recorded videos are saved</source>
             <translation>Open the folder where recorded videos are saved</translation>
         </message>
@@ -5174,6 +5190,10 @@
         <message>
             <source>Server address</source>
             <translation>Server address</translation>
+        </message>
+        <message>
+            <source>Set Snow Shot as your default screenshot app (MS-SCREENCLIP) to quickly launch it with system screenshot shortcuts</source>
+            <translation>Set Snow Shot as your default screenshot app (MS-SCREENCLIP) to quickly launch it with system screenshot shortcuts</translation>
         </message>
         <message>
             <source>Set font sizes for the watermark tool</source>
@@ -6495,6 +6515,10 @@ Unavailable: %2</translation>
         <message>
             <source>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</source>
             <translation>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</translation>
+        </message>
+        <message>
+            <source>Use Win+Shift+S or Print Screen to take a screenshot</source>
+            <translation>Use Win+Shift+S or Print Screen to take a screenshot</translation>
         </message>
     </context>
     <context>

@@ -475,7 +475,8 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void invalidateDelayedCapture();
     void resetPendingCaptureRequest();
     [[nodiscard]] std::function<void()> beginSelectionCaptureActivity();
-    [[nodiscard]] bool beginCapture(CaptureStartOptions options = {});
+    [[nodiscard]] bool beginCapture(CaptureStartOptions options = {},
+                                    snow_shot::presentation::FirstPresentation completion = {});
     void setPendingSelectionAction(PendingSelectionAction action, CaptureOrigin origin);
     [[nodiscard]] ScreenshotCaptureWorkflow::PresentationMode
     capturePresentation(CaptureOrigin origin) const;
@@ -502,6 +503,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     [[nodiscard]] bool selectPreviousSelection(bool previous = true);
     void handleAutomaticTextRecognitionAction(bool available);
     void scheduleCaptureAvailabilityUpdate();
+    void scheduleIdleCheck();
     [[nodiscard]] bool canBeginCapture(bool includeCaptureSuspension = true,
                                        bool includePreparation = true) const;
     [[nodiscard]] ScreenshotOverlayWindow* overlayUnderCursor() const;
@@ -914,6 +916,8 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     ScreenshotDelayedCapture m_delayedCapture;
     std::function<std::function<void()>()> m_prepareCaptureAcquisition;
     bool m_capturePreparing = false;
+    bool m_recordingTransition = false;
+    bool m_idleCheckScheduled = false;
     bool m_shuttingDown = false;
     ScreenshotSelectorCoordinator* m_selectorCoordinator = nullptr;
     ScreenshotCaptureState m_captureState;
@@ -1115,10 +1119,13 @@ ScreenshotController::Impl::Impl(ScreenshotController& controller,
                               [this] {
                                   if (ensureExportFeature() && m_selectionExportUiServices)
                                       m_selectionExportUiServices->restorePersistedWindows();
-                              }}),
+                              }},
+                             [this] { return owner.captureIdle(); }),
       m_delayedCapture({[this] { return canBeginCapture(); },
                         [this] { static_cast<void>(beginCapture()); },
                         [this](bool active) {
+                            if (!active)
+                                scheduleIdleCheck();
                             emit owner.captureActivityChanged(QStringLiteral("delay"), active);
                         },
                         [this](int milliseconds, auto task) {
@@ -1894,13 +1901,15 @@ bool ScreenshotController::Impl::ensureRecordingFeature() {
     m_screenRecordingController = std::make_unique<ScreenRecordingController>(&owner);
     QObject::connect(m_screenRecordingController.get(),
                      &ScreenRecordingController::newRecordingRequested, &owner,
-                     &ScreenshotController::captureAndStartScreenRecording);
+                     [this] { owner.requestInteractiveCapture(InteractiveCapture::Recording); });
     QObject::connect(m_screenRecordingController.get(),
                      &ScreenRecordingController::exportNotificationRequested, &owner,
                      &ScreenshotController::recordingExportNotificationRequested);
     QObject::connect(m_screenRecordingController.get(),
                      &ScreenRecordingController::captureActivityChanged, &owner,
                      [this](bool active) {
+                         if (!active)
+                             scheduleIdleCheck();
                          emit owner.captureActivityChanged(QStringLiteral("recording"), active);
                      });
     m_screenRecordingController->setPermissionCheck(m_recordingPermissionCheck);
@@ -2075,7 +2084,10 @@ bool ScreenshotController::Impl::ensureExportFeature() {
             if (controller)
                 emit controller->pinnedImageEditingRequested(id);
         },
-        [this] { m_deferredPresentation.requestRestore(); });
+        [this] {
+            m_deferredPresentation.requestRestore(
+                ScreenshotDeferredPresentation::Restore::Automatic);
+        });
     exportUiServices->setPresentationSuspended(m_captureWorkflow &&
                                                m_captureWorkflow->captureSuspended());
     exportUiServices->setImageCompressionHandler(
@@ -6794,11 +6806,19 @@ void ScreenshotController::Impl::startScreenRecording() {
         captureBounds(), m_geometry.canvasOrigin(),
         {owner, [this]() { return ensureRecordingFeature(); },
          [this]() {
+             const QPointer<ScreenshotController> lifetime(&owner);
+             m_recordingTransition = true;
              emit owner.captureActivityChanged(QStringLiteral("recording-transition"), true);
-             m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
+             if (lifetime)
+                 m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
          },
          [this](const QRect& recordingRegion) {
+             const QPointer<ScreenshotController> lifetime(&owner);
              m_screenRecordingController->open(recordingRegion);
+             if (!lifetime)
+                 return;
+             m_recordingTransition = false;
+             scheduleCaptureAvailabilityUpdate();
              emit owner.captureActivityChanged(QStringLiteral("recording-transition"), false);
          }});
 }
@@ -7161,7 +7181,20 @@ void ScreenshotController::Impl::resetPendingCaptureRequest() {
     m_ocrTranslateAfterRecognition = false;
 }
 
+void ScreenshotController::Impl::scheduleIdleCheck() {
+    if (m_shuttingDown || std::exchange(m_idleCheckScheduled, true))
+        return;
+    QTimer::singleShot(0, &owner, [this] {
+        m_idleCheckScheduled = false;
+        if (owner.captureIdle()) {
+            m_deferredPresentation.resume();
+            emit owner.captureIdleAvailable();
+        }
+    });
+}
+
 void ScreenshotController::Impl::scheduleCaptureAvailabilityUpdate() {
+    scheduleIdleCheck();
     // Publish live admission after callers finish unwinding. A captured idle snapshot could
     // reopen input after a newer session or suspension; inline observers could replace it
     // before the original caller has finished its failure cleanup.
@@ -7171,7 +7204,7 @@ void ScreenshotController::Impl::scheduleCaptureAvailabilityUpdate() {
 
 bool ScreenshotController::Impl::canBeginCapture(bool includeCaptureSuspension,
                                                  bool includePreparation) const {
-    if (m_shuttingDown || (includePreparation && m_capturePreparing) ||
+    if (m_shuttingDown || m_recordingTransition || (includePreparation && m_capturePreparing) ||
         (includeCaptureSuspension && m_captureWorkflow && m_captureWorkflow->captureSuspended()) ||
         m_captureState.captureInProgress || !m_interaction.inactive() || !m_captureState.idle()) {
         return false;
@@ -7343,7 +7376,8 @@ CaptureActionStart ScreenshotController::Impl::copyRecognitionInBackground(Captu
     return {CaptureActionStart::Started};
 }
 
-bool ScreenshotController::Impl::beginCapture(CaptureStartOptions options) {
+bool ScreenshotController::Impl::beginCapture(
+    CaptureStartOptions options, snow_shot::presentation::FirstPresentation completion) {
     const auto& [action, mode, origin, historyRecordId] = options;
     if (!canBeginCapture())
         return false;
@@ -7400,12 +7434,17 @@ bool ScreenshotController::Impl::beginCapture(CaptureStartOptions options) {
     const auto presentation = capturePresentation(origin);
     const bool entersEditing = !m_pendingCaptureCommand.invocation.directExport &&
                                action != PendingSelectionAction::StartVideo;
-    m_captureWorkflow->startCapture(
-        mode, entersEditing ? ToolbarPreparation::Prewarm : ToolbarPreparation::OnDemand,
-        entersEditing && presentation != PresentationMode::Silent
-            ? ToolbarVisibility::ShowAfterSelection
-            : ToolbarVisibility::Suppressed,
-        presentation, std::move(beforeAcquisition));
+    m_captureWorkflow->startCapture({
+        .mode = mode,
+        .toolbarPreparation =
+            entersEditing ? ToolbarPreparation::Prewarm : ToolbarPreparation::OnDemand,
+        .toolbarVisibility = entersEditing && presentation != PresentationMode::Silent
+                                 ? ToolbarVisibility::ShowAfterSelection
+                                 : ToolbarVisibility::Suppressed,
+        .presentation = presentation,
+        .beforeAcquisition = std::move(beforeAcquisition),
+        .firstPresentation = std::move(completion),
+    });
     return true;
 }
 
@@ -7726,15 +7765,27 @@ void ScreenshotController::destroyPinnedRecords(const QVector<QString>& ids) {
 }
 
 void ScreenshotController::restorePinnedWindows() {
-    m_impl->m_deferredPresentation.requestRestore();
+    m_impl->m_deferredPresentation.requestRestore(
+        ScreenshotDeferredPresentation::Restore::Automatic);
 }
 
 void ScreenshotController::restoreActivePinnedGroupWindows() {
-    m_impl->m_deferredPresentation.requestRestore();
+    m_impl->m_deferredPresentation.requestRestore(
+        ScreenshotDeferredPresentation::Restore::ActiveGroup);
 }
 
 bool ScreenshotController::captureAvailable() const {
     return m_impl->canBeginCapture();
+}
+
+bool ScreenshotController::recordingOpen() const {
+    return m_impl->m_screenRecordingController && m_impl->m_screenRecordingController->isOpen();
+}
+
+bool ScreenshotController::captureIdle() const {
+    return captureAvailable() && !m_impl->m_delayedCapture.active() &&
+           (!m_impl->m_screenRecordingController ||
+            !m_impl->m_screenRecordingController->desktopCaptureActive());
 }
 
 #ifdef Q_OS_MACOS
@@ -7762,6 +7813,8 @@ void ScreenshotController::setCaptureSuspended(bool suspended) {
     if (m_impl->m_selectionExportUiServices)
         m_impl->m_selectionExportUiServices->setPresentationSuspended(suspended);
     m_impl->m_captureWorkflow->setCaptureSuspended(suspended);
+    if (!suspended)
+        m_impl->scheduleIdleCheck();
     emit captureAvailabilityChanged(captureAvailable());
 }
 
@@ -8027,10 +8080,6 @@ void ScreenshotController::pinDroppedContent(ScreenshotClipboardContentSnapshot 
         emit selectedFilePinFailed(tr("The dropped content could not be queued"));
 }
 
-void ScreenshotController::startCapture() {
-    static_cast<void>(m_impl->beginCapture());
-}
-
 void ScreenshotController::startDelayedCapture(int delaySeconds) {
     static_cast<void>(m_impl->m_delayedCapture.request(delaySeconds));
 }
@@ -8074,7 +8123,12 @@ void ScreenshotController::prepareForSessionEnd(int timeoutMs) {
         m_impl->m_screenRecordingController->prepareForSessionEnd(timeoutMs);
 }
 
-void ScreenshotController::captureAndStartScreenRecording() {
+void ScreenshotController::requestInteractiveCapture(
+    InteractiveCapture kind, snow_shot::presentation::FirstPresentation completion) {
+    if (kind == InteractiveCapture::Screenshot) {
+        static_cast<void>(m_impl->beginCapture({}, std::move(completion)));
+        return;
+    }
     using namespace snow_shot::presentation;
     if (!m_impl->canBeginCapture())
         return;
@@ -8090,16 +8144,13 @@ void ScreenshotController::captureAndStartScreenRecording() {
         return;
     if (!lifetime)
         return;
-    static_cast<void>(m_impl->beginCapture({.action = CaptureAction::StartVideo}));
+    static_cast<void>(
+        m_impl->beginCapture({.action = CaptureAction::StartVideo}, std::move(completion)));
 }
 
 void ScreenshotController::startOrStopScreenRecordingAndCopy() {
-    if (m_impl->m_screenRecordingController == nullptr) {
-        captureAndStartScreenRecording();
-        return;
-    }
-    if (!m_impl->m_screenRecordingController->isOpen()) {
-        captureAndStartScreenRecording();
+    if (!recordingOpen()) {
+        requestInteractiveCapture(InteractiveCapture::Recording);
     } else if (!m_impl->m_screenRecordingController->isRecording()) {
         m_impl->m_screenRecordingController->startRecording();
     } else {

@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTCAPTUREWORKFLOW_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCAPTUREWORKFLOW_H
 
+#include "snow_shot/presentation/firstpresentation.h"
 #include "snow_shot/presentation/screenshotcaptureworkflowports.h"
 #include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
 #include "snow_shot/presentation/screenshottypes.h"
@@ -82,11 +83,15 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     enum class ToolbarPreparation { Prewarm, OnDemand };
     enum class ToolbarVisibility { ShowAfterSelection, Suppressed };
     enum class PresentationMode { Visible, Minimal, Silent };
-    void startCapture(StartMode mode = StartMode::Normal,
-                      ToolbarPreparation toolbarPreparation = ToolbarPreparation::Prewarm,
-                      ToolbarVisibility toolbarVisibility = ToolbarVisibility::ShowAfterSelection,
-                      PresentationMode presentation = PresentationMode::Visible,
-                      std::function<void()> beforeAcquisition = {});
+    struct StartOptions {
+        StartMode mode = StartMode::Normal;
+        ToolbarPreparation toolbarPreparation = ToolbarPreparation::Prewarm;
+        ToolbarVisibility toolbarVisibility = ToolbarVisibility::ShowAfterSelection;
+        PresentationMode presentation = PresentationMode::Visible;
+        std::function<void()> beforeAcquisition{};
+        snow_shot::presentation::FirstPresentation firstPresentation{};
+    };
+    void startCapture(StartOptions options);
     [[nodiscard]] bool startRecapture(const QVector<std::uint32_t>& excludedWindowIds = {});
     [[nodiscard]] bool recaptureInProgress() const;
     [[nodiscard]] bool suppressCaptureToolbar() const;
@@ -150,6 +155,7 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     quint64 m_layoutRevision = 0;
     quint64 m_appliedLayoutRevision = 0;
     quint64 m_layoutRefreshInFlight = 0;
+    std::function<void()> m_firstPresentation;
     StartMode m_startMode = StartMode::Normal;
     ToolbarPreparation m_toolbarPreparation = ToolbarPreparation::Prewarm;
     ToolbarVisibility m_toolbarVisibility = ToolbarVisibility::ShowAfterSelection;

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <stop_token>
 
 class QIODevice;
 
@@ -24,23 +25,20 @@ namespace snow_shot::update {
 
 // Internal updater relaunches skip the startup gate once, including after rollback.
 [[nodiscard]] bool isStartupUpdateRelaunch(const QStringList& arguments);
-// Explicit file opens keep background updates but do not wait for the startup gate.
-[[nodiscard]] bool startupUpdateMayDelayLaunch(const QStringList& arguments);
 [[nodiscard]] QStringList normalStartupArguments(QStringList arguments);
-// Automatic updates return to the tray unless a new launch requests the main window.
-[[nodiscard]] QStringList startupUpdateShellArguments(bool foregroundRequested,
-                                                      const QStringList& fileArguments);
-[[nodiscard]] QStringList startupUpdateRelaunchArguments(bool foregroundRequested = false,
-                                                         const QStringList& imagePaths = {});
-
 enum class StartupUpdateResult { ContinueStartup, ExitForUpdate };
+
+struct StartupUpdateOptions {
+    std::chrono::milliseconds timeout = std::chrono::seconds(210);
+    std::function<QStringList()> relaunchArguments{};
+    // Request interruption only on the event loop thread before handoff.
+    std::stop_token interruption{};
+};
 
 // Keep Qt and single-instance IPC responsive while the updater prepares its handoff.
 // Only a committed handoff ends startup; errors and cancellation continue normally.
-[[nodiscard]] StartupUpdateResult
-runStartupUpdate(UpdateService& service, const std::function<bool()>& flush,
-                 const std::function<bool()>& foregroundRequested = {},
-                 std::chrono::milliseconds timeout = std::chrono::seconds(210),
-                 const std::function<QStringList()>& relaunchArguments = {});
+[[nodiscard]] StartupUpdateResult runStartupUpdate(UpdateService& service,
+                                                   const std::function<bool()>& flush,
+                                                   const StartupUpdateOptions& options = {});
 
 } // namespace snow_shot::update

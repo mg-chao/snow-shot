@@ -235,6 +235,23 @@ void firstInstanceAndQueuedForwarding() {
         [&handledArguments](const QStringList& arguments) { handledArguments = arguments; });
     require(handledArguments == forwardedArguments,
             "launch request received before controller readiness was not queued");
+
+    int captures = 0;
+    const QStringList capture{
+        QStringLiteral("--screenclip"),
+        QStringLiteral(
+            "ms-screenclip://capture/image?window&enabledModes=All&user-agent=Snow%20Shot")};
+    primary.setLaunchRequestHandler([&](const QStringList& arguments) {
+        require(arguments == capture, "forwarding preserves the exact URI as one operand");
+        ++captures;
+    });
+    secondary.start(QCoreApplication::applicationFilePath(),
+                    QStringList{QStringLiteral("--single-instance-forward-clip")} + capture);
+    require(secondary.waitForStarted(3000) &&
+                waitUntil([&] { return secondary.state() == QProcess::NotRunning; }, 5000) &&
+                secondary.exitStatus() == QProcess::NormalExit &&
+                secondary.exitCode() == EXIT_SUCCESS && captures == 1,
+            "a warm screen clipping request is delivered exactly once");
 }
 
 void staleOwnerIsRecovered() {
@@ -768,11 +785,32 @@ int main(int argc, char** argv) {
         require(reservation && reservation.ownership->isLocked(),
                 "reserve primary startup before creating the application and its IPC servers");
     }
+    if (argc == 2 && QByteArray(argv[1]) == "--single-instance-become-primary") {
+        using Coordinator = single_instance::SingleInstanceCoordinator;
+        const QStringList clip{QStringLiteral("--screenclip"),
+                               QStringLiteral("ms-screenclip://capture/video")};
+        {
+            QCoreApplication sender(argc, argv);
+            const auto result = Coordinator::forwardOrReserve(clip, reservation);
+            require(result.outcome == single_instance::SingleInstanceOutcome::Primary &&
+                        reservation && reservation.startup && reservation.startup->isLocked(),
+                    "a retiring receiver leaves the sender a primary startup reservation");
+        }
+        require(!Coordinator::reservePrimaryLock(),
+                "ownership survives teardown of the forwarding application");
+        QCoreApplication replacement(argc, argv);
+        Coordinator primary(std::move(reservation));
+        require(primary.acquireOrForward(clip).outcome ==
+                        single_instance::SingleInstanceOutcome::Primary &&
+                    primary.isPrimary() && launchServer(primary)->isListening(),
+                "the replacement publishes IPC with the transferred reservation");
+        return EXIT_SUCCESS;
+    }
     QCoreApplication application(argc, argv);
     if (application.arguments().value(1) == QStringLiteral("--single-instance-refused-forward")) {
-        single_instance::SingleInstanceCoordinator secondary;
-        const auto result = secondary.acquireOrForward({QStringLiteral("snow-shot-test")});
-        return result.outcome == single_instance::SingleInstanceOutcome::Failed &&
+        const auto result = single_instance::SingleInstanceCoordinator::forwardOrReserve(
+            {QStringLiteral("--screenclip"), QStringLiteral("ms-screenclip:")}, reservation);
+        return !reservation && result.outcome == single_instance::SingleInstanceOutcome::Failed &&
                        !result.error.isEmpty()
                    ? EXIT_SUCCESS
                    : EXIT_FAILURE;
@@ -807,14 +845,6 @@ int main(int argc, char** argv) {
             std::cerr << result.error.toStdString() << '\n';
         return result.outcome == single_instance::SingleInstanceOutcome::Forwarded ? EXIT_SUCCESS
                                                                                    : EXIT_FAILURE;
-    }
-    if (application.arguments().value(1) == QStringLiteral("--single-instance-become-primary")) {
-        single_instance::SingleInstanceCoordinator secondary;
-        const auto result = secondary.acquireOrForward({QStringLiteral("snow-shot-test")});
-        if (result.outcome != single_instance::SingleInstanceOutcome::Primary)
-            std::cerr << result.error.toStdString() << '\n';
-        return result.outcome == single_instance::SingleInstanceOutcome::Primary ? EXIT_SUCCESS
-                                                                                 : EXIT_FAILURE;
     }
     if (application.arguments().value(1) == QStringLiteral("--single-instance-repeat-request")) {
         const int version = application.arguments().value(4).toInt();
@@ -860,11 +890,14 @@ int main(int argc, char** argv) {
         writeReadyFile(application.arguments().at(2));
         return QCoreApplication::exec();
     }
+    const bool forwardClip = application.arguments().value(1) == u"--single-instance-forward-clip";
     if (application.arguments().size() >= 3 &&
-        application.arguments().at(1) == QStringLiteral("--single-instance-forward")) {
-        single_instance::SingleInstanceCoordinator secondary;
-        const auto result = secondary.acquireOrForward(application.arguments().mid(2));
-        if (result.outcome != single_instance::SingleInstanceOutcome::Forwarded ||
+        (forwardClip || application.arguments().at(1) == u"--single-instance-forward")) {
+        using Coordinator = single_instance::SingleInstanceCoordinator;
+        const auto arguments = application.arguments().mid(2);
+        const auto result = forwardClip ? Coordinator::forwardOrReserve(arguments, reservation)
+                                        : Coordinator().acquireOrForward(arguments);
+        if (reservation || result.outcome != single_instance::SingleInstanceOutcome::Forwarded ||
             !result.error.isEmpty()) {
             std::cerr << result.error.toStdString() << '\n';
             return EXIT_FAILURE;

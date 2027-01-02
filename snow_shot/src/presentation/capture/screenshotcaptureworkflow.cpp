@@ -91,10 +91,9 @@ bool ScreenshotCaptureWorkflow::captureSuspended() const {
     return m_captureSuspended;
 }
 
-void ScreenshotCaptureWorkflow::startCapture(StartMode mode, ToolbarPreparation toolbarPreparation,
-                                             ToolbarVisibility toolbarVisibility,
-                                             PresentationMode presentation,
-                                             std::function<void()> beforeAcquisition) {
+void ScreenshotCaptureWorkflow::startCapture(StartOptions options) {
+    const auto mode = options.mode;
+    const auto presentation = options.presentation;
     if (m_captureSuspended || (!m_state.idle() && !m_state.active()))
         return;
     m_context.captureStarting(presentation != PresentationMode::Silent);
@@ -120,10 +119,11 @@ void ScreenshotCaptureWorkflow::startCapture(StartMode mode, ToolbarPreparation 
     if (!m_context.runtime.captureWorkerCreated()) {
         m_context.runtime.ensureCaptureWorker();
     }
+    m_firstPresentation = options.firstPresentation.take();
     const quint64 sessionId = ++m_state.sessionId;
     m_startMode = mode;
-    m_toolbarPreparation = toolbarPreparation;
-    m_toolbarVisibility = toolbarVisibility;
+    m_toolbarPreparation = options.toolbarPreparation;
+    m_toolbarVisibility = options.toolbarVisibility;
     m_state.presentationSuppressed = presentation == PresentationMode::Silent;
     m_context.displaySession.minimalMode = presentation == PresentationMode::Minimal;
     m_state.restoreOriginalScreenColors = m_context.restoreOriginalScreenColors();
@@ -148,7 +148,7 @@ void ScreenshotCaptureWorkflow::startCapture(StartMode mode, ToolbarPreparation 
         m_context.runtime.createColorPicker(initialCursorGlobalPosition);
     if (m_context.screenshotSoundNotification())
         m_context.playShutterSound();
-    beginCapturePreparation(sessionId, std::move(beforeAcquisition));
+    beginCapturePreparation(sessionId, std::move(options.beforeAcquisition));
 }
 
 bool ScreenshotCaptureWorkflow::startRecapture(const QVector<std::uint32_t>& excludedWindowIds) {
@@ -216,6 +216,11 @@ void ScreenshotCaptureWorkflow::endCapture(ScreenshotCaptureEndReason reason,
                                            std::optional<quint64> deferredGeneration) {
     if (!m_state.active())
         return;
+
+    auto pending = std::exchange(m_firstPresentation, {});
+    if (reason == ScreenshotCaptureEndReason::Shutdown)
+        pending = {};
+    snow_shot::presentation::FirstPresentation completion(std::move(pending));
 
     // Publish both retirement and the export token before any reentrant callback.
     m_state.sessionState = ScreenshotSessionState::Releasing;
@@ -674,6 +679,9 @@ void ScreenshotCaptureWorkflow::showCapturePresentationWhenReady(quint64 session
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("presentation.composited");
 #endif
     SNOW_SHOT_CAPTURE_PERF_FINISH(true);
+    // OverlayVisible also covers layout preparation. Only a successful reveal settles
+    // presentation. Detach before observers can synchronously cancel or restart capture.
+    snow_shot::presentation::FirstPresentation completion(std::exchange(m_firstPresentation, {}));
     m_startup->phase = ScreenshotStartupContext::Phase::Revealed;
     if (m_startMode != StartMode::ExternalDrag && !m_state.presentationSuppressed &&
         m_context.presentation.updateColorPicker) {

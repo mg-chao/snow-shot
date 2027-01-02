@@ -178,6 +178,8 @@ struct McpApplicationService::Impl {
             if (!section.isEmpty() && field.sectionId != section && field.pageId != section)
                 continue;
             const auto state = session.state(field.id);
+            const auto* action =
+                std::get_if<settings::SettingsActionDefinition>(&field.definition->payload);
             // Settings discovery can report the local selection without exposing install paths.
             const auto* custom =
                 std::get_if<settings::SettingsCustomDefinition>(&field.definition->payload);
@@ -191,7 +193,8 @@ struct McpApplicationService::Impl {
                              {QStringLiteral("section_id"), field.sectionId},
                              {QStringLiteral("kind"), static_cast<int>(field.kind)},
                              {QStringLiteral("value"), publicValue},
-                             {QStringLiteral("enabled"), state.enabled},
+                             {QStringLiteral("enabled"),
+                              state.enabled && (!action || action->automationEnabled)},
                              {QStringLiteral("pending"), state.busy},
                              {QStringLiteral("failed"),
                               state.phase == settings::SettingsWritePhase::Failed ||
@@ -1269,7 +1272,7 @@ void McpApplicationService::Impl::handle(const ScreenshotMcpRequest& request,
                 field && field->definition
                     ? std::get_if<settings::SettingsActionDefinition>(&field->definition->payload)
                     : nullptr;
-            if (action) {
+            if (action && action->automationEnabled) {
                 binding = action->binding;
             } else if (fieldId == u"storage.clear-thumbnails") {
                 // Preserve cleanup callers after retiring the visible settings row.

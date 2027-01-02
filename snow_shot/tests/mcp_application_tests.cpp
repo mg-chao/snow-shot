@@ -468,6 +468,20 @@ void runMcpApplicationTests() {
             "every catalog field has discoverable runtime state");
     require(!QJsonDocument(snapshot.result).toJson().contains("api_key"),
             "settings discovery never exposes credential keys");
+#ifdef Q_OS_WIN
+    const auto localAction = QStringLiteral("system.default-app");
+    bool localDisabled = false;
+    for (const auto& entry : snapshot.result.value(QStringLiteral("fields")).toArray()) {
+        const auto field = entry.toObject();
+        if (field.value(QStringLiteral("id")) == localAction)
+            localDisabled = !field.value(QStringLiteral("enabled")).toBool(true);
+    }
+    require(localDisabled &&
+                call(QStringLiteral("settings_action"), {{QStringLiteral("field_id"), localAction}},
+                     configuration.revision())
+                        .errorCode == QStringLiteral("invalid_parameters"),
+            "local-only settings actions are disabled in discovery and rejected by automation");
+#endif
     QJsonObject appSummary;
     for (const auto& field : snapshot.result.value(QStringLiteral("fields")).toArray()) {
         if (field.toObject().value(QStringLiteral("id")) == apps->id)

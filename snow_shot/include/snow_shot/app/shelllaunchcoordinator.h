@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "snow_shot/app/screencliplaunch.h"
+
 #include <QStringList>
 
 #include <functional>
-#include <utility>
+#include <variant>
 
 namespace snow_shot::app {
 
@@ -13,59 +15,34 @@ namespace snow_shot::app {
 // durable transfer/acknowledgement. Accepted paths preserve invocation order, including repeats.
 class ShellLaunchCoordinator final {
   public:
-    struct Request {
-        bool filesRequested = false;
-        bool valid = true;
-        bool autostart = false;
-        bool foreground = false;
-        QStringList paths;
-        QStringList fileArguments;
-        QStringList unsupportedPaths;
-    };
-    struct Intent {
-        QStringList paths;
-        QStringList fileArguments;
+    enum class Activation { Normal, Foreground, Autostart };
+    enum class Invalid { Files, ScreenClip };
+    struct Files {
+        // Validated flag/operand pairs in original order, including Explorer batch tokens.
+        QStringList arguments;
         bool foreground = false;
 
-        // Normal replay arguments omit updater-private flags. An empty intent is not a launch.
-        [[nodiscard]] QStringList replayArguments() const;
+        void append(const Files& files);
     };
-    using UpdateAdmission = std::function<bool(const Intent&)>;
+    using Request = std::variant<Activation, Files, CaptureLaunch, Invalid>;
+
+    using UpdateAdmission = std::function<bool(const QStringList&)>;
 
     [[nodiscard]] static Request parse(const QStringList& arguments);
-    [[nodiscard]] bool acceptsUpdate(const Request& request, bool accepting,
+    // Capture and invalid requests cannot be transferred to a replacement process.
+    [[nodiscard]] bool acceptsUpdate(const Request& request,
                                      const UpdateAdmission& admission) const;
-    [[nodiscard]] Intent retainUpdate(const Request& request);
-    void retainStorage(const Request& request);
+    void retainUpdate(const Request& request);
+    [[nodiscard]] QStringList updateArguments() const;
+    void retainStorage(const Files& files);
     // Taking transfers ownership before replay, so reentrant input belongs to the next batch.
-    [[nodiscard]] Intent takeUpdate();
-    [[nodiscard]] Intent takeStorage();
-
-    // The startup continuation is transferred only when a real file presentation owns it.
-    // Invalid, unsupported and deferred launches settle it on return, leaving DeferredStartup
-    // to observe current suspension before running background work. Completion must not throw.
-    class FirstFileCompletion final {
-      public:
-        explicit FirstFileCompletion(std::function<void()> completion)
-            : m_completion(std::move(completion)) {}
-        FirstFileCompletion(const FirstFileCompletion&) = delete;
-        FirstFileCompletion& operator=(const FirstFileCompletion&) = delete;
-        ~FirstFileCompletion() {
-            if (m_completion)
-                m_completion();
-        }
-        [[nodiscard]] std::function<void()> take() {
-            return std::exchange(m_completion, {});
-        }
-
-      private:
-        std::function<void()> m_completion;
-    };
+    [[nodiscard]] Files takeUpdate();
+    [[nodiscard]] Files takeStorage();
 
   private:
-    [[nodiscard]] Intent updateCandidate(const Request& request) const;
-    Intent m_update;
-    Intent m_storage;
+    static bool appendUpdate(Files& pending, const Request& request);
+    Files m_update;
+    Files m_storage;
 };
 
 } // namespace snow_shot::app

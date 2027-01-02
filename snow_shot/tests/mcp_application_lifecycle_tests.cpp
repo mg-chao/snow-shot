@@ -18,7 +18,6 @@
 #include "widgets/platform_compatibility.h"
 #include "widgets/button.h"
 #ifdef Q_OS_WIN
-#include "snow_shot/app/shellimagelaunch.h"
 #include "snow_shot/app/storeupdatelifecycle.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #endif
@@ -115,7 +114,8 @@ void verifyStoreQueriesDuringLaunchReplay(snow_shot::app::ApplicationController&
     for (const auto outcome : {Outcome::Rejected, Outcome::Cancelled, Outcome::Pending}) {
         window.hide();
         updates.handoffPendingChanged(true);
-        controller.handleLaunchRequest({QStringLiteral("--show-main-window")});
+        controller.handleLaunchRequest(
+            snow_shot::app::ShellLaunchCoordinator::parse({QStringLiteral("--show-main-window")}));
         bool queryAccepted = false;
         bool suspendedAtCheckpoint = false;
         int checkpoints = 0;
@@ -407,8 +407,10 @@ int runMcpApplicationLifecycleTests(int argc, char** argv) try {
                     shellInjected = true;
                     require(!storage.directoryChanging(),
                             "listener shutdown reenters launch before storage publishes moving");
-                    controller.handleLaunchRequest(app::shellImageLaunchArguments({shellPath}),
-                                                   [&] { ++firstFileAttempts; });
+                    controller.handleLaunchRequest(
+                        snow_shot::app::ShellLaunchCoordinator::parse(
+                            {QStringLiteral("--edit-with-snow-shot"), shellPath}),
+                        [&] { ++firstFileAttempts; });
                     pinPresentedDuringPreparation = !visiblePins().isEmpty();
                 }
             });
@@ -653,7 +655,8 @@ int runMcpApplicationLifecycleTests(int argc, char** argv) try {
 #ifdef Q_OS_WIN
             mainWindow->hide();
             updates->handoffPendingChanged(true);
-            controller.handleLaunchRequest({QStringLiteral("--show-main-window")});
+            controller.handleLaunchRequest(snow_shot::app::ShellLaunchCoordinator::parse(
+                {QStringLiteral("--show-main-window")}));
             ReplayShowObserver observer([&] {
                 updates->handoffPendingChanged(true);
                 suspendedWithoutListener = !server->isRunning();
