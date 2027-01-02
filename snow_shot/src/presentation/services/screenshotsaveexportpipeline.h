@@ -35,13 +35,13 @@ struct PreparedPixels {
     snow::image::AlphaContent alphaContent = snow::image::AlphaContent::opaque;
 };
 struct Encoded {
-    QTemporaryDir directory{snow_shot::storage::temporaryTemplate(QStringLiteral("export"))};
+    std::optional<QTemporaryDir> directory;
     QString path;
     qint64 fileBytes = 0;
     ScreenshotSaveExportOptions options;
     std::shared_ptr<PreparedPixels> pixels;
     snow_shot::image_codec::EncodeResult codecResult;
-    std::shared_ptr<screenshot_pdf::Payload> pdf;
+    screenshot_pdf::PreparedImage pdf;
 };
 struct Plan {
     ScreenshotSaveExportOptions options;
@@ -56,18 +56,18 @@ preparePixels(const Source& source, QSize size, const ScreenshotExportCancellati
               QString* error);
 [[nodiscard]] ScreenshotSaveExportOptions normalizedOptions(ScreenshotSaveExportOptions options);
 // A supplied PNG must match both the prepared pixels and the normalized encoding options.
-[[nodiscard]] std::shared_ptr<Encoded>
-render(std::shared_ptr<PreparedPixels> pixels, const ScreenshotSaveExportOptions& options,
-       const ScreenshotExportCancellation& cancellation, QString* error,
-       std::shared_ptr<screenshot_pdf::Payload> cachedPdf = {},
-       snow_shot::storage::PreparedPngImage cachedPng = {});
+[[nodiscard]] std::shared_ptr<Encoded> render(std::shared_ptr<PreparedPixels> pixels,
+                                              const ScreenshotSaveExportOptions& options,
+                                              const ScreenshotExportCancellation& cancellation,
+                                              QString* error,
+                                              snow_shot::storage::PreparedPngImage cachedPng = {});
 [[nodiscard]] std::shared_ptr<Encoded> render(const Source& source,
                                               const ScreenshotSaveExportOptions& options,
                                               const ScreenshotExportCancellation& cancellation,
                                               QString* error);
 [[nodiscard]] ScreenshotImageFileSaveResult
 write(const PreparedPixels& pixels, const ScreenshotSaveExportOptions& options,
-      const Encoded* previewEncoding, const QString& path,
+      const Encoded* previewEncoding, const QString& path, const ScreenshotPdfOptions& pdf,
       const ScreenshotExportCancellation& cancellation, bool retainFile);
 [[nodiscard]] QImage decode(const Encoded& encoded,
                             const ScreenshotExportCancellation& cancellation, QString* error);

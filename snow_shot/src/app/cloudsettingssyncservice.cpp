@@ -2,6 +2,7 @@
 #include "snow_shot/app/cloudsettingssyncservice.h"
 
 #include "cloudsettingslayout_p.h"
+#include "snow_shot/pdfpage.h"
 #include "snow_shot/app/accountsessionservice.h"
 #include "snow_shot/shortcuts/localshortcutcatalog.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
@@ -46,6 +47,20 @@ const QString deferredOcrModelKey = u"deferred_ocr_model"_s;
 const QString drawingCursorKey = storage::drawing_cursor::configurationKey();
 const std::array profileUpgradeKeys{storage::radialMenuLayoutKey(),
                                     storage::radialMenuButtonSizeKey(), drawingCursorKey};
+
+const QString pdfPaperKey = u"screenshot/pdf_page_size"_s;
+const QString pdfOrientationKey = u"screenshot/pdf_orientation"_s;
+
+// First-login seeds and rejected-edit fallbacks are sparse. Only expand a preset
+// that actually carries an orientation.
+void upgradePdfPreferences(auto& values) {
+    const auto direction = pdf::a4PresetOrientation(values.value(pdfPaperKey).toString());
+    if (direction.isEmpty())
+        return;
+    values.insert(pdfPaperKey, u"a4"_s);
+    if (!values.contains(pdfOrientationKey))
+        values.insert(pdfOrientationKey, direction);
+}
 
 bool isMenuKey(const QString& key) {
     return key.startsWith(u"system/context_menu_") || key.startsWith(u"context_menu_shortcuts/");
@@ -104,6 +119,24 @@ QJsonObject operationFor(const QJsonValue& value, ConfigurationWriteOrigin origi
     return {{u"op"_s, empty ? u"clear"_s : u"set"_s}, {u"value"_s, value}};
 }
 
+struct PdfPaperOperations {
+    QJsonObject paper;
+    QJsonObject implicitOrientation;
+};
+
+PdfPaperOperations splitPdfPaper(const QJsonObject& operation,
+                                 const QJsonObject& inheritedOrientation = {}) {
+    // The old default was a portrait A4 preset. Keep resets as operations so
+    // each setting resolves its own default.
+    if (operation.value(u"op"_s) == u"reset"_s)
+        return {operation, operation};
+    const auto direction = pdf::a4PresetOrientation(operation.value(u"value"_s).toString());
+    if (direction.isEmpty())
+        return {operation, inheritedOrientation};
+    return {operationFor(u"a4"_s, ConfigurationWriteOrigin::Explicit),
+            operationFor(direction, ConfigurationWriteOrigin::Explicit)};
+}
+
 bool validOperation(const QJsonObject& value) {
     const auto op = value.value(u"op"_s).toString();
     return op == u"reset" ? !value.contains(u"value"_s)
@@ -134,6 +167,9 @@ struct PendingEdit {
     QString rejection;
     QString rejectedRevision;
     QJsonObject shortcutRepair;
+    // A paper edit can outlive the combined preset it replaces. Keep the
+    // orientation with the paper's conflict base until the group is accepted.
+    QJsonObject implicitPdfOrientation;
 
     [[nodiscard]] bool repairOnly() const {
         return operation.isEmpty() && !shortcutRepair.isEmpty();
@@ -141,17 +177,24 @@ struct PendingEdit {
 
     [[nodiscard]] bool valid() const {
         return sequence != 0 && (repairOnly() || validOperation(operation)) &&
-               (shortcutRepair.isEmpty() || validOperation(shortcutRepair));
+               (shortcutRepair.isEmpty() || validOperation(shortcutRepair)) &&
+               (implicitPdfOrientation.isEmpty() || validOperation(implicitPdfOrientation));
     }
 
     [[nodiscard]] const QJsonObject& uploadOperation() const {
         return shortcutRepair.isEmpty() ? operation : shortcutRepair;
     }
 
+    [[nodiscard]] PdfPaperOperations pdfPaper() const {
+        return splitPdfPaper(operation, implicitPdfOrientation);
+    }
+
     [[nodiscard]] QJsonObject serialize() const {
         QJsonObject result{{u"operation"_s, operation}, {u"sequence"_s, QString::number(sequence)}};
         if (!shortcutRepair.isEmpty())
             result.insert(u"shortcut_repair"_s, shortcutRepair);
+        if (!implicitPdfOrientation.isEmpty())
+            result.insert(u"implicit_pdf_orientation"_s, implicitPdfOrientation);
         result.insert(u"base"_s, base);
         result.insert(u"fallback"_s, fallback);
         if (ifMissing)
@@ -171,7 +214,8 @@ struct PendingEdit {
                 object.value(u"if_missing"_s).toBool(),
                 object.value(u"rejection"_s).toString(),
                 object.value(u"rejected_revision"_s).toString(),
-                object.value(u"shortcut_repair"_s).toObject()};
+                object.value(u"shortcut_repair"_s).toObject(),
+                object.value(u"implicit_pdf_orientation"_s).toObject()};
     }
 
     [[nodiscard]] bool ready(const QString& revision) const {
@@ -243,6 +287,43 @@ struct Profile {
         return saved.isUndefined() ? fallback : saved;
     }
 
+    [[nodiscard]] bool hasSeparatePdfOrientation() const {
+        return confirmed.contains(pdfOrientationKey) || pending.contains(pdfOrientationKey);
+    }
+
+    // Both the local projection and the upload must use the same source of orientation.
+    [[nodiscard]] PdfPaperOperations projectedPdfPaper() const {
+        auto result = splitPdfPaper(confirmed.value(pdfPaperKey).toObject());
+        const auto edit = pending.constFind(pdfPaperKey);
+        if (edit != pending.cend()) {
+            const auto replacement = edit->pdfPaper();
+            result.paper = replacement.paper;
+            if (!replacement.implicitOrientation.isEmpty())
+                result.implicitOrientation = replacement.implicitOrientation;
+        }
+        if (hasSeparatePdfOrientation())
+            result.implicitOrientation = {};
+        return result;
+    }
+
+    [[nodiscard]] bool matchesConfirmed(const QString& key, const PendingEdit& edit) const {
+        if (edit.uploadOperation() != confirmed.value(key))
+            return false;
+        // Returning to the original paper does not settle an orientation
+        // carried over from an intervening preset.
+        return key != pdfPaperKey || edit.implicitPdfOrientation.isEmpty() ||
+               hasSeparatePdfOrientation();
+    }
+
+    [[nodiscard]] bool acknowledgedPdfPreset(const QJsonObject& cloud) const {
+        // A concurrent orientation edit can match the conditional value even
+        // when the server rejected the group. Check both operations together.
+        const auto paper = sent.constFind(pdfPaperKey);
+        return paper != sent.cend() && !paper->implicitPdfOrientation.isEmpty() &&
+               paper->operation == cloud.value(pdfPaperKey) &&
+               paper->implicitPdfOrientation == cloud.value(pdfOrientationKey);
+    }
+
     [[nodiscard]] QJsonObject serialize() const {
         return {{u"enabled"_s, enabled},
                 {u"joined"_s, joined},
@@ -277,6 +358,7 @@ struct Profile {
         profile.nextSequence = object.value(u"sequence"_s).toString().toULongLong();
         profile.values = object.value(u"values"_s).toObject();
         profile.seed = object.value(u"seed"_s).toObject();
+        upgradePdfPreferences(profile.seed);
         profile.confirmed = object.value(u"confirmed"_s).toObject();
         profile.layoutEdits = object.value(u"layout_edits"_s).toObject();
         profile.pending = readEdits(object.value(u"pending"_s).toObject());
@@ -501,6 +583,19 @@ class CloudSettingsSyncService::Impl {
     }
 
   private:
+    void restorePdfPreferences(QJsonObject& values, QSet<QString>& localOnly) const {
+        const bool hadOrientation = values.contains(pdfOrientationKey);
+        upgradePdfPreferences(values);
+        if (hadOrientation)
+            return;
+        // A complete profile must not inherit the last account's orientation,
+        // even when image-sized paper hides the setting until a later edit.
+        if (!values.contains(pdfOrientationKey))
+            values.insert(pdfOrientationKey, store.defaultValue(pdfOrientationKey));
+        else if (localOnly.contains(pdfPaperKey))
+            localOnly.insert(pdfOrientationKey);
+    }
+
     void restoreJournal() {
         const auto state = store.cloudSyncState();
         haveBaseline = state.value(u"version"_s).toInt() == storage::cloudSyncJournalVersion;
@@ -517,6 +612,7 @@ class CloudSettingsSyncService::Impl {
                 signedOut.insert(key, storage::cloudSettingValue(key, value));
             }
             signedOutLocalOnly = readKeySet(state.value(u"signed_out_local_only"_s));
+            restorePdfPreferences(signedOut, signedOutLocalOnly);
             profiles = state.value(u"profiles"_s).toObject();
             owner = state.value(u"owner"_s).toString();
             if (!owner.isEmpty())
@@ -527,6 +623,7 @@ class CloudSettingsSyncService::Impl {
 
     Profile takeProfile() {
         auto restored = Profile::read(profiles.take(owner).toObject());
+        restorePdfPreferences(restored.values, restored.localOnly);
         // The API that predates wheel sync also rejected these client settings. Retry each
         // affected group once on upgrade, including the other half of a binding swap.
         if (!restored.values.contains(storage::radialMenuLayoutKey())) {
@@ -966,6 +1063,11 @@ class CloudSettingsSyncService::Impl {
                 next.base = operationAt(profile.confirmed, key);
             next.fallback = fallback;
         }
+        // A first-login seed can also be a combined preset. Replacing it
+        // makes the paper explicit while its orientation stays conditional.
+        if (key == pdfPaperKey && it != profile.pending.end() &&
+            splitPdfPaper(operation).implicitOrientation.isEmpty())
+            next.implicitPdfOrientation = it->pdfPaper().implicitOrientation;
         next.operation = operation;
         next.sequence = ++profile.nextSequence;
         profile.pending.insert(key, next);
@@ -1069,8 +1171,24 @@ class CloudSettingsSyncService::Impl {
         return changeGroups(changes, before);
     }
 
-    Values reconcilePending(const QJsonObject& cloud) {
+    void recordFallback(Values& fallbacks, const QString& key, const PendingEdit& edit) const {
+        fallbacks.insert(key, edit.fallback);
+        if (key != pdfPaperKey || profile.confirmed.contains(key))
+            return;
+
+        // A discarded preset also relinquishes its orientation. Image-sized
+        // paper had none, so restore the default unless a separate choice wins.
+        upgradePdfPreferences(fallbacks);
+        if (profile.localOnly.contains(pdfOrientationKey))
+            fallbacks.remove(pdfOrientationKey);
+        else if (!fallbacks.contains(pdfOrientationKey) &&
+                 !edit.pdfPaper().implicitOrientation.isEmpty())
+            fallbacks.insert(pdfOrientationKey, store.defaultValue(pdfOrientationKey));
+    }
+
+    Values reconcilePending() {
         Values resolvedEdits;
+        const auto& cloud = profile.confirmed;
         for (auto it = profile.pending.begin(); it != profile.pending.end();) {
             const auto incoming = operationAt(cloud, it.key());
             // A lost acknowledgement can advance the base of a newer edit to the same key.
@@ -1101,15 +1219,15 @@ class CloudSettingsSyncService::Impl {
                 std::any_of(group.cbegin(), group.cend(), [&](const QString& key) {
                     const auto& edit = *profile.pending.constFind(key);
                     const auto incoming = operationAt(cloud, key);
-                    return edit.uploadOperation() != incoming.toObject() &&
+                    return !profile.matchesConfirmed(key, edit) &&
                            ((edit.ifMissing && !incoming.isNull()) ||
                             (!edit.base.isUndefined() && edit.base != incoming));
                 });
             for (const auto& key : group) {
                 auto it = profile.pending.find(key);
                 const auto incoming = operationAt(cloud, key);
-                if (conflict || it->uploadOperation() == incoming.toObject()) {
-                    resolvedEdits.insert(key, it->fallback);
+                if (conflict || profile.matchesConfirmed(key, *it)) {
+                    recordFallback(resolvedEdits, key, *it);
                     profile.pending.erase(it);
                 } else {
                     it->base = incoming;
@@ -1117,6 +1235,39 @@ class CloudSettingsSyncService::Impl {
             }
         }
         return resolvedEdits;
+    }
+
+    PendingEdit missingEdit(const QJsonObject& operation, const QJsonValue& fallback) {
+        PendingEdit edit;
+        edit.operation = operation;
+        edit.base = missingOperation;
+        edit.fallback = fallback;
+        edit.sequence = ++profile.nextSequence;
+        edit.ifMissing = true;
+        return edit;
+    }
+
+    void projectPdfSettings(QJsonObject& cloud, const Profile& previous, Values& fallbacks) const {
+        const auto projected = profile.projectedPdfPaper();
+        if (!projected.paper.isEmpty())
+            cloud.insert(pdfPaperKey, projected.paper);
+        if (profile.localOnly.contains(pdfOrientationKey)) {
+            // Keep the acknowledged group in confirmed, but do not apply our
+            // own conditional write over a device-only preference.
+            if (previous.acknowledgedPdfPreset(profile.confirmed))
+                cloud.remove(pdfOrientationKey);
+            return;
+        }
+        if (profile.hasSeparatePdfOrientation())
+            return;
+        if (!projected.implicitOrientation.isEmpty()) {
+            cloud.insert(pdfOrientationKey, projected.implicitOrientation);
+        } else if (!fallbacks.contains(pdfOrientationKey) &&
+                   !previous.projectedPdfPaper().implicitOrientation.isEmpty()) {
+            // The previous preset was the only source of orientation. Retire
+            // it locally without seeding a new record on the server.
+            fallbacks.insert(pdfOrientationKey, store.defaultValue(pdfOrientationKey));
+        }
     }
 
     void seedMissingKeys(const QJsonObject& cloud) {
@@ -1132,13 +1283,9 @@ class CloudSettingsSyncService::Impl {
                 (storage::cloudSettingLayout(key) &&
                  !storage::cloudSettingLayoutComplete(key, value)))
                 continue;
-            PendingEdit edit;
-            edit.operation = operationFor(value, ConfigurationWriteOrigin::Explicit);
-            edit.base = missingOperation;
-            edit.fallback = fallback;
-            edit.sequence = ++profile.nextSequence;
-            edit.ifMissing = true;
-            profile.pending.insert(key, edit);
+            profile.pending.insert(
+                key,
+                missingEdit(operationFor(value, ConfigurationWriteOrigin::Explicit), fallback));
         }
         profile.seed = {};
     }
@@ -1422,7 +1569,8 @@ class CloudSettingsSyncService::Impl {
                                                    {u"operation"_s, it->operation}});
             it = profile.pending.erase(it);
         }
-        resolvedEdits.insert(reconcilePending(cloud));
+        resolvedEdits.insert(reconcilePending());
+        projectPdfSettings(cloud, previous, resolvedEdits);
         if (!profile.seed.isEmpty())
             seedMissingKeys(cloud);
 
@@ -1547,34 +1695,55 @@ class CloudSettingsSyncService::Impl {
         return true;
     }
 
+    EditMap uploadGroup(const QStringList& keys, bool allowExplicit) {
+        EditMap group;
+        for (const auto& key : keys) {
+            const auto& edit = *profile.pending.constFind(key);
+            if ((!allowExplicit && !edit.ifMissing) || !edit.ready(profile.revision))
+                return {};
+            group.insert(key, edit);
+        }
+
+        if (auto paper = group.find(pdfPaperKey); paper != group.end()) {
+            const auto projected = profile.projectedPdfPaper();
+            paper->operation = projected.paper;
+            paper->implicitPdfOrientation = projected.implicitOrientation;
+            // Only the upload group gets a conditional companion. Its source is
+            // the preset itself, never a private orientation on this device.
+            const auto& orientation = projected.implicitOrientation;
+            if (!orientation.isEmpty())
+                group.insert(
+                    pdfOrientationKey,
+                    missingEdit(orientation, resolved(store, pdfOrientationKey, orientation)));
+        }
+        return group;
+    }
+
     QJsonArray prepareUpload(bool allowExplicit) {
         QJsonArray groups;
         qsizetype totalBytes = 1024;
-        for (const auto& group : pendingGroups(profile.pending, profile.confirmed)) {
+        for (const auto& keys : pendingGroups(profile.pending, profile.confirmed)) {
+            const auto group = uploadGroup(keys, allowExplicit);
+            if (group.isEmpty())
+                continue;
             QJsonArray items;
-            for (const auto& key : group) {
-                const auto& edit = profile.pending.value(key);
-                if ((!allowExplicit && !edit.ifMissing) || !edit.ready(profile.revision))
-                    break;
+            for (const auto& [key, edit] : group.asKeyValueRange()) {
                 auto item = edit.uploadOperation();
                 item.insert(u"key"_s, key);
                 if (edit.ifMissing)
                     item.insert(u"if_missing"_s, true);
                 items.append(item);
             }
-            if (items.size() != group.size())
-                continue;
             const QJsonObject entry{{u"changes"_s, items}};
             const auto bytes = QJsonDocument(entry).toJson(QJsonDocument::Compact).size() + 1;
             if (bytes + 1024 > updateByteLimit) {
-                for (const auto& key : group)
+                for (const auto& key : keys)
                     profile.pending[key].rejection = u"invalid_value"_s;
                 continue;
             }
             if (totalBytes + bytes > updateByteLimit)
                 break;
-            for (const auto& key : group)
-                profile.sent.insert(key, profile.pending.value(key));
+            profile.sent.insert(group);
             groups.append(entry);
             totalBytes += bytes;
         }
@@ -1683,7 +1852,7 @@ class CloudSettingsSyncService::Impl {
                 continue;
             const auto reason = rejected.value(key);
             if (reason == u"already_present" || reason == u"binding_conflict") {
-                resolvedEdits.insert(key, it->fallback);
+                recordFallback(resolvedEdits, key, *pending);
                 profile.pending.erase(pending);
             } else {
                 pending->rejection = reason;

@@ -1038,8 +1038,18 @@ bool ScreenshotSettings::setLastManualSaveDirectory(const QString& directory) co
 QString ScreenshotSettings::pdfPageSize() const {
     return cache().value(QStringLiteral("screenshot/pdf_page_size")).toString();
 }
-bool ScreenshotSettings::setPdfPageSize(const QString& pageSize) const {
-    return cache().setValue(QStringLiteral("screenshot/pdf_page_size"), pageSize);
+bool ScreenshotSettings::setPdfPageSize(const QString& size) const {
+    return cache().setValue(QStringLiteral("screenshot/pdf_page_size"), size);
+}
+QString ScreenshotSettings::pdfOrientation() const {
+    return cache().value(QStringLiteral("screenshot/pdf_orientation")).toString();
+}
+bool ScreenshotSettings::setPdfOrientation(const QString& orientation) const {
+    return cache().setValue(QStringLiteral("screenshot/pdf_orientation"), orientation);
+}
+pdf::PageSettings ScreenshotSettings::pdfPage() const {
+    return {pdf::paperForKey(pdfPageSize()).value_or(pdf::PaperSize::A4),
+            pdf::orientationForKey(pdfOrientation()).value_or(pdf::Orientation::Portrait)};
 }
 
 QString ScreenshotSettings::imageFormat() const {

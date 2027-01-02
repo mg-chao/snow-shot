@@ -186,7 +186,7 @@ ScreenshotBatchFileOptions ScreenshotBatchFileOptions::fromSettings(bool copy) {
     return {ScreenshotImageFileService::suggestedBaseName(filename, QDateTime::currentDateTime()),
             ScreenshotImageFileService::formatForKey(format),
             screenshotEncodingOptions(settings),
-            {screenshot_pdf::pageSizeForKey(settings.pdfPageSize())}};
+            {settings.pdfPage()}};
 }
 
 ScreenshotBatchFileExport::ScreenshotBatchFileExport(

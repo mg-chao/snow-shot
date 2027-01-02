@@ -7,6 +7,7 @@
 #include <QRadioButton>
 #include <QSet>
 #include <QSignalSpy>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QtTest>
 
@@ -59,6 +60,7 @@ class SegmentedTest final : public QObject {
   void optionMutationSurvivesOwnerDeletion();
   void propertiesAndOptionDataRoundTrip();
   void geometryFollowsOrientationDistributionAndRtl();
+  void selectionFollowsLiveOptionGeometry();
   void sizeHintsAndCustomizationHooks();
   void optionButtonsExposeRadioAccessibility();
   void rendersRepresentativeStates();
@@ -564,6 +566,72 @@ void SegmentedTest::geometryFollowsOrientationDistributionAndRtl() {
   QCoreApplication::processEvents();
   QVERIFY(segmented.optionRect(0).top() < segmented.optionRect(1).top());
   QCOMPARE(segmented.optionAt(segmented.optionRect(2).center()), 2);
+}
+
+void SegmentedTest::selectionFollowsLiveOptionGeometry() {
+  AdSegmented segmented;
+  segmented.setDistribution(AdSegmented::Distribution::Fill);
+  const QColor selected(15, 175, 89);
+  const QColor track(40, 44, 54);
+  AdSegmented::ComponentTokens tokens;
+  tokens.colors.itemSelectedBackground = selected;
+  tokens.colors.trackBackground = track;
+  tokens.colors.itemHoverBackground = Qt::transparent;
+  segmented.setComponentTokens(tokens);
+  segmented.addOption(QStringLiteral("First"));
+  segmented.addOption(QStringLiteral("Second"));
+  segmented.resize(328, segmented.sizeHint().height());
+  segmented.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&segmented));
+
+  // A visible control can replace its children without resizing. Qt lays out the new
+  // buttons after insertion, so their initial geometry is not the final paint target.
+  const auto verifySelection = [&] {
+    QCoreApplication::processEvents();
+    const QImage image = segmented.grab().toImage();
+    const auto dpr = image.devicePixelRatio();
+    for (int i = 0; i < segmented.count(); ++i) {
+      const QRect rect = segmented.optionRect(i);
+      QVERIFY(rect.width() > 100);
+      const QColor expected = i == segmented.currentIndex() ? selected : track;
+      for (const int x : {rect.left() + 6, rect.right() - 6}) {
+        QCOMPARE(image.pixelColor(qRound(x * dpr), qRound(rect.center().y() * dpr)), expected);
+      }
+    }
+  };
+  verifySelection();
+  segmented.clear();
+  segmented.addOption(QStringLiteral("Portrait"));
+  segmented.addOption(QStringLiteral("Landscape"));
+  verifySelection();
+
+  // Freeze the transition halfway, then move both endpoints by resizing the track.
+  segmented.setCurrentIndex(1);
+  auto* animation = segmented.findChild<QVariantAnimation*>(Qt::FindDirectChildrenOnly);
+  QVERIFY(animation);
+  QCOMPARE(animation->state(), QAbstractAnimation::Running);
+  animation->pause();
+  animation->setCurrentTime(animation->duration() / 2);
+  segmented.resize(520, segmented.height());
+  const QImage frame = segmented.grab().toImage();
+  const auto dpr = frame.devicePixelRatio();
+  const QRect first = segmented.optionRect(0);
+  const QRect second = segmented.optionRect(1);
+  for (const int x : {first.right() - 15, second.left() + 15}) {
+    QCOMPARE(frame.pixelColor(qRound(x * dpr), qRound(first.center().y() * dpr)), selected);
+  }
+
+  segmented.setAnimated(false);
+  verifySelection();
+  const QPointer<QWidget> button = segmented.childAt(segmented.optionRect(1).center());
+  QVERIFY(button);
+  segmented.setOptions({makeOption(QStringLiteral("Portrait"), QStringLiteral("Vertical")),
+                        makeOption(QStringLiteral("Landscape"), QStringLiteral("Horizontal"))});
+  QCOMPARE(segmented.currentIndex(), 1);
+  QVERIFY(button && button->isVisible());
+  QCOMPARE(segmented.childAt(segmented.optionRect(1).center()), button.data());
+  QCOMPARE(button->accessibleName(), QStringLiteral("Horizontal"));
+  verifySelection();
 }
 
 void SegmentedTest::sizeHintsAndCustomizationHooks() {

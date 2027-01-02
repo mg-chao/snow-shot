@@ -1164,7 +1164,7 @@ void staticPlacementGeometryAndLifecycle() {
                     "unchanged placement emits no notification");
             document.setOutputType(ImageStitchingOutputType::PdfDocument);
             auto pdf = document.pdfSettings();
-            pdf.marginTopMm += 1;
+            pdf.page.margins.setTop(pdf.page.margins.top() + 1);
             document.setPdfSettings(pdf);
             document.setOutputType(ImageStitchingOutputType::StaticImage);
             settings.background = Qt::transparent;

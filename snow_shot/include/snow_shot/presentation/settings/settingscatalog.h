@@ -119,6 +119,7 @@ enum class SettingsSelectBinding {
     HistoryCompressionLevel,
     PinnedHistoryCompressionLevel,
     ScreenshotPdfPageSize,
+    ScreenshotPdfOrientation,
     ScreenshotSaveAsFileDialog,
     TrayLeftClickAction,
     TrayMiddleClickAction,
@@ -138,11 +139,14 @@ enum class SettingsSelectBinding {
 };
 
 struct SettingsSelectDefinition {
+    enum class Control { Dropdown, Segmented };
+
     SettingsSelectBinding binding = SettingsSelectBinding::Theme;
     SettingsSelectSource source = SettingsSelectSource::Fixed;
     QVector<SettingsOptionDefinition> options;
     TranslatableText placeholder{};
     bool fitPopupToContents = false;
+    Control control = Control::Dropdown;
 
     [[nodiscard]] bool refreshOnOpen() const {
         return source == SettingsSelectSource::TranslationServices ||

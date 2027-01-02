@@ -238,7 +238,7 @@ void piecesAppendAsPdfAndOwnTheirSource() {
         const quint64 existing =
             imageStitching->document()->append(image({3, 4}), QStringLiteral("existing"));
         auto pdfSettings = imageStitching->document()->pdfSettings();
-        pdfSettings.paperSize = ImageStitchingPdfPaperSize::Letter;
+        pdfSettings.templatePaperSize = snow_shot::pdf::PaperSize::Letter;
         pdfSettings.stitchingMethod = ImageStitchingPdfStitchingMethod::TemplateBased;
         pdfSettings.templateType = ImageStitchingPdfTemplateType::ThreeImages;
         pdfSettings.imageSpacingMm = 6.25;

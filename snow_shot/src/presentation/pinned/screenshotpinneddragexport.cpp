@@ -210,7 +210,7 @@ void ScreenshotPinnedDragExport::start(qsizetype count, LoadItem load, Completio
     const snow_shot::storage::ScreenshotSettings settings;
     request->format = ScreenshotImageFileService::formatForKey(settings.imageFormat());
     request->encoding = snow_shot::presentation::screenshotEncodingOptions(settings);
-    request->pdf = {screenshot_pdf::pageSizeForKey(settings.pdfPageSize())};
+    request->pdf = {settings.pdfPage()};
     request->filenameFormat = settings.autoSaveFilenameFormat();
     request->requestedAt = QDateTime::currentDateTime();
     m_request = request;

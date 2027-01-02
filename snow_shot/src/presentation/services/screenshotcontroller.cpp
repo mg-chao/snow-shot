@@ -5142,23 +5142,23 @@ void ScreenshotController::Impl::requestScrollingImageInCapture(
 std::function<void()> ScreenshotController::Impl::detachedExportFailure(
     quint64 generation, QString error, ActionFeedback feedback, ClipboardPublication publication) {
     // The overlay may already be closed when a snapshot or export fails.
-    return [receiver = QPointer(&owner), generation, feedback, publication,
-            error = std::move(error)] {
-        if (!receiver || !receiver->m_impl)
-            return;
-        auto& impl = *receiver->m_impl;
-        const bool notify =
-            feedback == ActionFeedback::Desktop || impl.imageExportNotificationCurrent(generation);
-        if (!impl.finishImageExport(generation))
-            return;
-        if (publication) {
-            if (!ScreenshotClipboardService::publicationCurrent(publication))
+    return
+        [receiver = QPointer(&owner), generation, feedback, publication, error = std::move(error)] {
+            if (!receiver || !receiver->m_impl)
                 return;
-            ScreenshotClipboardService::cancelPublication(publication);
-        }
-        if (notify && receiver && !impl.m_shuttingDown)
-            showSilentResult(false, error);
-    };
+            auto& impl = *receiver->m_impl;
+            const bool notify = feedback == ActionFeedback::Desktop ||
+                                impl.imageExportNotificationCurrent(generation);
+            if (!impl.finishImageExport(generation))
+                return;
+            if (publication) {
+                if (!ScreenshotClipboardService::publicationCurrent(publication))
+                    return;
+                ScreenshotClipboardService::cancelPublication(publication);
+            }
+            if (notify && receiver && !impl.m_shuttingDown)
+                showSilentResult(false, error);
+        };
 }
 
 std::shared_ptr<ScreenshotExportArtifact>
@@ -5937,7 +5937,7 @@ void ScreenshotController::Impl::saveSelectionWithSystemDialog(
         });
 
     const snow_shot::storage::ScreenshotSettings outputSettings;
-    const ScreenshotPdfOptions pdf{screenshot_pdf::pageSizeForKey(outputSettings.pdfPageSize())};
+    const ScreenshotPdfOptions pdf{outputSettings.pdfPage()};
     const auto names = captureExportContext(outputSettings.imageSaveDirectory(),
                                             outputSettings.manualSaveFilenameFormat());
     const auto encoding = snow_shot::presentation::screenshotEncodingOptions(outputSettings);
@@ -5946,7 +5946,7 @@ void ScreenshotController::Impl::saveSelectionWithSystemDialog(
         return output.sourceSize.isEmpty() ||
                screenshot_save_export::preflight(
                    output.sourceSize,
-                   {outputSize, format, encoding.quality, encoding.compressionLevel, pdf.pageSize})
+                   {outputSize, format, encoding.quality, encoding.compressionLevel})
                    .has_value();
     };
     std::optional<ScreenshotImageFileFormat> formatOverride;

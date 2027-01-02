@@ -21,6 +21,7 @@
 #include <cmath>
 
 namespace {
+constexpr qreal kPreviewPadding = 20.0;
 constexpr qreal kSplitHitHalfWidth = 15.0;
 constexpr qreal kSplitTrackWidth = 8.0;
 constexpr qreal kSplitThumbRadius = 24.0;
@@ -37,23 +38,31 @@ ScreenshotSavePreviewCanvas::ScreenshotSavePreviewCanvas(QWidget* parent) : QWid
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     using snow_shot::presentation::components::CanvasActionToolbar;
-    auto* toolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, this);
-    toolbar->setObjectName(QStringLiteral("savePreviewCanvasToolbar"));
-    m_fitButton = toolbar->addAction(
+    m_toolbar = new CanvasActionToolbar(CanvasActionToolbar::Role::Preview, this);
+    m_toolbar->setObjectName(QStringLiteral("savePreviewCanvasToolbar"));
+    m_compareButton = m_toolbar->addAction(
+        snow_shot::presentation::icons::custom::outlined::ImageComparison(), "savePreviewCompare");
+    m_compareButton->setCheckable(true);
+    m_compareButton->hide();
+    connect(m_compareButton, &QAbstractButton::toggled, this, [this] {
+        scheduleDetails();
+        update();
+    });
+    m_fitButton = m_toolbar->addAction(
         snow_shot::presentation::icons::custom::outlined::FitToWindow(), "savePreviewFit");
-    m_actualSizeButton = toolbar->addAction(
+    m_actualSizeButton = m_toolbar->addAction(
         snow_shot::presentation::icons::custom::outlined::ActualSize(), "savePreviewActualSize");
     m_fitButton->setEnabled(false);
     m_actualSizeButton->setEnabled(false);
     connect(m_fitButton, &QAbstractButton::clicked, this, [this] { fitImage(true); });
     connect(m_actualSizeButton, &QAbstractButton::clicked, this, [this] {
         m_fit = false;
-        zoomAt(1.0, QRectF(rect()).center());
+        zoomAt(1.0, previewViewport().center());
     });
     auto* overlay = new QVBoxLayout(this);
     overlay->setContentsMargins(16, 16, 16, 16);
     overlay->addStretch(1);
-    overlay->addWidget(toolbar, 0, Qt::AlignHCenter);
+    overlay->addWidget(m_toolbar, 0, Qt::AlignHCenter);
     connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged, this,
             [this] { update(); });
     m_readout = new CanvasStatusReadout(this);
@@ -87,11 +96,24 @@ void ScreenshotSavePreviewCanvas::setSource(QImage image, QSize pixels, DetailRe
     fitImage();
     update();
 }
-void ScreenshotSavePreviewCanvas::setPdfLayout(screenshot_pdf::Layout layout) {
-    if (layout.pagePoints == m_pdfLayout.pagePoints &&
-        layout.imagePoints == m_pdfLayout.imagePoints)
+void ScreenshotSavePreviewCanvas::setPdfLayout(snow_shot::pdf::PageLayout layout) {
+    if (layout.pageMillimeters == m_pdfLayout.pageMillimeters &&
+        layout.contentMillimeters == m_pdfLayout.contentMillimeters &&
+        layout.imageMillimeters == m_pdfLayout.imageMillimeters)
         return;
+    const bool switchMode =
+        m_pdfLayout.pageMillimeters.isEmpty() != layout.pageMillimeters.isEmpty();
     m_pdfLayout = layout;
+    m_compareButton->setVisible(!layout.pageMillimeters.isEmpty());
+    if (switchMode)
+        m_compareButton->setChecked(false);
+    m_splitDragging = false;
+    m_splitHovered = false;
+    retranslate();
+    if (m_fit || switchMode)
+        fitImage();
+    else
+        scheduleDetails();
     update();
 }
 void ScreenshotSavePreviewCanvas::setOutput(QImage image, QSize pixels, DetailRenderer renderer) {
@@ -99,22 +121,72 @@ void ScreenshotSavePreviewCanvas::setOutput(QImage image, QSize pixels, DetailRe
     m_output = std::move(image);
     m_outputRenderer = std::move(renderer);
     m_outputDetail = {};
-    scheduleDetails();
+    if (m_fit && !m_pdfLayout.pageMillimeters.isEmpty())
+        fitImage();
+    else
+        scheduleDetails();
     update();
 }
 
+bool ScreenshotSavePreviewCanvas::comparing() const {
+    return m_pdfLayout.pageMillimeters.isEmpty() || m_compareButton->isChecked();
+}
+
+QRectF ScreenshotSavePreviewCanvas::previewViewport() const {
+    // The PDF toolbar occupies fixed screen space. Only user panning scales with zoom.
+    const int toolbarHeight =
+        m_pdfLayout.pageMillimeters.isEmpty() ? 0 : m_toolbar->sizeHint().height();
+    return QRectF(rect()).adjusted(kPreviewPadding, kPreviewPadding, -kPreviewPadding,
+                                   -kPreviewPadding - toolbarHeight);
+}
+
+// A zoom of 100% maps one output pixel to one logical pixel. The page and its
+// image always use the same scale, including when the aspect lock is open.
+qreal ScreenshotSavePreviewCanvas::pageScale() const {
+    const auto pixels = m_outputPixels.isEmpty() ? m_sourcePixels : m_outputPixels;
+    return pixels.width() / m_pdfLayout.imageMillimeters.width();
+}
+
+qreal ScreenshotSavePreviewCanvas::fitZoom() const {
+    const auto viewport = previewViewport();
+    const bool raster = m_pdfLayout.pageMillimeters.isEmpty();
+    const auto size = raster ? QSizeF(m_sourcePixels) : m_pdfLayout.pageMillimeters * pageScale();
+    const auto scale = qMin(qMax(1.0, viewport.width()) / size.width(),
+                            qMax(1.0, viewport.height()) / size.height());
+    return raster ? qMin(1.0, scale) : scale;
+}
+
+QRectF ScreenshotSavePreviewCanvas::pageBounds() const {
+    if (m_pdfLayout.pageMillimeters.isEmpty())
+        return {};
+    const auto size = m_pdfLayout.pageMillimeters * (pageScale() * m_zoom);
+    QRectF page(QPointF{}, size);
+    page.moveCenter(previewViewport().center() + m_pan);
+    return page;
+}
+
+QRectF ScreenshotSavePreviewCanvas::sourceBounds() const {
+    const auto bounds = imageBounds();
+    return m_pdfLayout.pageMillimeters.isEmpty() ? bounds
+                                                 : snow_shot::pdf::fitImage(m_sourcePixels, bounds);
+}
+
 QRectF ScreenshotSavePreviewCanvas::imageBounds() const {
+    if (!m_pdfLayout.pageMillimeters.isEmpty()) {
+        const auto scale = pageScale() * m_zoom;
+        return {pageBounds().topLeft() + m_pdfLayout.imageMillimeters.topLeft() * scale,
+                m_pdfLayout.imageMillimeters.size() * scale};
+    }
     const QSizeF dimensions = QSizeF(m_sourcePixels) * m_zoom;
-    const QPointF center = QRectF(rect()).center() + m_pan;
+    const QPointF center = previewViewport().center() + m_pan;
     return {center.x() - dimensions.width() / 2, center.y() - dimensions.height() / 2,
             dimensions.width(), dimensions.height()};
 }
-QRect ScreenshotSavePreviewCanvas::detailRequest(const QImage& preview, QSize pixels,
-                                                 const DetailRenderer& renderer,
+QRect ScreenshotSavePreviewCanvas::detailRequest(const QRectF& bounds, const QImage& preview,
+                                                 QSize pixels, const DetailRenderer& renderer,
                                                  const Detail& detail) const {
     if (!renderer || pixels.isEmpty() || preview.isNull())
         return {};
-    const QRectF bounds = imageBounds();
     if (bounds.isEmpty() ||
         (preview.width() >= qMin(qreal(pixels.width()), bounds.width() * devicePixelRatioF()) &&
          preview.height() >= qMin(qreal(pixels.height()), bounds.height() * devicePixelRatioF())))
@@ -148,9 +220,11 @@ void ScreenshotSavePreviewCanvas::scheduleDetails() {
         m_detailTimer.start();
 }
 void ScreenshotSavePreviewCanvas::requestDetails() {
-    const QRect original =
-        detailRequest(m_original, m_sourcePixels, m_sourceRenderer, m_sourceDetail);
-    const QRect output = detailRequest(m_output, m_outputPixels, m_outputRenderer, m_outputDetail);
+    const QRect original = comparing() ? detailRequest(sourceBounds(), m_original, m_sourcePixels,
+                                                       m_sourceRenderer, m_sourceDetail)
+                                       : QRect{};
+    const QRect output =
+        detailRequest(imageBounds(), m_output, m_outputPixels, m_outputRenderer, m_outputDetail);
     if (original.isEmpty() && output.isEmpty())
         return;
     struct Result {
@@ -205,8 +279,7 @@ void ScreenshotSavePreviewCanvas::fitImage(bool showZoomReadout) {
         return;
     m_fit = true;
     m_pan = {};
-    m_zoom = std::min({1.0, double(std::max(1, width() - 40)) / m_sourcePixels.width(),
-                       double(std::max(1, height() - 40)) / m_sourcePixels.height()});
+    m_zoom = fitZoom();
     updateReadout(showZoomReadout);
     scheduleDetails();
     update();
@@ -242,41 +315,41 @@ void ScreenshotSavePreviewCanvas::paintEvent(QPaintEvent*) {
     if (m_sourcePixels.isEmpty() || m_original.isNull())
         return;
     const QRectF bounds = imageBounds();
-    const auto drawDetail = [&](const Detail& detail, QSize pixels, QRectF paper = {}) {
+    const auto drawDetail = [&](const QRectF& area, const Detail& detail, QSize pixels,
+                                QRectF paper = {}) {
         if (detail.image.isNull() || pixels.isEmpty())
             return;
-        const QRectF detailBounds(bounds.x() + detail.region.x() * bounds.width() / pixels.width(),
-                                  bounds.y() +
-                                      detail.region.y() * bounds.height() / pixels.height(),
-                                  detail.region.width() * bounds.width() / pixels.width(),
-                                  detail.region.height() * bounds.height() / pixels.height());
+        const QRectF detailBounds(area.x() + detail.region.x() * area.width() / pixels.width(),
+                                  area.y() + detail.region.y() * area.height() / pixels.height(),
+                                  detail.region.width() * area.width() / pixels.width(),
+                                  detail.region.height() * area.height() / pixels.height());
         // Detail replaces the preview, so restore its backing before compositing alpha once.
         drawBacking(detailBounds, paper);
         painter.drawImage(detailBounds, detail.image);
     };
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    const double split = m_split * width();
-    painter.save();
-    painter.setClipRect(QRectF(0, 0, split, height()));
-    painter.drawImage(bounds, m_original);
-    drawDetail(m_sourceDetail, m_sourcePixels);
-    painter.restore();
+    const double split = comparing() ? m_split * width() : 0;
+    if (comparing()) {
+        const auto original = sourceBounds();
+        painter.save();
+        painter.setClipRect(QRectF(0, 0, split, height()));
+        painter.drawImage(original, m_original);
+        drawDetail(original, m_sourceDetail, m_sourcePixels);
+        painter.restore();
+    }
     painter.save();
     painter.setClipRect(QRectF(split, 0, width() - split, height()));
-    QRectF pageBounds;
-    if (!m_pdfLayout.pagePoints.isEmpty() && !m_pdfLayout.imagePoints.isEmpty()) {
-        // Map paper into the shared image bounds; paper never owns the comparison viewport.
-        const double scaleX = bounds.width() / m_pdfLayout.imagePoints.width();
-        const double scaleY = bounds.height() / m_pdfLayout.imagePoints.height();
-        pageBounds = QRectF(bounds.topLeft() - QPointF(m_pdfLayout.imagePoints.x() * scaleX,
-                                                       m_pdfLayout.imagePoints.y() * scaleY),
-                            QSizeF(m_pdfLayout.pagePoints.width() * scaleX,
-                                   m_pdfLayout.pagePoints.height() * scaleY));
-        painter.fillRect(pageBounds, Qt::white);
+    const auto sheet = pageBounds();
+    if (!sheet.isEmpty()) {
+        painter.setPen(QPen(theme.colorBorder, 0));
+        painter.drawRect(sheet.adjusted(-0.5, -0.5, 0.5, 0.5));
+        painter.fillRect(sheet, Qt::white);
     }
     painter.drawImage(bounds, m_output.isNull() ? m_original : m_output);
-    drawDetail(m_outputDetail, m_outputPixels, pageBounds);
+    drawDetail(bounds, m_outputDetail, m_outputPixels, sheet);
     painter.restore();
+    if (!comparing())
+        return;
 
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
@@ -366,10 +439,12 @@ void ScreenshotSavePreviewCanvas::mouseDoubleClickEvent(QMouseEvent*) {
     fitImage(true);
 }
 void ScreenshotSavePreviewCanvas::zoomAt(double value, QPointF position) {
-    const double zoom = std::clamp(value, 0.001, 8.0);
+    // Include the whole sheet even for unusually large or tiny output images.
+    const auto fit = m_pdfLayout.pageMillimeters.isEmpty() ? 1.0 : fitZoom();
+    const double zoom = std::clamp(value, qMin(0.001, fit), qMax(8.0, fit * 2));
     if (m_sourcePixels.isEmpty() || qFuzzyCompare(zoom, m_zoom))
         return;
-    const QPointF offset = position - QRectF(rect()).center();
+    const QPointF offset = position - previewViewport().center();
     m_pan = offset - (offset - m_pan) * (zoom / m_zoom);
     m_zoom = zoom;
     m_fit = false;
@@ -378,6 +453,8 @@ void ScreenshotSavePreviewCanvas::zoomAt(double value, QPointF position) {
     update();
 }
 bool ScreenshotSavePreviewCanvas::splitHandleContains(QPointF position) const {
+    if (!comparing())
+        return false;
     const QPointF delta = position - QPointF(width() * m_split, height() / 2.0);
     return std::abs(delta.x()) <= kSplitHitHalfWidth ||
            delta.x() * delta.x() + delta.y() * delta.y() <=
@@ -393,16 +470,16 @@ void ScreenshotSavePreviewCanvas::wheelEvent(QWheelEvent* event) {
 }
 void ScreenshotSavePreviewCanvas::keyPressEvent(QKeyEvent* event) {
     const auto key = snow_shot::shortcuts::commandKey(*event);
-    if (key == Qt::Key_Left)
+    if (comparing() && key == Qt::Key_Left)
         setSplitRatio(m_split - 0.02);
-    else if (key == Qt::Key_Right)
+    else if (comparing() && key == Qt::Key_Right)
         setSplitRatio(m_split + 0.02);
     else if (key == Qt::Key_Home)
         fitImage(true);
     else if (key == Qt::Key_Plus || key == Qt::Key_Equal)
-        zoomAt(m_zoom * 1.15, QRectF(rect()).center());
+        zoomAt(m_zoom * 1.15, previewViewport().center());
     else if (key == Qt::Key_Minus)
-        zoomAt(m_zoom / 1.15, QRectF(rect()).center());
+        zoomAt(m_zoom / 1.15, previewViewport().center());
     else
         QWidget::keyPressEvent(event);
 }
@@ -412,8 +489,11 @@ void ScreenshotSavePreviewCanvas::changeEvent(QEvent* event) {
     QWidget::changeEvent(event);
 }
 void ScreenshotSavePreviewCanvas::retranslate() {
-    setAccessibleName(tr("Export comparison preview"));
-    m_fitButton->setToolTip(tr("Fit image to window"));
+    const bool pdf = !m_pdfLayout.pageMillimeters.isEmpty();
+    setAccessibleName(pdf ? tr("PDF page preview") : tr("Export comparison preview"));
+    m_compareButton->setToolTip(tr("Compare with original"));
+    m_compareButton->setAccessibleName(m_compareButton->toolTip());
+    m_fitButton->setToolTip(pdf ? tr("Fit page to window") : tr("Fit image to window"));
     m_fitButton->setAccessibleName(m_fitButton->toolTip());
     m_actualSizeButton->setToolTip(tr("View at actual size (100%)"));
     m_actualSizeButton->setAccessibleName(m_actualSizeButton->toolTip());

@@ -725,6 +725,18 @@ snow_shot_source_requires(icons SOURCES
     src/presentation/overlay/screenshotoverlaywindow.cpp
     src/presentation/recording/screenrecordingareawindow.cpp)
 
+add_library(snow_shot_pdf_page_editor STATIC
+    include/snow_shot/presentation/components/pdfpageeditor.h
+    include/snow_shot/presentation/pdfpaperlabels.h
+    src/presentation/components/pdfpageeditor.cpp)
+target_include_directories(snow_shot_pdf_page_editor PUBLIC include)
+target_link_libraries(snow_shot_pdf_page_editor PUBLIC Qt6::Widgets PRIVATE adqt::widgets)
+snow_shot_register_source_capability(pdf_page_editor
+    FULL_TARGET snow_shot_pdf_page_editor MINI_TARGET snow_shot_pdf_page_editor)
+snow_shot_source_requires(pdf_page_editor SOURCES
+    src/presentation/collage/collagepdfsettingswidget.cpp
+    src/presentation/services/imageexporteditor.cpp)
+
 add_library(snow_shot_wheel_cursor STATIC
     src/presentation/core/wheeladjustmentcursor.cpp
     include/snow_shot/presentation/wheeladjustmentcursor.h)
@@ -7267,7 +7279,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     if(WIN32)
-        set_property(TEST snow-shot-image-compression-tests APPEND PROPERTY
+        set_property(TEST snow-shot-image-compression-tests snow-shot-pdf-dialog-tests APPEND PROPERTY
             ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
     endif()
     add_test(NAME snow-shot-export-dialog-workflow-tests

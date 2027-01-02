@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_STORAGE_SETTINGSADAPTERS_H
 #define SNOW_SHOT_STORAGE_SETTINGSADAPTERS_H
 
+#include "snow_shot/pdfpage.h"
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/storage/screenshottoolbarlayout.h"
 #include "snow_shot/app/edition.h"
@@ -251,7 +252,10 @@ class ScreenshotSettings final {
     [[nodiscard]] QVector<ScreenshotSavePathShortcut> savePathShortcuts() const;
     bool setSavePathShortcuts(const QVector<ScreenshotSavePathShortcut>& shortcuts) const;
     [[nodiscard]] QString pdfPageSize() const;
-    bool setPdfPageSize(const QString& pageSize) const;
+    bool setPdfPageSize(const QString& size) const;
+    [[nodiscard]] QString pdfOrientation() const;
+    bool setPdfOrientation(const QString& orientation) const;
+    [[nodiscard]] pdf::PageSettings pdfPage() const;
     [[nodiscard]] QString imageFormat() const;
     bool setImageFormat(const QString& format) const;
     [[nodiscard]] QString compressionLevel() const;

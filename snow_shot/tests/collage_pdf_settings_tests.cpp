@@ -106,8 +106,8 @@ bool uniformMargins(const ImageStitchingPdfSettings& settings, qreal value) {
     const auto equal = [value](qreal margin) {
         return margin == value || (std::isnan(margin) && std::isnan(value));
     };
-    return equal(settings.marginTopMm) && equal(settings.marginBottomMm) &&
-           equal(settings.marginLeftMm) && equal(settings.marginRightMm);
+    return equal(settings.page.margins.top()) && equal(settings.page.margins.bottom()) &&
+           equal(settings.page.margins.left()) && equal(settings.page.margins.right());
 }
 
 void validSettingsUpdateAndValidation() {
@@ -116,27 +116,28 @@ void validSettingsUpdateAndValidation() {
     widget.resize(360, 850);
     widget.show();
     refresh();
-    auto* paper = control<AdSelect>(widget, "collagePdfPaperSize");
-    auto* orientation = control<AdSegmented>(widget, "collagePdfOrientation");
+    auto* paper = control<AdSelect>(widget, "pdfPaperSize");
+    auto* orientation = control<AdSegmented>(widget, "pdfOrientation");
     auto* exportMode = control<AdSegmented>(widget, "collagePdfExportMode");
     auto* quality = control<AdSlider>(widget, "collagePdfImageQuality");
-    auto* width = control<AdLineEdit>(widget, "collagePdfCustomWidth");
-    auto* height = control<AdLineEdit>(widget, "collagePdfCustomHeight");
-    auto* margin = control<AdLineEdit>(widget, "collagePdfMargin");
-    auto* custom = control<QWidget>(widget, "collagePdfCustomPaper");
+    auto* width = control<AdLineEdit>(widget, "pdfWidthMm");
+    auto* height = control<AdLineEdit>(widget, "pdfHeightMm");
+    auto* margin = control<AdLineEdit>(widget, "pdfMarginMm");
+    auto* custom = control<QWidget>(widget, "pdfCustomPaper");
     int marginInputs = 0;
     for (const auto* input : widget.findChildren<AdLineEdit*>()) {
-        if (input->objectName().startsWith(QStringLiteral("collagePdfMargin")))
+        if (input->objectName().startsWith(QStringLiteral("pdfMarginMm")))
             ++marginInputs;
     }
     require(marginInputs == 1 &&
                 margin->accessibleName() ==
-                    QCoreApplication::translate("ImageStitchingPdfSettingsWidget", "Page margin") &&
+                    QCoreApplication::translate("PdfPageEditor", "Page margin") &&
                 fieldFor(margin)->label() ==
-                    QCoreApplication::translate("ImageStitchingPdfSettingsWidget", "Page margin"),
+                    QCoreApplication::translate("PdfPageEditor", "Page margin"),
             "one singular, accessible Page margin field replaces the four directional inputs");
     require(!custom->isVisible() &&
-                paper->currentValue().toInt() == static_cast<int>(ImageStitchingPdfPaperSize::A4) &&
+                paper->currentValue().toString() ==
+                    snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::A4) &&
                 uniformMargins(document.pdfSettings(), 10),
             "A4 with one ten-millimeter margin is selected by default and custom dimensions stay "
             "hidden");
@@ -147,10 +148,10 @@ void validSettingsUpdateAndValidation() {
     QStringList fields;
     QObject::connect(&widget, &ImageStitchingPdfSettingsWidget::settingsEdited, &widget,
                      [&](const QString& field) { fields.append(field); });
-    paper->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::Custom));
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::Custom));
     width->setText(QStringLiteral("123.75"));
     height->setText(QStringLiteral("234.5"));
-    orientation->setCurrentValue(static_cast<int>(ImageStitchingPdfOrientation::Landscape));
+    orientation->setCurrentValue(static_cast<int>(snow_shot::pdf::Orientation::Landscape));
     int marginChanges = 0;
     const auto changed =
         QObject::connect(&document, &ImageStitchingDocument::changed, &document, [&] {
@@ -164,14 +165,15 @@ void validSettingsUpdateAndValidation() {
     exportMode->setCurrentValue(static_cast<int>(ImageStitchingPdfExportMode::PerPage));
     quality->setValue(0);
     const auto settings = document.pdfSettings();
-    require(custom->isVisible() && settings.customWidthMm == 123.75 &&
-                settings.customHeightMm == 234.5 && uniformMargins(settings, 4.125) &&
-                settings.orientation == ImageStitchingPdfOrientation::Landscape &&
-                settings.exportMode == ImageStitchingPdfExportMode::PerPage &&
-                settings.imageQuality == 0 && quality->value() == 0 &&
-                document.lastValidPdfSettings() == settings,
-            "valid decimal fields promptly update custom paper and one margin on every side");
-    const auto layout = calculateImageStitchingPdfPageLayout({12, 8}, settings);
+    require(
+        custom->isVisible() && settings.page.customMillimeters.width() == 234.5 &&
+            settings.page.customMillimeters.height() == 123.75 && uniformMargins(settings, 4.125) &&
+            settings.activePage().paperOrientation() == snow_shot::pdf::Orientation::Landscape &&
+            settings.exportMode == ImageStitchingPdfExportMode::PerPage &&
+            settings.imageQuality == 0 && quality->value() == 0 &&
+            document.lastValidPdfSettings() == settings,
+        "valid decimal fields promptly update custom paper and one margin on every side");
+    const auto layout = settings.activePage().layout({12, 8});
     require(layout.pageMillimeters == QSizeF(234.5, 123.75) &&
                 layout.contentMillimeters == QRectF(4.125, 4.125, 226.25, 115.5) &&
                 layout.imageMillimeters.center() == layout.contentMillimeters.center(),
@@ -185,20 +187,21 @@ void validSettingsUpdateAndValidation() {
                 !fields.contains(QStringLiteral("margin_bottom_mm")) &&
                 !fields.contains(QStringLiteral("margin_left_mm")) &&
                 !fields.contains(QStringLiteral("margin_right_mm")) &&
-                fields.contains(QStringLiteral("orientation")) &&
+                fields.contains(QStringLiteral("custom_size")) &&
                 fields.contains(QStringLiteral("export_mode")) &&
                 fields.count(QStringLiteral("image_quality")) == 1,
             "a uniform margin emits one persistence alias while other fields remain independent");
 
     width->setText(QStringLiteral("0"));
-    require(width->text() == QStringLiteral("0") && document.pdfSettings().customWidthMm == 0 &&
+    require(width->text() == QStringLiteral("0") &&
+                document.pdfSettings().page.customMillimeters.width() == 0 &&
                 width->status() == AdLineEdit::Status::Error &&
                 fieldFor(width)->validateStatus() == AdFormItem::ValidateStatus::Error &&
                 !fieldFor(width)->helpText().isEmpty() &&
                 !width->accessibleDescription().isEmpty() &&
                 document.lastValidPdfSettings() == settings,
             "invalid dimensions retain raw input with visible and accessible field validation");
-    width->setText(QStringLiteral("123.75"));
+    width->setText(QStringLiteral("234.5"));
     require(width->status() == AdLineEdit::Status::None && fieldFor(width)->helpText().isEmpty() &&
                 width->accessibleDescription().isEmpty(),
             "correcting a field clears its validation feedback");
@@ -229,7 +232,7 @@ void validSettingsUpdateAndValidation() {
                     .contains(QStringLiteral("margin_left_mm")),
             "the single margin also identifies an unusable content width");
     margin->setText(QStringLiteral("0"));
-    const auto borderless = calculateImageStitchingPdfPageLayout({12, 8}, document.pdfSettings());
+    const auto borderless = document.pdfSettings().activePage().layout({12, 8});
     require(
         uniformMargins(document.pdfSettings(), 0) && margin->status() == AdLineEdit::Status::None &&
             fieldFor(margin)->helpText().isEmpty() && margin->accessibleDescription().isEmpty() &&
@@ -245,20 +248,19 @@ void validSettingsUpdateAndValidation() {
 void imageSizeSelection() {
     ImageStitchingDocument document;
     auto settings = document.pdfSettings();
-    settings.orientation = ImageStitchingPdfOrientation::Landscape;
-    settings.marginTopMm = settings.marginBottomMm = settings.marginLeftMm =
-        settings.marginRightMm = 12.5;
+    settings.page.orientation = snow_shot::pdf::Orientation::Landscape;
+    settings.page.margins = snow_shot::pdf::uniformMargins(12.5);
     document.setPdfSettings(settings);
     ImageStitchingPdfSettingsWidget widget(&document);
     widget.resize(360, 850);
     widget.show();
     refresh();
-    auto* paper = control<AdSelect>(widget, "collagePdfPaperSize");
-    auto* orientation = control<AdSegmented>(widget, "collagePdfOrientation");
-    auto* margin = control<AdLineEdit>(widget, "collagePdfMargin");
-    auto* custom = control<QWidget>(widget, "collagePdfCustomPaper");
-    paper->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::ImageSize));
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
+    auto* paper = control<AdSelect>(widget, "pdfPaperSize");
+    auto* orientation = control<AdSegmented>(widget, "pdfOrientation");
+    auto* margin = control<AdLineEdit>(widget, "pdfMarginMm");
+    auto* custom = control<QWidget>(widget, "pdfCustomPaper");
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::ImageSize));
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
     require(paper->currentText() == QStringLiteral("Image size") &&
                 document.pdfSettings() == settings && !custom->isVisible() &&
                 !orientation->isVisible() && !margin->isVisible(),
@@ -288,11 +290,11 @@ void imageSizeSelection() {
         require(!margin->isVisible(), "retranslating image size keeps the paper margin hidden");
         QApplication::removeTranslator(&translator);
     }
-    paper->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::A4));
-    settings.paperSize = ImageStitchingPdfPaperSize::A4;
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::A4));
+    settings.page.paperSize = snow_shot::pdf::PaperSize::A4;
     require(document.pdfSettings() == settings && orientation->isVisible() && margin->isVisible() &&
                 orientation->currentValue().toInt() ==
-                    static_cast<int>(ImageStitchingPdfOrientation::Landscape) &&
+                    static_cast<int>(snow_shot::pdf::Orientation::Landscape) &&
                 margin->text() == QStringLiteral("12.5"),
             "returning to a paper size restores the saved orientation and margin controls");
 }
@@ -300,15 +302,16 @@ void imageSizeSelection() {
 void customPaperSpacing() {
     ImageStitchingDocument document;
     auto settings = document.pdfSettings();
-    settings.paperSize = ImageStitchingPdfPaperSize::Custom;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::Custom;
+    settings.templatePaperSize = snow_shot::pdf::PaperSize::Custom;
     document.setPdfSettings(settings);
     ImageStitchingPdfSettingsWidget widget(&document);
     widget.resize(360, widget.sizeHint().height());
     widget.show();
     refresh();
-    auto* width = control<AdLineEdit>(widget, "collagePdfCustomWidth");
-    auto* height = control<AdLineEdit>(widget, "collagePdfCustomHeight");
-    auto* margin = control<AdLineEdit>(widget, "collagePdfMargin");
+    auto* width = control<AdLineEdit>(widget, "pdfWidthMm");
+    auto* height = control<AdLineEdit>(widget, "pdfHeightMm");
+    auto* margin = control<AdLineEdit>(widget, "pdfMarginMm");
     auto* exportMode = control<AdSegmented>(widget, "collagePdfExportMode");
     const auto top = [&widget](QWidget* controlWidget) {
         return controlWidget->mapTo(&widget, QPoint{}).y();
@@ -358,10 +361,10 @@ void templateSettingsAndImageSize() {
     refresh();
     auto* method = control<AdSegmented>(widget, "collagePdfStitchingMethod");
     auto* templates = control<QWidget>(widget, "collagePdfTemplates");
-    auto* margin = control<AdLineEdit>(widget, "collagePdfMargin");
+    auto* margin = control<AdLineEdit>(widget, "pdfMarginMm");
     auto* spacing = control<AdLineEdit>(widget, "collagePdfImageSpacing");
-    auto* orientation = control<AdSegmented>(widget, "collagePdfOrientation");
-    auto* paper = control<AdSelect>(widget, "collagePdfPaperSize");
+    auto* orientation = control<AdSegmented>(widget, "pdfOrientation");
+    auto* paper = control<AdSelect>(widget, "pdfPaperSize");
     require(document.pdfSettings().stitchingMethod == ImageStitchingPdfStitchingMethod::PageBased &&
                 document.pdfSettings().templateType == ImageStitchingPdfTemplateType::TwoImages &&
                 document.pdfSettings().imageSpacingMm == 5 && !templates->isVisible() &&
@@ -370,6 +373,7 @@ void templateSettingsAndImageSize() {
     QStringList edits;
     QObject::connect(&widget, &ImageStitchingPdfSettingsWidget::settingsEdited, &widget,
                      [&](const QString& field) { edits.append(field); });
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::ImageSize));
     method->setCurrentValue(static_cast<int>(ImageStitchingPdfStitchingMethod::TemplateBased));
     control<AdButton>(widget, "collagePdfTemplateFiveImages")->click();
     spacing->setText(QStringLiteral("6.125"));
@@ -389,18 +393,20 @@ void templateSettingsAndImageSize() {
             edits.contains(QStringLiteral("template_type")) &&
             edits.contains(QStringLiteral("image_spacing_mm")),
         "all nine templates are accessible and fractional millimeter spacing sits beside margin");
-    paper->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::ImageSize));
-    orientation->setCurrentValue(static_cast<int>(ImageStitchingPdfOrientation::Landscape));
+    require(paper->options().size() == 7 &&
+                paper->currentValue().toString() ==
+                    snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::A4),
+            "template mode shows its real paper and omits image size");
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::A3));
+    orientation->setCurrentValue(static_cast<int>(snow_shot::pdf::Orientation::Landscape));
     refresh();
     const auto layout =
         calculateImageStitchingPdfComposedPage(document.items(), document.pdfSettings(), 0);
-    require(document.pdfSettings().paperSize == ImageStitchingPdfPaperSize::ImageSize &&
-                paper->currentValue().toInt() ==
-                    static_cast<int>(ImageStitchingPdfPaperSize::ImageSize) &&
+    require(document.pdfSettings().page.paperSize == snow_shot::pdf::PaperSize::ImageSize &&
+                document.pdfSettings().templatePaperSize == snow_shot::pdf::PaperSize::A3 &&
                 orientation->isVisible() && margin->isVisible() && spacing->isVisible() &&
-                layout.isValid() && layout.pageMillimeters == QSizeF(297, 210),
-            "template Image Size stays selected while A4 orientation, margins and spacing remain "
-            "active");
+                layout.isValid() && layout.pageMillimeters == QSizeF(420, 297),
+            "template paper and page-based image size are remembered independently");
     const auto valid = document.lastValidPdfSettings();
     spacing->setText(QStringLiteral("unfinished"));
     require(spacing->text() == QStringLiteral("unfinished") &&
@@ -437,11 +443,11 @@ void invalidSelectionsHaveFieldErrors() {
                     field->helpText().isEmpty(),
                 "correcting a selection clears its field error");
     };
-    invalid("collagePdfPaperSize", [](ImageStitchingPdfSettings& settings) {
-        settings.paperSize = static_cast<ImageStitchingPdfPaperSize>(-1);
+    invalid("pdfPaperSize", [](ImageStitchingPdfSettings& settings) {
+        settings.page.paperSize = static_cast<snow_shot::pdf::PaperSize>(-1);
     });
-    invalid("collagePdfOrientation", [](ImageStitchingPdfSettings& settings) {
-        settings.orientation = static_cast<ImageStitchingPdfOrientation>(-1);
+    invalid("pdfOrientation", [](ImageStitchingPdfSettings& settings) {
+        settings.page.orientation = static_cast<snow_shot::pdf::Orientation>(-1);
     });
     invalid("collagePdfExportMode", [](ImageStitchingPdfSettings& settings) {
         settings.exportMode = static_cast<ImageStitchingPdfExportMode>(-1);
@@ -454,11 +460,11 @@ void rawInvalidDraftSurvivesRefresh() {
     editor.resize(1200, 800);
     editor.show();
     auto* output = control<AdSegmented>(editor, "collageImageType");
-    auto* paper = control<AdSelect>(editor, "collagePdfPaperSize");
-    auto* width = control<AdLineEdit>(editor, "collagePdfCustomWidth");
-    auto* margin = control<AdLineEdit>(editor, "collagePdfMargin");
+    auto* paper = control<AdSelect>(editor, "pdfPaperSize");
+    auto* width = control<AdLineEdit>(editor, "pdfWidthMm");
+    auto* margin = control<AdLineEdit>(editor, "pdfMarginMm");
     output->setCurrentValue(QStringLiteral("pdf"));
-    paper->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::Custom));
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::Custom));
     document.append(image(), QStringLiteral("original"));
     width->setText(QStringLiteral("not-a-number"));
     const auto valid = document.lastValidPdfSettings();
@@ -472,7 +478,7 @@ void rawInvalidDraftSurvivesRefresh() {
         QEvent languageChange(QEvent::LanguageChange);
         QApplication::sendEvent(&editor, &languageChange);
         require(width->text() == QStringLiteral("not-a-number") && margin->text() == draft &&
-                    std::isnan(document.pdfSettings().customWidthMm) &&
+                    std::isnan(document.pdfSettings().page.customMillimeters.width()) &&
                     uniformMargins(document.pdfSettings(), value) &&
                     document.lastValidPdfSettings() == valid,
                 "mode and language refreshes preserve the exact shared margin draft and last valid "
@@ -482,12 +488,13 @@ void rawInvalidDraftSurvivesRefresh() {
                 "clearing images preserves incomplete paper input and the shared margin draft");
     }
     width->clear();
-    require(width->text().isEmpty() && std::isnan(document.pdfSettings().customWidthMm),
+    require(width->text().isEmpty() &&
+                std::isnan(document.pdfSettings().page.customMillimeters.width()),
             "empty dimensions remain incomplete instead of clamping to a minimum");
-    paper->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::A4));
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::A4));
     require(width->text().isEmpty(),
             "switching to a standard paper retains the hidden custom draft");
-    paper->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::Custom));
+    paper->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::Custom));
     require(width->text().isEmpty() && width->status() == AdLineEdit::Status::Error,
             "returning to custom paper restores validation of the incomplete custom draft");
     width->setText(QStringLiteral("100.25"));
@@ -573,7 +580,7 @@ void sidebarModesAndSelectedTransforms() {
     for (const auto* name : transforms)
         require(!control<AdButton>(editor, name)->isEnabled(),
                 "export locks selected-page transformations");
-    require(!output->isEnabled() && !control<AdLineEdit>(editor, "collagePdfMargin")->isEnabled(),
+    require(!output->isEnabled() && !control<AdLineEdit>(editor, "pdfMarginMm")->isEnabled(),
             "export locks both output mode and PDF form edits");
     editor.setExportBusy(false);
     require(toolbar->isVisible(), "the selected-page toolbar remains available after export");
@@ -611,22 +618,22 @@ void fieldEditsMergeAndRetranslate() {
     };
     connectStore(firstEditor, first);
     connectStore(secondEditor, second);
-    control<AdSelect>(firstEditor, "collagePdfPaperSize")
-        ->setCurrentValue(static_cast<int>(ImageStitchingPdfPaperSize::Custom));
-    control<AdLineEdit>(firstEditor, "collagePdfCustomWidth")->setText(QStringLiteral("180.5"));
-    control<AdLineEdit>(firstEditor, "collagePdfCustomHeight")->setText(QStringLiteral("260.25"));
-    control<AdLineEdit>(firstEditor, "collagePdfMargin")->setText(QStringLiteral("12.5"));
-    control<AdLineEdit>(secondEditor, "collagePdfMargin")->setText(QStringLiteral("20.25"));
+    control<AdSelect>(firstEditor, "pdfPaperSize")
+        ->setCurrentValue(snow_shot::pdf::paperKey(snow_shot::pdf::PaperSize::Custom));
+    control<AdLineEdit>(firstEditor, "pdfWidthMm")->setText(QStringLiteral("180.5"));
+    control<AdLineEdit>(firstEditor, "pdfHeightMm")->setText(QStringLiteral("260.25"));
+    control<AdLineEdit>(firstEditor, "pdfMarginMm")->setText(QStringLiteral("12.5"));
+    control<AdLineEdit>(secondEditor, "pdfMarginMm")->setText(QStringLiteral("20.25"));
     const auto merged = store.readPdf();
     require(uniformMargins(first.pdfSettings(), 12.5) &&
                 uniformMargins(second.pdfSettings(), 20.25) &&
-                second.pdfSettings().paperSize == ImageStitchingPdfPaperSize::A4 &&
-                merged.paperSize == ImageStitchingPdfPaperSize::Custom &&
-                merged.customWidthMm == 180.5 && merged.customHeightMm == 260.25 &&
-                uniformMargins(merged, 20.25),
+                second.pdfSettings().page.paperSize == snow_shot::pdf::PaperSize::A4 &&
+                merged.page.paperSize == snow_shot::pdf::PaperSize::Custom &&
+                merged.page.customMillimeters.width() == 180.5 &&
+                merged.page.customMillimeters.height() == 260.25 && uniformMargins(merged, 20.25),
             "one window's latest uniform margin merges without overwriting another window's paper "
             "dimensions");
-    auto* margin = control<AdLineEdit>(firstEditor, "collagePdfMargin");
+    auto* margin = control<AdLineEdit>(firstEditor, "pdfMarginMm");
     auto* quality = control<AdSlider>(firstEditor, "collagePdfImageQuality");
     margin->setText(QStringLiteral("-2.25"));
     const auto persisted = store.readPdf();
@@ -637,8 +644,7 @@ void fieldEditsMergeAndRetranslate() {
                 "load every supported PDF settings translation catalog");
         QApplication::installTranslator(&translator);
         refresh();
-        const auto label =
-            QCoreApplication::translate("ImageStitchingPdfSettingsWidget", "Page margin");
+        const auto label = QCoreApplication::translate("PdfPageEditor", "Page margin");
         const auto qualityLabel =
             QCoreApplication::translate("ScreenshotSaveAsFileDialog", "Quality");
         const auto marks = quality->marks();
@@ -653,7 +659,7 @@ void fieldEditsMergeAndRetranslate() {
                     margin->status() == AdLineEdit::Status::Error &&
                     margin->accessibleName() == label && fieldFor(margin)->label() == label &&
                     fieldFor(margin)->helpText() ==
-                        QCoreApplication::translate("ImageStitchingDocument",
+                        QCoreApplication::translate("PdfPageEditor",
                                                     "Enter a nonnegative page margin") &&
                     store.readPdf() == persisted,
                 "language changes retranslate the singular margin and errors without losing drafts "

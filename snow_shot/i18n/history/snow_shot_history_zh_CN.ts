@@ -574,28 +574,12 @@
             <translation>请输入非负的图像间距</translation>
         </message>
         <message>
-            <source>Enter a nonnegative page margin</source>
-            <translation>请输入非负的页边距</translation>
-        </message>
-        <message>
-            <source>Enter a positive paper dimension</source>
-            <translation>请输入正数的纸张尺寸</translation>
-        </message>
-        <message>
             <source>Enter an image quality from 0% to 100%</source>
             <translation>请输入 0% 至 100% 之间的图像质量</translation>
         </message>
         <message>
             <source>Image stitching requires too much temporary memory. Try fewer images or smaller image sizes</source>
             <translation>此图像拼接需要过多临时内存。请减少图像数量或使用较小的图像</translation>
-        </message>
-        <message>
-            <source>Select a paper orientation</source>
-            <translation>请选择纸张方向</translation>
-        </message>
-        <message>
-            <source>Select a paper size</source>
-            <translation>请选择纸张大小</translation>
         </message>
         <message>
             <source>Select a stitching method</source>
@@ -624,14 +608,6 @@
         <message>
             <source>The image stitching layout settings are invalid</source>
             <translation>图像拼接布局设置无效</translation>
-        </message>
-        <message>
-            <source>The margins must leave a usable content area</source>
-            <translation>页边距必须留出可用的内容区域</translation>
-        </message>
-        <message>
-            <source>The paper dimension exceeds the PDF size limit</source>
-            <translation>纸张尺寸超过了 PDF 大小限制</translation>
         </message>
         <message>
             <source>The stitched image could not be prepared for export</source>
@@ -1074,40 +1050,8 @@
     <context>
         <name>ImageStitchingPdfSettingsWidget</name>
         <message>
-            <source>A3</source>
-            <translation>A3</translation>
-        </message>
-        <message>
-            <source>A4</source>
-            <translation>A4</translation>
-        </message>
-        <message>
-            <source>A5</source>
-            <translation>A5</translation>
-        </message>
-        <message>
-            <source>B5</source>
-            <translation>B5</translation>
-        </message>
-        <message>
             <source>Combined export</source>
             <translation>合并导出</translation>
-        </message>
-        <message>
-            <source>Custom</source>
-            <translation>自定义</translation>
-        </message>
-        <message>
-            <source>Custom paper</source>
-            <translation>自定义纸张</translation>
-        </message>
-        <message>
-            <source>Custom paper height</source>
-            <translation>自定义纸张高度</translation>
-        </message>
-        <message>
-            <source>Custom paper width</source>
-            <translation>自定义纸张宽度</translation>
         </message>
         <message>
             <source>Eight images</source>
@@ -1126,60 +1070,24 @@
             <translation>四张图像</translation>
         </message>
         <message>
-            <source>Height</source>
-            <translation>高度</translation>
-        </message>
-        <message>
             <source>ID card</source>
             <translation>身份证</translation>
-        </message>
-        <message>
-            <source>Image size</source>
-            <translation>图像大小</translation>
         </message>
         <message>
             <source>Image spacing</source>
             <translation>图像间距</translation>
         </message>
         <message>
-            <source>Landscape</source>
-            <translation>横向</translation>
-        </message>
-        <message>
-            <source>Legal</source>
-            <translation>Legal</translation>
-        </message>
-        <message>
-            <source>Letter</source>
-            <translation>Letter</translation>
-        </message>
-        <message>
             <source>Nine images</source>
             <translation>九张图像</translation>
-        </message>
-        <message>
-            <source>Page margin</source>
-            <translation>页边距</translation>
         </message>
         <message>
             <source>Page-based stitching</source>
             <translation>分页拼接</translation>
         </message>
         <message>
-            <source>Paper orientation</source>
-            <translation>纸张方向</translation>
-        </message>
-        <message>
-            <source>Paper size</source>
-            <translation>纸张大小</translation>
-        </message>
-        <message>
             <source>Per-page export</source>
             <translation>逐页导出</translation>
-        </message>
-        <message>
-            <source>Portrait</source>
-            <translation>纵向</translation>
         </message>
         <message>
             <source>Seven images</source>
@@ -1208,10 +1116,6 @@
         <message>
             <source>Two images</source>
             <translation>两张图像</translation>
-        </message>
-        <message>
-            <source>Width</source>
-            <translation>宽度</translation>
         </message>
         <message>
             <source>mm</source>

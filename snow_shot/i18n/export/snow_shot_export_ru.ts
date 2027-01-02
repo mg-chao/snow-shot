@@ -96,6 +96,105 @@
         </message>
     </context>
     <context>
+        <name>PdfPageEditor</name>
+        <message>
+            <source>A3</source>
+            <translation>A3</translation>
+        </message>
+        <message>
+            <source>A4</source>
+            <translation>A4</translation>
+        </message>
+        <message>
+            <source>A5</source>
+            <translation>A5</translation>
+        </message>
+        <message>
+            <source>B5</source>
+            <translation>B5</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>Другой</translation>
+        </message>
+        <message>
+            <source>Custom paper height</source>
+            <translation>Нестандартная высота бумаги</translation>
+        </message>
+        <message>
+            <source>Custom paper width</source>
+            <translation>Нестандартная ширина бумаги</translation>
+        </message>
+        <message>
+            <source>Enter a nonnegative page margin</source>
+            <translation>Введите неотрицательное поле страницы</translation>
+        </message>
+        <message>
+            <source>Enter a positive paper dimension</source>
+            <translation>Введите положительный размер бумаги</translation>
+        </message>
+        <message>
+            <source>Height</source>
+            <translation>Высота</translation>
+        </message>
+        <message>
+            <source>Image size</source>
+            <translation>Размер изображения</translation>
+        </message>
+        <message>
+            <source>Landscape</source>
+            <translation>Альбомная</translation>
+        </message>
+        <message>
+            <source>Legal</source>
+            <translation>Legal</translation>
+        </message>
+        <message>
+            <source>Letter</source>
+            <translation>Letter</translation>
+        </message>
+        <message>
+            <source>Page margin</source>
+            <translation>Поле страницы</translation>
+        </message>
+        <message>
+            <source>Paper orientation</source>
+            <translation>Ориентация бумаги</translation>
+        </message>
+        <message>
+            <source>Paper size</source>
+            <translation>Размер бумаги</translation>
+        </message>
+        <message>
+            <source>Portrait</source>
+            <translation>Книжная</translation>
+        </message>
+        <message>
+            <source>Select a paper orientation</source>
+            <translation>Выберите ориентацию бумаги</translation>
+        </message>
+        <message>
+            <source>Select a paper size</source>
+            <translation>Выберите размер бумаги</translation>
+        </message>
+        <message>
+            <source>The margins must leave a usable content area</source>
+            <translation>Поля должны оставлять достаточно места для содержимого</translation>
+        </message>
+        <message>
+            <source>The paper dimension exceeds the PDF size limit</source>
+            <translation>Размер бумаги превышает ограничение PDF</translation>
+        </message>
+        <message>
+            <source>Width</source>
+            <translation>Ширина</translation>
+        </message>
+        <message>
+            <source>mm</source>
+            <translation>мм</translation>
+        </message>
+    </context>
+    <context>
         <name>ScreenshotAirDropService</name>
         <message>
             <source>AirDrop is unavailable on this Mac</source>
@@ -494,6 +593,10 @@
             <translation>Отмена</translation>
         </message>
         <message>
+            <source>Check the PDF page dimensions and margins</source>
+            <translation>Проверьте размер страницы и поля PDF</translation>
+        </message>
+        <message>
             <source>Compression level</source>
             <translation>Уровень сжатия</translation>
         </message>
@@ -544,6 +647,10 @@
         <message>
             <source>Image format</source>
             <translation>Формат изображения</translation>
+        </message>
+        <message>
+            <source>Image size</source>
+            <translation>Размер изображения</translation>
         </message>
         <message>
             <source>JPEG</source>
@@ -737,12 +844,24 @@
     <context>
         <name>ScreenshotSavePreviewCanvas</name>
         <message>
+            <source>Compare with original</source>
+            <translation>Сравнить с оригиналом</translation>
+        </message>
+        <message>
             <source>Export comparison preview</source>
             <translation>Предпросмотр сравнения при экспорте</translation>
         </message>
         <message>
             <source>Fit image to window</source>
             <translation>Вписать изображение в окно</translation>
+        </message>
+        <message>
+            <source>Fit page to window</source>
+            <translation>Вписать страницу в окно</translation>
+        </message>
+        <message>
+            <source>PDF page preview</source>
+            <translation>Предпросмотр страницы PDF</translation>
         </message>
         <message>
             <source>View at actual size (100%)</source>

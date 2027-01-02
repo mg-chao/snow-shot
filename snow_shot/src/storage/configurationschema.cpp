@@ -1,3 +1,4 @@
+#include "snow_shot/pdfpage.h"
 #include "snow_shot/microphonenoisereduction.h"
 #include "snow_shot/globalmouseactivationkeys.h"
 #include "snow_shot/image/screenshotselectioneffect.h"
@@ -259,7 +260,7 @@ constexpr SchemaAllowedValues kFloatingToolbarDropBehaviorValues = {
 constexpr SchemaString kRadialMenuButtonSizes[] = {u"small", u"medium", u"large"};
 constexpr SchemaAllowedValues kRadialMenuButtonSizeValues = {kRadialMenuButtonSizes,
                                                              std::size(kRadialMenuButtonSizes)};
-constexpr int kConfigurationSchemaVersion = 14;
+constexpr int kConfigurationSchemaVersion = 15;
 constexpr ConfigurationIntegerRange kSchemaRange1{kConfigurationSchemaVersion,
                                                   kConfigurationSchemaVersion, 1};
 constexpr SchemaString kSchemaStrings4[] = {u"system", u"light", u"dark"};
@@ -702,17 +703,30 @@ constexpr SchemaString kSchemaStrings134[] = {u"two_images",   u"id_card",      
                                               u"four_images",  u"five_images",  u"six_images",
                                               u"seven_images", u"eight_images", u"nine_images"};
 constexpr SchemaAllowedValues kSchemaAllowed65 = {kSchemaStrings134, std::size(kSchemaStrings134)};
-constexpr SchemaString kSchemaStrings135[] = {u"a3",     u"a4",    u"a5",     u"b5",
-                                              u"letter", u"legal", u"custom", u"image_size"};
-constexpr SchemaAllowedValues kSchemaAllowed66 = {kSchemaStrings135, std::size(kSchemaStrings135)};
-constexpr SchemaString kSchemaStrings136[] = {u"portrait", u"landscape"};
-constexpr SchemaAllowedValues kSchemaAllowed67 = {kSchemaStrings136, std::size(kSchemaStrings136)};
+constexpr auto pdfPaperKeys(std::optional<pdf::PaperSize> exclude = {}) {
+    std::array<SchemaString, pdf::papers.size()> keys{};
+    std::size_t index = 0;
+    for (const auto& paper : pdf::papers) {
+        if (paper.size != exclude)
+            keys[index++] = SchemaString(paper.key.utf16(), static_cast<quint16>(paper.key.size()));
+    }
+    return keys;
+}
+constexpr auto kPdfPaperKeys = pdfPaperKeys();
+constexpr auto kTemplatePaperKeys = pdfPaperKeys(pdf::PaperSize::ImageSize);
+constexpr auto kDefaultPaperKeys = pdfPaperKeys(pdf::PaperSize::Custom);
+constexpr SchemaAllowedValues kPagePapers = {kPdfPaperKeys.data(), kPdfPaperKeys.size()};
+constexpr SchemaAllowedValues kTemplatePapers = {kTemplatePaperKeys.data(),
+                                                 kTemplatePaperKeys.size() - 1};
+constexpr SchemaAllowedValues kDefaultPapers = {kDefaultPaperKeys.data(),
+                                                kDefaultPaperKeys.size() - 1};
+constexpr SchemaString kPdfOrientations[] = {u"portrait", u"landscape"};
+constexpr SchemaAllowedValues kPdfOrientationValues = {kPdfOrientations,
+                                                       std::size(kPdfOrientations)};
 constexpr SchemaString kSchemaStrings137[] = {u"combined", u"per_page"};
 constexpr SchemaAllowedValues kSchemaAllowed68 = {kSchemaStrings137, std::size(kSchemaStrings137)};
 constexpr SchemaString kSchemaStrings138[] = {u"low", u"medium", u"high"};
 constexpr SchemaAllowedValues kSchemaAllowed69 = {kSchemaStrings138, std::size(kSchemaStrings138)};
-constexpr SchemaString kSchemaStrings139[] = {u"image_size", u"a4_portrait", u"a4_landscape"};
-constexpr SchemaAllowedValues kSchemaAllowed70 = {kSchemaStrings139, std::size(kSchemaStrings139)};
 constexpr SchemaString kSchemaStrings140[] = {u"auto", u"dxgi", u"wgc", u"gdi"};
 constexpr SchemaAllowedValues kSchemaAllowed71 = {kSchemaStrings140, std::size(kSchemaStrings140)};
 constexpr SchemaString kSchemaStrings141[] = {u"msaa", u"uia"};
@@ -1691,9 +1705,11 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      nullptr, &kSchemaAllowed65},
     {u"collage/pdf_image_spacing_mm", numberDefault(5.0), ConfigurationValueKind::Structured},
     {u"collage/pdf_paper_size", stringDefault(u"a4"), ConfigurationValueKind::String, nullptr,
-     &kSchemaAllowed66},
+     &kPagePapers},
+    {u"collage/pdf_template_paper_size", stringDefault(u"a4"), ConfigurationValueKind::String,
+     nullptr, &kTemplatePapers},
     {u"collage/pdf_orientation", stringDefault(u"portrait"), ConfigurationValueKind::String,
-     nullptr, &kSchemaAllowed67},
+     nullptr, &kPdfOrientationValues},
     // Decimal dimensions and margins use key-specific finite-number normalization below.
     {u"collage/pdf_custom_width_mm", numberDefault(210.0), ConfigurationValueKind::Structured},
     {u"collage/pdf_custom_height_mm", numberDefault(297.0), ConfigurationValueKind::Structured},
@@ -1713,8 +1729,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      nullptr, &kSchemaAllowed69},
     {u"screenshot/image_quality", integerDefault(100), ConfigurationValueKind::Integer,
      &kSchemaRange3},
-    {u"screenshot/pdf_page_size", stringDefault(u"a4_portrait"), ConfigurationValueKind::String,
-     nullptr, &kSchemaAllowed70},
+    {u"screenshot/pdf_page_size", stringDefault(u"a4"), ConfigurationValueKind::String, nullptr,
+     &kDefaultPapers},
+    {u"screenshot/pdf_orientation", stringDefault(u"portrait"), ConfigurationValueKind::String,
+     nullptr, &kPdfOrientationValues},
     {u"screenshot/api_mode", stringDefault(u"auto"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed71},
     {u"screenshot/window_element_api", stringDefault(u"uia"), ConfigurationValueKind::String,
@@ -2510,8 +2528,7 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
         if (!value.isDouble() || !std::isfinite(value.toDouble()))
             return {};
         const bool customDimension = key.startsWith(QStringLiteral("collage/pdf_custom_"));
-        if (customDimension ? value.toDouble() <= 0 || value.toDouble() > 381'000'000
-                            : value.toDouble() < 0)
+        if (customDimension ? !pdf::validDimension(value.toDouble()) : value.toDouble() < 0)
             return {};
         return {value, true, false};
     }
@@ -2845,6 +2862,51 @@ QMap<QString, QJsonValue>
 ConfigurationSchema::migrateLegacyValues(QMap<QString, QJsonValue> values, int version,
                                          const QString& defaultScope,
                                          QSet<QString>* explicitlyMigrated) {
+    if (version > 0 && version < 15) {
+        const auto paper = QStringLiteral("screenshot/pdf_page_size");
+        const auto orientation = QStringLiteral("screenshot/pdf_orientation");
+        const auto direction = pdf::a4PresetOrientation(values.value(paper).toString());
+        if (!direction.isEmpty()) {
+            values.insert(paper, QStringLiteral("a4"));
+            if (explicitlyMigrated)
+                explicitlyMigrated->insert(paper);
+            if (!values.contains(orientation)) {
+                values.insert(orientation, direction);
+                if (explicitlyMigrated)
+                    explicitlyMigrated->insert(orientation);
+            }
+        }
+    }
+    // Archive import and snapshot application can both process the same old version.
+    // The new template paper key marks dimensions that are already in physical order.
+    const auto templateKey = QStringLiteral("collage/pdf_template_paper_size");
+    if (version > 0 && version < 15 && !values.contains(templateKey)) {
+        const auto paperKey = QStringLiteral("collage/pdf_paper_size");
+        const auto orientationKey = QStringLiteral("collage/pdf_orientation");
+        const auto paper = values.value(paperKey);
+        const bool landscape = values.value(orientationKey).toString() == u"landscape";
+        if (normalize(paperKey, paper).valid || landscape) {
+            // Image-sized pages previously used A4 in template mode.
+            values.insert(templateKey,
+                          normalize(templateKey, paper).valid ? paper : defaultValue(templateKey));
+            if (explicitlyMigrated && values.contains(paperKey))
+                explicitlyMigrated->insert(templateKey);
+        }
+        if (landscape) {
+            const auto width = QStringLiteral("collage/pdf_custom_width_mm");
+            const auto height = QStringLiteral("collage/pdf_custom_height_mm");
+            const auto oldWidth = values.value(width, defaultValue(width));
+            const auto oldHeight = values.value(height, defaultValue(height));
+            if (explicitlyMigrated) {
+                if (values.contains(width) && normalize(width, oldWidth).valid)
+                    explicitlyMigrated->insert(height);
+                if (values.contains(height) && normalize(height, oldHeight).valid)
+                    explicitlyMigrated->insert(width);
+            }
+            values.insert(width, oldHeight);
+            values.insert(height, oldWidth);
+        }
+    }
     if (version > 0 && version < 13) {
         const auto text = values.value(QStringLiteral("drawing/text_style")).toObject();
         auto centered = text;

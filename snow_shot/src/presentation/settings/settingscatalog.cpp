@@ -1,6 +1,7 @@
 #include "snow_shot/microphonenoisereduction.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/presentation/settings/settingscatalog.h"
+#include "snow_shot/presentation/pdfpaperlabels.h"
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/translation/translationlanguagecatalog.h"
 
@@ -16,7 +17,6 @@
 #include "snow_shot/storage/drawingcursor.h"
 #include "snow_shot/storage/radialmenusettings.h"
 
-#include <QCoreApplication>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
@@ -1553,14 +1553,15 @@ SettingsItemDefinition globalMouseItem(const QString& id, const char* title,
             SettingsGlobalMouseActionDefinition{action}};
 }
 
-SettingsItemDefinition fixedSelectItem(const QString& id, const char* title,
-                                       const char* description, const QString& key,
-                                       SettingsSelectBinding binding,
-                                       QVector<SettingsOptionDefinition> options,
-                                       QVector<TranslatableText> aliases = {}) {
+SettingsItemDefinition fixedSelectItem(
+    const QString& id, const char* title, const char* description, const QString& key,
+    SettingsSelectBinding binding, QVector<SettingsOptionDefinition> options,
+    QVector<TranslatableText> aliases = {},
+    SettingsSelectDefinition::Control control = SettingsSelectDefinition::Control::Dropdown) {
     SettingsSelectDefinition payload;
     payload.binding = binding;
     payload.options = std::move(options);
+    payload.control = control;
     return {id,  settingsText(title), settingsText(description), std::move(aliases),
             key, std::move(payload)};
 }
@@ -1760,6 +1761,11 @@ SettingsItemDefinition screenshotCopyFileItem() {
 }
 
 QVector<SettingsItemDefinition> screenshotOutputItems() {
+    QVector<SettingsOptionDefinition> paperSizes;
+    for (const auto& paper : pdf::papers) {
+        if (paper.size != pdf::PaperSize::Custom)
+            paperSizes.append({paper.key.toString(), pdfPaperLabel(paper.size)});
+    }
     return {
         screenshotCopyFileItem(),
         screenshotSaveAsFileDialogItem(),
@@ -1783,18 +1789,21 @@ QVector<SettingsItemDefinition> screenshotOutputItems() {
         screenshotCompressionLevelItem(),
         screenshotImageQualityItem(),
         fixedSelectItem(QStringLiteral("screenshot-output.pdf-page-size"),
-                        QT_TRANSLATE_NOOP("SettingsCatalog", "PDF page size"),
-                        QT_TRANSLATE_NOOP(
-                            "SettingsCatalog",
-                            "Choose the page size for manually and automatically saved PDF files"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog", "Default PDF page size"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog",
+                                          "Choose a standard paper size or match the image size"),
                         QStringLiteral("screenshot/pdf_page_size"),
-                        SettingsSelectBinding::ScreenshotPdfPageSize,
-                        {{QStringLiteral("image_size"),
-                          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Image size"))},
-                         {QStringLiteral("a4_portrait"),
-                          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Portrait A4"))},
-                         {QStringLiteral("a4_landscape"),
-                          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Landscape A4"))}}),
+                        SettingsSelectBinding::ScreenshotPdfPageSize, std::move(paperSizes)),
+        fixedSelectItem(QStringLiteral("screenshot-output.pdf-orientation"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog", "PDF paper orientation"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog", "Applies to standard paper sizes"),
+                        QStringLiteral("screenshot/pdf_orientation"),
+                        SettingsSelectBinding::ScreenshotPdfOrientation,
+                        {{QStringLiteral("portrait"),
+                          {"PdfPageEditor", QT_TRANSLATE_NOOP("PdfPageEditor", "Portrait")}},
+                         {QStringLiteral("landscape"),
+                          {"PdfPageEditor", QT_TRANSLATE_NOOP("PdfPageEditor", "Landscape")}}},
+                        {}, SettingsSelectDefinition::Control::Segmented),
         textFormatItem(
             QStringLiteral("screenshot-output.manual-filename-format"),
             QT_TRANSLATE_NOOP("SettingsCatalog", "Manual save image filename format"),
@@ -6242,14 +6251,6 @@ void validateIndexKeyComponent(QStringList* errors, const QString& value, const 
 
 } // namespace
 
-bool TranslatableText::isValid() const {
-    return context != nullptr && source != nullptr && *context != '\0' && *source != '\0';
-}
-
-QString TranslatableText::translated() const {
-    return isValid() ? QCoreApplication::translate(context, source) : QString();
-}
-
 bool SettingsLocation::isEmpty() const {
     return pageId.trimmed().isEmpty();
 }
@@ -7013,6 +7014,9 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsSelectBinding::ScreenshotPdfPageSize:
                         expectedKey = QStringLiteral("screenshot/pdf_page_size");
                         break;
+                    case SettingsSelectBinding::ScreenshotPdfOrientation:
+                        expectedKey = QStringLiteral("screenshot/pdf_orientation");
+                        break;
                     case SettingsSelectBinding::ScreenshotImageFormat:
                         expectedKey = QStringLiteral("screenshot/image_format");
                         break;
@@ -7070,7 +7074,9 @@ QStringList SettingsCatalog::validationErrors() const {
                             QStringLiteral("select item is incomplete: %1").arg(itemDefinition.id));
                     }
                     if (itemDefinition.configurationKey != expectedKey ||
-                        select->source != expectedSource) {
+                        select->source != expectedSource ||
+                        (select->control == SettingsSelectDefinition::Control::Segmented &&
+                         select->source != SettingsSelectSource::Fixed)) {
                         errors.push_back(QStringLiteral("select binding is incompatible: %1")
                                              .arg(itemDefinition.id));
                     }

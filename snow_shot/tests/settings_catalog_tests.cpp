@@ -1675,16 +1675,25 @@ void builtInCatalogIsCompleteAndValid() {
                 quality.binding == settings::SettingsSliderBinding::ScreenshotImageQuality &&
                 quality.suffix.translated() == QStringLiteral("%"),
             "image compression and quality controls must expose their fixed settings bindings");
+    const auto* pdfOrientation =
+        catalog.item({QStringLiteral("files-history"), QStringLiteral("screenshots"),
+                      QStringLiteral("screenshot-output.pdf-orientation")});
+    require(pdfOrientation && storagePage->sections.at(0).items.at(8).id == pdfOrientation->id,
+            "PDF orientation follows the default page size");
     const auto& paper = std::get<settings::SettingsSelectDefinition>(pdfPageSize->payload);
+    const auto& direction = std::get<settings::SettingsSelectDefinition>(pdfOrientation->payload);
     require(paper.binding == settings::SettingsSelectBinding::ScreenshotPdfPageSize &&
-                paper.options.size() == 3 &&
-                paper.options[0].value == QStringLiteral("image_size") &&
-                paper.options[0].label.translated() == QStringLiteral("Image size") &&
-                paper.options[1].value == QStringLiteral("a4_portrait") &&
-                paper.options[1].label.translated() == QStringLiteral("Portrait A4") &&
-                paper.options[2].value == QStringLiteral("a4_landscape") &&
-                paper.options[2].label.translated() == QStringLiteral("Landscape A4"),
-            "PDF page options must expose the specified order and labels");
+                paper.options.size() == 7 &&
+                std::none_of(
+                    paper.options.cbegin(), paper.options.cend(),
+                    [](const auto& option) { return option.value == QStringLiteral("custom"); }) &&
+                direction.binding == settings::SettingsSelectBinding::ScreenshotPdfOrientation &&
+                paper.control == settings::SettingsSelectDefinition::Control::Dropdown &&
+                direction.control == settings::SettingsSelectDefinition::Control::Segmented &&
+                direction.options.size() == 2 &&
+                direction.options[0].value == QStringLiteral("portrait") &&
+                direction.options[1].value == QStringLiteral("landscape"),
+            "PDF defaults use a paper dropdown and two orientation segments");
 
     const auto* systemPage = catalog.page(QStringLiteral("general"));
     const auto* proxy = catalog.item({QStringLiteral("connections-services"),
@@ -3547,7 +3556,7 @@ void searchIndexIsGeneratedAndRanked() {
     };
     require(hasFloatingSection(QStringLiteral("desktop-tools"), QStringLiteral("floating-toolbar")),
             "settings search finds the unified floating toolbar section");
-    const auto pdfPaper = index.search(QStringLiteral("Landscape A4"));
+    const auto pdfPaper = index.search(QStringLiteral("A4"));
     require(!pdfPaper.isEmpty() && pdfPaper.constFirst().location.itemId ==
                                        QStringLiteral("screenshot-output.pdf-page-size"),
             "PDF paper options must be discoverable through settings search");

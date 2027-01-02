@@ -1043,7 +1043,7 @@ struct ImageStitchingWindow::Impl {
                         static_cast<void>(clipboard.commit(QApplication::clipboard(), &q,
                                                            std::move(prepared.payload), committed));
                     },
-                    ScreenshotPdfOptions{screenshot_pdf::pageSizeForKey(settings.pdfPageSize())}))
+                    ScreenshotPdfOptions{settings.pdfPage()}))
                 finishExport(false, imageStitchingText("Copying could not be started. Try again"));
         } else if (!artifact->requestClipboard(&q, [this, token, committed](
                                                        ScreenshotExportClipboardResult result) {

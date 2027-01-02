@@ -236,11 +236,7 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
             return false;
         }
         reportProgress(pageIndex, 0);
-        constexpr qreal pointsPerMillimeter = 72.0 / 25.4;
-        page->geometry.pagePoints = geometry.pageMillimeters * pointsPerMillimeter;
-        const auto points = [](const QRectF& rect) {
-            return QRectF(rect.topLeft() * pointsPerMillimeter, rect.size() * pointsPerMillimeter);
-        };
+        page->pageMillimeters = geometry.pageMillimeters;
         qsizetype occupied = 0;
         for (const auto& cell : geometry.cells)
             occupied += cell.itemIndex >= 0 ? 1 : 0;
@@ -260,8 +256,7 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
                 });
             if (!payload)
                 return false;
-            page->layers.append(
-                {std::move(payload), points(cell.imageMillimeters), points(cell.clipMillimeters)});
+            page->layers.append({std::move(payload), cell.imageMillimeters, cell.clipMillimeters});
             ++prepared;
         }
         return !page->layers.isEmpty();

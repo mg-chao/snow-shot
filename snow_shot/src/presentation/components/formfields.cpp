@@ -851,6 +851,37 @@ Handle<AdSelect> select(const Metadata& metadata, const QVector<Choice>& choices
     return makeSelectField(SelectField::Single, metadata, choices, options, key);
 }
 
+Handle<AdSegmented> segmented(const Metadata& metadata, const QVector<Choice>& choices,
+                              const Options& options) {
+    auto* editor = new AdSegmented;
+    editor->setDistribution(AdSegmented::Distribution::Fill);
+    auto* field =
+        new FormField(metadata, options,
+                      {editor,
+                       editor,
+                       [editor] { return editor->currentValue(); },
+                       [editor](const QVariant& value) { editor->setCurrentValue(value); },
+                       {}},
+                      false);
+    field->setChoiceUpdater([editor](const QVector<Choice>& next) {
+        QList<AdSegmented::Option> segments;
+        segments.reserve(next.size());
+        for (const auto& choice : next) {
+            segments.append(
+                {.value = choice.value, .label = choiceText(choice), .enabled = choice.enabled});
+        }
+        editor->setOptions(segments);
+    });
+    if (!choices.isEmpty())
+        field->setChoices(choices);
+    QObject::connect(editor, &AdSegmented::currentValueChanged, field,
+                     [field, finish = commitOnFinish(field, options.commitPolicy)] {
+                         field->notifyEdited();
+                         finish();
+                     });
+    return {field, editor};
+}
+
 Handle<AdSelect> comboBox(const Metadata& metadata, const QVector<Choice>& choices,
                           const Options& options) {
     return makeSelectField(SelectField::ComboBox, metadata, choices, options);

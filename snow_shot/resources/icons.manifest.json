@@ -887,6 +887,14 @@
     },
     {
       "variant": "outlined",
+      "symbol": "ImageComparison",
+      "name": "image-comparison",
+      "source": "../src/presentation/components/icons/resources/image-comparison.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "ImageCompression",
       "name": "image-compression",
       "source": "../src/presentation/components/icons/resources/image-compression.svg",

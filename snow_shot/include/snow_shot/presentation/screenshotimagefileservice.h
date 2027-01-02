@@ -121,7 +121,7 @@ class ScreenshotImageFileService final {
                              bool retainFile = false, QByteArray sourceSha256 = {},
                              quint64 firstSuffix = 0);
     [[nodiscard]] static ScreenshotImageFileSaveResult
-    savePdfAutomatically(const screenshot_pdf::Payload& payload,
+    savePdfAutomatically(const screenshot_pdf::PreparedImage& payload,
                          const QStringList& candidateDirectories, const QString& filenameFormat,
                          const QDateTime& timestamp, ScreenshotPdfOptions options,
                          std::function<bool()> cancelled = {},
@@ -132,7 +132,7 @@ class ScreenshotImageFileService final {
           std::function<bool()> cancelled = {}, bool retainFile = false);
 
     [[nodiscard]] static ScreenshotImageFileSaveResult
-    writePdf(const screenshot_pdf::Payload& payload, const QString& path,
+    writePdf(const screenshot_pdf::PreparedImage& payload, const QString& path,
              ScreenshotPdfOptions options, std::function<bool()> cancelled = {},
              bool retainFile = false);
     [[nodiscard]] static ScreenshotImageFileSaveResult

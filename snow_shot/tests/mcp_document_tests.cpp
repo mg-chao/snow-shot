@@ -3405,8 +3405,10 @@ void documents(const QString& directory) {
         if (format == QStringLiteral("pdf")) {
             require(bytes.startsWith("%PDF-1.7") &&
                         bytes.contains("/MediaBox [0 0 841.88976378 595.27559055]") &&
+                        bytes.contains(
+                            "/Title <feff004d0043005000200064006f00630075006d0065006e0074>") &&
                         bytes.contains("/DCTDecode"),
-                    "PDF preserves requested landscape layout and lossy quality");
+                    "PDF preserves explicit document title, landscape layout and lossy quality");
         } else {
             const auto fileFormat = ScreenshotImageFileService::formatForKey(format);
             const auto decoded = snow_shot::image_codec::decodeFile(
@@ -3468,6 +3470,49 @@ void documents(const QString& directory) {
                                    ? "/MediaBox [0 0 30.00000000 22.50000000]"
                                    : "/MediaBox [0 0 595.27559055 841.88976378]"),
                 "PDF requested page geometry survives service routing");
+    }
+    const auto customPath = QDir(directory).filePath(QStringLiteral("custom-page.pdf"));
+    QJsonObject customPage{{QStringLiteral("paper"), QStringLiteral("custom")},
+                           {QStringLiteral("width_mm"), 300},
+                           {QStringLiteral("height_mm"), 200},
+                           {QStringLiteral("margin_mm"), 5}};
+    const auto saveCustomPage = [&] {
+        return call(QStringLiteral("snow_shot_document_save"),
+                    {{QStringLiteral("document_id"), id},
+                     {QStringLiteral("path"), customPath},
+                     {QStringLiteral("format"), QStringLiteral("pdf")},
+                     {QStringLiteral("pdf_page_size"), customPage}},
+                    1, 3);
+    };
+    require(saveCustomPage().ok, "MCP must accept structured PDF page settings");
+    QFile customPdf(customPath);
+    require(customPdf.open(QIODevice::ReadOnly) &&
+                customPdf.readAll().contains("/MediaBox [0 0 850.39370079 566.92913386]"),
+            "custom PDF dimensions survive service routing without a second rotation");
+    customPage.insert(QStringLiteral("orientation"), QStringLiteral("landscape"));
+    require(saveCustomPage().errorCode == QStringLiteral("invalid_parameters"),
+            "MCP must reject unsupported PDF orientations");
+    customPage.remove(QStringLiteral("orientation"));
+    customPage.insert(QStringLiteral("margin_mm"), 100);
+    require(saveCustomPage().errorCode == QStringLiteral("invalid_parameters"),
+            "MCP must reject margins that consume the page");
+    for (const auto& page :
+         {QJsonObject{{QStringLiteral("paper"), QStringLiteral("custom")},
+                      {QStringLiteral("height_mm"), 10}},
+          QJsonObject{{QStringLiteral("paper"), QStringLiteral("image_size")},
+                      {QStringLiteral("margin_mm"), 0}},
+          QJsonObject{{QStringLiteral("paper"), QStringLiteral("image_size")},
+                      {QStringLiteral("orientation"), QStringLiteral("portrait")}},
+          QJsonObject{{QStringLiteral("paper"), QStringLiteral("a3")},
+                      {QStringLiteral("width_mm"), 10},
+                      {QStringLiteral("height_mm"), 20}},
+          QJsonObject{{QStringLiteral("paper"), QStringLiteral("letter")},
+                      {QStringLiteral("margin_mm"), QJsonValue::Null}},
+          QJsonObject{{QStringLiteral("paper"), QStringLiteral("legal")},
+                      {QStringLiteral("extra"), true}}}) {
+        customPage = page;
+        require(saveCustomPage().errorCode == QStringLiteral("invalid_parameters"),
+                "MCP rejects missing, inapplicable, null and unknown PDF fields");
     }
     require(call(QStringLiteral("snow_shot_document_save"),
                  {{QStringLiteral("document_id"), id},

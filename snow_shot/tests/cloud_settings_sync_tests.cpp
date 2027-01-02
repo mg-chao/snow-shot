@@ -631,6 +631,357 @@ void restorePausedAccount(const QString& path) {
             "restoring a paused account does not contact the sync endpoint");
 }
 
+namespace pdf_sync {
+const auto paper = u"screenshot/pdf_page_size"_s;
+const auto orientation = u"screenshot/pdf_orientation"_s;
+const QJsonObject reset{{u"op"_s, u"reset"_s}};
+
+void legacyPdfSync(const QString& path) {
+    Service service;
+    {
+        Device previous(path, service);
+        previous.signInAndSync(u"A"_s);
+        const auto owner = previous.store.cloudSyncState().value(u"owner"_s).toString();
+        previous.account.signOut();
+        auto journal = previous.store.cloudSyncState();
+        journal[u"profiles"_s] = QJsonObject{
+            {owner, QJsonObject{{u"joined"_s, true},
+                                {u"values"_s, QJsonObject{{paper, u"a4_landscape"_s}}}}}};
+        require(previous.store.setCloudSyncState(journal) && previous.store.flushNow().success,
+                "persist the legacy account's combined PDF preset");
+    }
+    service.holdRead = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the initial PDF settings read");
+    require(device.store.value(paper) == u"a4"_s &&
+                device.store.value(orientation) == u"landscape"_s,
+            "restore the legacy PDF profile even when the cloud is unavailable");
+    service.holdRead = false;
+    service.release();
+    device.check();
+    service.set(u"A"_s, paper, u"a4_portrait"_s);
+    device.check();
+    require(device.store.value(orientation) == u"portrait"_s,
+            "project a changed legacy preset over the restored account settings");
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    device.check();
+    require(device.store.value(paper) == u"a4"_s &&
+                device.store.value(orientation) == u"landscape"_s,
+            "legacy cloud A4 landscape splits into paper and orientation");
+    service.snapshots[u"A"_s].insert(paper, reset);
+    ++service.revisions[u"A"_s];
+    device.check();
+    require(device.store.value(paper) == u"a4"_s &&
+                device.store.value(orientation) == u"portrait"_s &&
+                service.operation(u"A"_s, orientation).isEmpty(),
+            "a legacy remote reset restores portrait A4 without writing a new cloud record");
+    service.set(u"A"_s, orientation, u"landscape"_s);
+    device.check();
+    require(device.store.value(orientation) == u"landscape"_s,
+            "an independent orientation takes precedence over a paper reset");
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    service.set(u"A"_s, orientation, u"portrait"_s);
+    device.check();
+    require(device.store.value(orientation) == u"portrait"_s,
+            "an explicit cloud orientation wins over an older combined preset");
+}
+
+void removedPresetOrientation(const QString& firstPath, const QString& secondPath) {
+    Service service;
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(orientation) == u"landscape"_s, "inherit the old preset");
+
+    service.set(u"A"_s, paper, u"image_size"_s);
+    first.check();
+    require(first.store.value(orientation) == first.store.defaultValue(orientation),
+            "an older client switching to image size relinquishes the preset's orientation");
+    require(first.store.setValue(paper, u"letter"_s), "leave image-sized paper");
+    first.check();
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(service.operation(u"A"_s, orientation).isEmpty() &&
+                second.store.value(paper) == u"letter"_s &&
+                second.store.value(orientation) == first.store.value(orientation),
+            "both devices agree on Letter without uploading an explicit orientation");
+}
+
+void choosePrivatePortrait(Device& device) {
+    device.sync.setEnabled(false);
+    require(device.store.setValue(orientation, u"portrait"_s), "choose a device-only orientation");
+    device.sync.setEnabled(true);
+    device.check();
+    require(device.store.value(orientation) == u"portrait"_s,
+            "an implicit cloud orientation does not replace a private choice");
+}
+
+void replaceLegacyPdfPaper(const QString& firstPath, const QString& secondPath,
+                           bool privateOrientation) {
+    Service service;
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(first.store.value(orientation) == u"landscape"_s &&
+                service.operation(u"A"_s, orientation).isEmpty(),
+            "reading the combined preset leaves the server free to accept older clients' edits");
+    if (privateOrientation)
+        choosePrivatePortrait(first);
+    require(first.store.setValue(paper, u"letter"_s), "replace only the paper size");
+    first.check();
+    require(service.lastChangeGroups().contains(QSet<QString>{paper, orientation}) &&
+                service.lastChange(orientation).value(u"if_missing"_s).toBool(),
+            "replace the preset and preserve its implicit orientation in one conditional group");
+    require(first.store.value(orientation) == (privateOrientation ? u"portrait"_s : u"landscape"_s),
+            "splitting the cloud preset preserves the device's orientation");
+
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(paper) == u"letter"_s &&
+                second.store.value(orientation) == u"landscape"_s,
+            "a new device receives the same landscape Letter page");
+}
+
+void privateOrientationAfterRestart(const QString& path, bool concurrentOrientation) {
+    Service service;
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    {
+        Device device(path, service);
+        device.signInAndSync(u"A"_s);
+        choosePrivatePortrait(device);
+        service.holdWrite = true;
+        require(device.store.setValue(paper, u"letter"_s), "replace only the paper size");
+        waitUntil([&] { return service.held.size() == 1; }, "checkpoint the conditional upload");
+    }
+    // An independent write of the same orientation makes the whole group conflict.
+    if (concurrentOrientation)
+        service.set(u"A"_s, orientation, u"landscape"_s);
+    service.holdWrite = false;
+    service.release();
+    const int writes = service.writes;
+    Device restored(path, service);
+    restored.signInAndSync(u"A"_s);
+    restored.check();
+    require(service.operation(u"A"_s, paper).value(u"value"_s) == u"letter"_s &&
+                service.operation(u"A"_s, orientation).value(u"value"_s) == u"landscape"_s,
+            "the cloud retains landscape Letter after restart");
+    if (concurrentOrientation) {
+        require(restored.store.value(orientation) == u"landscape"_s &&
+                    service.lastChange(orientation).isEmpty(),
+                "a genuine remote orientation wins and only paper is retried");
+    } else {
+        require(restored.store.value(orientation) == u"portrait"_s && service.writes == writes,
+                "a lost reply preserves the private orientation without replaying the upload");
+    }
+}
+
+void concurrentPdfOrientation(const QString& path) {
+    Service service;
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    service.holdRead = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the first PDF settings read");
+    require(device.store.setValue(paper, u"letter"_s), "change the paper during the first read");
+    service.holdRead = false;
+    service.holdWrite = true;
+    service.release();
+    waitUntil([&] { return service.held.size() == 1; }, "hold the paper replacement");
+    require(device.store.value(orientation) == u"landscape"_s,
+            "a pending paper edit still inherits the original preset's orientation");
+    service.set(u"A"_s, orientation, u"portrait"_s);
+    service.holdWrite = false;
+    service.release();
+    device.check();
+    require(service.lastChange(orientation).isEmpty() &&
+                service.operation(u"A"_s, paper).value(u"value"_s) == u"letter"_s &&
+                device.store.value(orientation) == u"portrait"_s,
+            "retry the paper change without replacing a concurrently set orientation");
+}
+
+void savePendingPreset(const QString& path, const Service& service, const QJsonObject& operation) {
+    const auto base = service.operation(u"A"_s, paper);
+    const bool seed = base.isEmpty();
+    const auto value = operation.value(u"value"_s).toString(u"a4_portrait"_s);
+    const QJsonObject edit{
+        {u"sequence"_s, u"1"_s},
+        {u"operation"_s, operation},
+        {u"base"_s, seed ? QJsonValue() : QJsonValue(base)},
+        {u"if_missing"_s, seed},
+        {u"fallback"_s, seed ? QJsonValue(u"a4_portrait"_s) : base.value(u"value"_s)}};
+    const QJsonObject profile{{u"joined"_s, true},
+                              {u"read"_s, true},
+                              {u"confirmed"_s, service.snapshots.value(u"A"_s)},
+                              {u"values"_s, QJsonObject{{paper, value}}},
+                              {u"sequence"_s, u"1"_s},
+                              {u"pending"_s, QJsonObject{{paper, edit}}}};
+    const QJsonObject journal{{u"version"_s, snow_shot::storage::cloudSyncJournalVersion},
+                              {u"profiles"_s, QJsonObject{{service.profileKey(u"A"_s), profile}}}};
+    ConfigurationStore store(path, true, true);
+    require(store.setCloudSyncState(journal) && store.flushNow().success,
+            "checkpoint a pending PDF edit from before the orientation setting existed");
+}
+
+void coalescedPendingPreset(const QString& path, const QString& base, const QString& replacement) {
+    Service service;
+    if (!base.isEmpty())
+        service.set(u"A"_s, paper, base);
+    savePendingPreset(path, service, {{u"op"_s, u"set"_s}, {u"value"_s, u"a4_landscape"_s}});
+    service.holdRead = true;
+    {
+        Device device(path, service);
+        device.signIn(u"A"_s);
+        waitUntil([&] { return service.held.size() == 1; }, "hold the legacy profile's read");
+        require(device.store.setValue(paper, u"letter"_s) &&
+                    device.store.setValue(paper, replacement) &&
+                    device.store.value(orientation) == u"landscape"_s &&
+                    device.store.flushNow().success,
+                "checkpoint successive paper changes before the pending preset can upload");
+    }
+    service.holdRead = false;
+    service.release();
+    Device restored(path, service);
+    restored.signInAndSync(u"A"_s);
+    require(restored.store.value(paper) == replacement &&
+                restored.store.value(orientation) == u"landscape"_s &&
+                service.operation(u"A"_s, paper).value(u"value"_s) == replacement &&
+                service.operation(u"A"_s, orientation).value(u"value"_s) == u"landscape"_s &&
+                service.lastChangeGroups().contains(QSet<QString>{paper, orientation}) &&
+                !service.lastChange(paper).value(u"if_missing"_s).toBool() &&
+                service.lastChange(orientation).value(u"if_missing"_s).toBool(),
+            "the pending preset's orientation follows the latest paper through restart");
+}
+
+void pendingPresetConflict(const QString& path, const QString& replacement,
+                           const QString& expectedPaper) {
+    Service service;
+    service.set(u"A"_s, paper, u"image_size"_s);
+    savePendingPreset(path, service, {{u"op"_s, u"set"_s}, {u"value"_s, u"a4_landscape"_s}});
+    service.holdWrite = true;
+    Device device(path, service);
+    device.signIn(u"A"_s);
+    waitUntil([&] { return service.held.size() == 1; }, "hold the migrated preset upload");
+    require(device.store.value(orientation) == u"landscape"_s &&
+                service.lastChangeGroups().contains(QSet<QString>{paper, orientation}) &&
+                service.lastChange(paper).value(u"value"_s) == u"a4"_s &&
+                service.lastChange(orientation).value(u"value"_s) == u"landscape"_s &&
+                service.lastChange(orientation).value(u"if_missing"_s).toBool(),
+            "a queued preset uploads both settings as one conditional group");
+    service.set(u"A"_s, paper, replacement);
+    service.holdWrite = false;
+    service.release();
+    device.check();
+    require(device.store.value(paper) == expectedPaper &&
+                device.store.value(orientation) == u"portrait"_s &&
+                service.operation(u"A"_s, paper).value(u"value"_s) == replacement &&
+                service.operation(u"A"_s, orientation).isEmpty(),
+            "a concurrent preset change discards the entire older edit, including its orientation");
+}
+
+void pendingReset(const QString& path) {
+    Service service;
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    savePendingPreset(path, service, reset);
+    Device device(path, service);
+    device.signInAndSync(u"A"_s);
+    require(device.store.value(paper) == u"a4"_s &&
+                device.store.value(orientation) == u"portrait"_s &&
+                service.lastChangeGroups().contains(QSet<QString>{paper, orientation}) &&
+                service.operation(u"A"_s, paper) == reset &&
+                service.operation(u"A"_s, orientation) == reset,
+            "a queued legacy reset resets both defaults instead of inheriting landscape");
+}
+
+void pendingPresetRestart(const QString& path) {
+    Service service;
+    service.set(u"A"_s, paper, u"a4_portrait"_s);
+    savePendingPreset(path, service, {{u"op"_s, u"set"_s}, {u"value"_s, u"a4_landscape"_s}});
+    service.holdWrite = true;
+    {
+        Device device(path, service);
+        device.signIn(u"A"_s);
+        waitUntil([&] { return service.held.size() == 1; }, "checkpoint the migrated upload");
+        require(device.store.value(orientation) == u"landscape"_s,
+                "the pending preset takes precedence over the confirmed preset");
+    }
+    service.holdWrite = false;
+    service.release();
+    const int writes = service.writes;
+    Device restored(path, service);
+    restored.signInAndSync(u"A"_s);
+    require(service.writes == writes &&
+                service.operation(u"A"_s, paper).value(u"value"_s) == u"a4"_s &&
+                service.operation(u"A"_s, orientation).value(u"value"_s) == u"landscape"_s &&
+                restored.store.value(orientation) == u"landscape"_s,
+            "a committed preset with a lost reply survives restart without another upload");
+}
+
+void imageSizeProfiles(const QString& path, const QString& otherPath) {
+    Service service;
+    service.set(u"A"_s, paper, u"a4_landscape"_s);
+    const QJsonObject imageSize{{paper, u"image_size"_s}};
+    const QJsonObject existing{{u"joined"_s, true}, {u"values"_s, imageSize}};
+    {
+        const QJsonObject journal{
+            {u"version"_s, snow_shot::storage::cloudSyncJournalVersion},
+            {u"signed_out"_s, imageSize},
+            {u"profiles"_s, QJsonObject{{service.profileKey(u"B"_s), existing}}}};
+        ConfigurationStore store(path, true, true);
+        require(store.setCloudSyncState(journal) && store.flushNow().success,
+                "persist legacy image-sized paper in an account and the signed-out baseline");
+    }
+    Device device(path, service);
+    // B has a saved profile. C starts from the independent signed-out preferences.
+    for (const auto& account : {u"B"_s, u"C"_s}) {
+        device.signIn(u"A"_s);
+        device.check();
+        require(device.store.value(orientation) == u"landscape"_s, "A uses landscape");
+        service.set(account, paper, u"image_size"_s);
+        service.holdRead = true;
+        device.signIn(account);
+        waitUntil([&] { return service.held.size() == 1; }, "hold the new account's read");
+        require(device.store.value(paper) == u"image_size"_s &&
+                    device.store.value(orientation) == device.store.defaultValue(orientation),
+                "image-sized profiles restore the default orientation before the first read");
+        service.holdRead = false;
+        service.release();
+        device.check();
+        require(device.store.setValue(paper, u"letter"_s), "select standard paper");
+        device.check();
+        require(service.operation(account, orientation).isEmpty(),
+                "restoring the default orientation does not create an explicit cloud choice");
+    }
+    Device other(otherPath, service);
+    other.signInAndSync(u"C"_s);
+    require(other.store.value(paper) == u"letter"_s &&
+                device.store.value(orientation) == other.store.value(orientation),
+            "both devices use the same direction after leaving image-sized paper");
+}
+
+void run(const QTemporaryDir& temp) {
+    legacyPdfSync(temp.filePath(u"pdf.json"_s));
+    coalescedPendingPreset(temp.filePath(u"pdf-coalesced.json"_s), u"a4_portrait"_s, u"legal"_s);
+    coalescedPendingPreset(temp.filePath(u"pdf-seed.json"_s), {}, u"legal"_s);
+    coalescedPendingPreset(temp.filePath(u"pdf-same-size.json"_s), u"image_size"_s,
+                           u"image_size"_s);
+    removedPresetOrientation(temp.filePath(u"pdf-removed.json"_s),
+                             temp.filePath(u"pdf-removed-other.json"_s));
+    privateOrientationAfterRestart(temp.filePath(u"pdf-private-restart.json"_s), false);
+    privateOrientationAfterRestart(temp.filePath(u"pdf-private-conflict.json"_s), true);
+    replaceLegacyPdfPaper(temp.filePath(u"pdf-first.json"_s), temp.filePath(u"pdf-second.json"_s),
+                          false);
+    replaceLegacyPdfPaper(temp.filePath(u"pdf-private.json"_s), temp.filePath(u"pdf-new.json"_s),
+                          true);
+    concurrentPdfOrientation(temp.filePath(u"pdf-concurrent.json"_s));
+    pendingPresetConflict(temp.filePath(u"pdf-conflict.json"_s), u"a4_portrait"_s, u"a4"_s);
+    pendingPresetConflict(temp.filePath(u"pdf-letter.json"_s), u"letter"_s, u"letter"_s);
+    pendingReset(temp.filePath(u"pdf-reset.json"_s));
+    pendingPresetRestart(temp.filePath(u"pdf-restart.json"_s));
+    imageSizeProfiles(temp.filePath(u"pdf-accounts.json"_s), temp.filePath(u"pdf-other.json"_s));
+}
+} // namespace pdf_sync
+
 void colorPickerDisplayModeSync(const QString& firstPath, const QString& secondPath) {
     const auto key = u"screenshot_ui/color_picker_display_mode"_s;
     const auto hide = u"always_hide"_s;
@@ -2741,6 +3092,7 @@ int main(int argc, char* argv[]) {
                                temp.filePath(u"picker-b.json"_s));
     drawingCursorModeSync(temp.filePath(u"cursor-a.json"_s), temp.filePath(u"cursor-b.json"_s));
     drawingCursorModeOnUpgrade(temp.filePath(u"cursor-upgrade.json"_s));
+    pdf_sync::run(temp);
     rectangularSelectionSync(temp.filePath(u"rectangle-a.json"_s),
                              temp.filePath(u"rectangle-b.json"_s));
     copyAfterRecognitionPromptSync(temp.filePath(u"ocr-prompt-a.json"_s),

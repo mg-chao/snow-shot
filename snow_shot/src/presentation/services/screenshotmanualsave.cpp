@@ -23,8 +23,7 @@ class NativeSaveSession final : public QObject {
           m_saving(std::move(saving)),
           m_encoding(snow_shot::presentation::screenshotEncodingOptions(
               snow_shot::storage::ScreenshotSettings())),
-          m_pdf{screenshot_pdf::pageSizeForKey(
-              snow_shot::storage::ScreenshotSettings().pdfPageSize())} {
+          m_pdf{snow_shot::storage::ScreenshotSettings().pdfPage()} {
         setObjectName(QStringLiteral("screenshotManualSaveSession"));
         const auto defaults =
             screenshotManualSaveDefaults(QDateTime::currentDateTime(), m_source->exportContext());

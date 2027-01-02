@@ -50,9 +50,9 @@ void modeStateAndEditing() {
     document.setSettings(raster);
     const ImageStitchingLayout originalLayout = document.layout();
     ImageStitchingPdfSettings pdf;
-    pdf.paperSize = ImageStitchingPdfPaperSize::Letter;
-    pdf.orientation = ImageStitchingPdfOrientation::Landscape;
-    pdf.marginLeftMm = 12.5;
+    pdf.page.paperSize = snow_shot::pdf::PaperSize::Letter;
+    pdf.page.orientation = snow_shot::pdf::Orientation::Landscape;
+    pdf.page.margins.setLeft(12.5);
     pdf.exportMode = ImageStitchingPdfExportMode::PerPage;
     document.setPdfSettings(pdf);
     for (int iteration = 0; iteration < 3; ++iteration) {
@@ -152,30 +152,30 @@ void reversePageOrder() {
 
 void paperAndImageGeometry() {
     struct Paper final {
-        ImageStitchingPdfPaperSize type;
+        snow_shot::pdf::PaperSize type;
         QSizeF size;
     };
     const std::array papers = {
-        Paper{ImageStitchingPdfPaperSize::A3, {297, 420}},
-        Paper{ImageStitchingPdfPaperSize::A4, {210, 297}},
-        Paper{ImageStitchingPdfPaperSize::A5, {148, 210}},
-        Paper{ImageStitchingPdfPaperSize::B5, {176, 250}},
-        Paper{ImageStitchingPdfPaperSize::Letter, {215.9, 279.4}},
-        Paper{ImageStitchingPdfPaperSize::Legal, {215.9, 355.6}},
-        Paper{ImageStitchingPdfPaperSize::Custom, {123.75, 234.5}},
+        Paper{snow_shot::pdf::PaperSize::A3, {297, 420}},
+        Paper{snow_shot::pdf::PaperSize::A4, {210, 297}},
+        Paper{snow_shot::pdf::PaperSize::A5, {148, 210}},
+        Paper{snow_shot::pdf::PaperSize::B5, {176, 250}},
+        Paper{snow_shot::pdf::PaperSize::Letter, {215.9, 279.4}},
+        Paper{snow_shot::pdf::PaperSize::Legal, {215.9, 355.6}},
+        Paper{snow_shot::pdf::PaperSize::Custom, {123.75, 234.5}},
     };
     for (const auto& paper : papers) {
         ImageStitchingPdfSettings settings;
-        settings.paperSize = paper.type;
-        settings.customWidthMm = 123.75;
-        settings.customHeightMm = 234.5;
+        settings.page.paperSize = paper.type;
+        settings.page.customMillimeters = {123.75, 234.5};
         for (const auto orientation :
-             {ImageStitchingPdfOrientation::Portrait, ImageStitchingPdfOrientation::Landscape}) {
-            settings.orientation = orientation;
+             {snow_shot::pdf::Orientation::Portrait, snow_shot::pdf::Orientation::Landscape}) {
+            settings.page.orientation = orientation;
             QSizeF expected = paper.size;
-            if (orientation == ImageStitchingPdfOrientation::Landscape)
+            if (paper.type != snow_shot::pdf::PaperSize::Custom &&
+                orientation == snow_shot::pdf::Orientation::Landscape)
                 expected.transpose();
-            const auto layout = calculateImageStitchingPdfPageLayout({100, 200}, settings);
+            const auto layout = settings.activePage().layout({100, 200});
             require(layout.isValid() && layout.pageMillimeters == expected &&
                         layout.contentMillimeters ==
                             QRectF(10, 10, expected.width() - 20, expected.height() - 20),
@@ -191,36 +191,35 @@ void paperAndImageGeometry() {
         }
     }
     ImageStitchingPdfSettings settings;
-    settings.marginLeftMm = 12;
-    settings.marginRightMm = 23;
-    settings.marginTopMm = 34;
-    settings.marginBottomMm = 45;
-    const auto wide = calculateImageStitchingPdfPageLayout({2000, 1000}, settings);
+    settings.page.margins.setLeft(12);
+    settings.page.margins.setRight(23);
+    settings.page.margins.setTop(34);
+    settings.page.margins.setBottom(45);
+    const auto wide = settings.activePage().layout({2000, 1000});
     require(wide.contentMillimeters == QRectF(12, 34, 175, 218) &&
                 wide.imageMillimeters == QRectF(12, 99.25, 175, 87.5),
             "asymmetric margins define the complete image area and accurate centering");
-    const auto longImage = calculateImageStitchingPdfPageLayout({1, 1000000}, settings);
+    const auto longImage = settings.activePage().layout({1, 1000000});
     require(longImage.isValid() && near(longImage.imageMillimeters.height(), 218) &&
                 near(longImage.imageMillimeters.width(), 0.000218) &&
                 near(longImage.imageMillimeters.center().x(), 99.5),
             "long images fit on one page without crop or aspect-ratio distortion");
-    settings.marginTopMm = settings.marginBottomMm = settings.marginLeftMm =
-        settings.marginRightMm = 0;
-    const auto borderless = calculateImageStitchingPdfPageLayout({210, 297}, settings);
+    settings.page.margins = snow_shot::pdf::uniformMargins(0);
+    const auto borderless = settings.activePage().layout({210, 297});
     require(borderless.isValid() && borderless.imageMillimeters == QRectF(0, 0, 210, 297),
             "zero margins can fit an image across the entire page");
-    require(!calculateImageStitchingPdfPageLayout({}, settings).isValid(),
+    require(!settings.activePage().layout({}).isValid(),
             "invalid transformed source dimensions cannot form a page");
 }
 
 void imageSizeGeometry() {
     ImageStitchingPdfSettings settings;
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
     for (const auto orientation :
-         {ImageStitchingPdfOrientation::Portrait, ImageStitchingPdfOrientation::Landscape}) {
-        settings.orientation = orientation;
+         {snow_shot::pdf::Orientation::Portrait, snow_shot::pdf::Orientation::Landscape}) {
+        settings.page.orientation = orientation;
         for (const auto pixels : {QSize(96, 192), QSize(192, 96), QSize(1, 1)}) {
-            const auto layout = calculateImageStitchingPdfPageLayout(pixels, settings);
+            const auto layout = settings.activePage().layout(pixels);
             const QSizeF expected = QSizeF(pixels) * (25.4 / 96.0);
             require(layout.isValid() && layout.pageMillimeters == expected &&
                         layout.contentMillimeters == QRectF(QPointF(0, 0), expected) &&
@@ -232,26 +231,23 @@ void imageSizeGeometry() {
     ImageStitchingDocument document;
     const auto id = document.append(fixture({96, 192}), QStringLiteral("rotated"));
     require(id && document.rotate(id, true), "rotate the image-sized page fixture");
-    const auto rotated =
-        calculateImageStitchingPdfPageLayout(transformedSize(document.items().first()), settings);
+    const auto rotated = settings.activePage().layout(transformedSize(document.items().first()));
     require(near(rotated.pageMillimeters.width(), 50.8) &&
                 near(rotated.pageMillimeters.height(), 25.4),
             "image-sized paper follows the transformed original dimensions");
-    settings.customWidthMm = std::numeric_limits<qreal>::quiet_NaN();
-    settings.marginTopMm = std::numeric_limits<qreal>::quiet_NaN();
-    settings.marginLeftMm = -1;
+    settings.page.customMillimeters.setWidth(std::numeric_limits<qreal>::quiet_NaN());
+    settings.page.margins.setTop(std::numeric_limits<qreal>::quiet_NaN());
+    settings.page.margins.setLeft(-1);
     require(validateImageStitchingPdfSettings(settings).isEmpty() &&
-                calculateImageStitchingPdfPageLayout({96, 192}, settings).isValid(),
+                settings.activePage().layout({96, 192}).isValid(),
             "inactive paper and margin drafts do not block image-sized pages");
-    settings.paperSize = ImageStitchingPdfPaperSize::Custom;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::Custom;
     require(!validateImageStitchingPdfSettings(settings).isEmpty(),
             "switching back to paper sizing restores validation of saved drafts");
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
-    require(
-        !calculateImageStitchingPdfPageLayout({}, settings).isValid() &&
-            !calculateImageStitchingPdfPageLayout({std::numeric_limits<int>::max(), 1}, settings)
-                 .isValid(),
-        "image-sized pages reject empty images and dimensions beyond the PDF limit");
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
+    require(!settings.activePage().layout({}).isValid() &&
+                !settings.activePage().layout({std::numeric_limits<int>::max(), 1}).isValid(),
+            "image-sized pages reject empty images and dimensions beyond the PDF limit");
 }
 
 void contentGeneration() {
@@ -264,7 +260,7 @@ void contentGeneration() {
     staticSettings.spacing = 12;
     document.setSettings(staticSettings);
     auto pdfSettings = document.pdfSettings();
-    pdfSettings.marginTopMm = 14.5;
+    pdfSettings.page.margins.setTop(14.5);
     document.setPdfSettings(pdfSettings);
     require(document.contentRevision() == 0, "empty clear, selection, output type and layout "
                                              "settings do not advance content generation");
@@ -303,22 +299,21 @@ void fieldValidationAndLastValidState() {
     const qreal infinity = std::numeric_limits<qreal>::infinity();
     for (const auto value : {qreal(-1), qreal(0), nan, infinity}) {
         ImageStitchingPdfSettings settings;
-        settings.paperSize = ImageStitchingPdfPaperSize::Custom;
-        settings.customWidthMm = value;
-        settings.customHeightMm = value;
+        settings.page.paperSize = snow_shot::pdf::PaperSize::Custom;
+        settings.page.customMillimeters = {value, value};
         const auto errors = validateImageStitchingPdfSettings(settings);
         require(errors.contains(QStringLiteral("custom_width_mm")) &&
                     errors.contains(QStringLiteral("custom_height_mm")) &&
-                    !calculateImageStitchingPdfPageLayout({20, 10}, settings).isValid(),
+                    !settings.activePage().layout({20, 10}).isValid(),
                 "nonpositive and nonfinite custom dimensions produce field-level errors");
     }
     ImageStitchingPdfSettings maximum;
-    maximum.paperSize = ImageStitchingPdfPaperSize::Custom;
-    maximum.customWidthMm = maximum.customHeightMm = 381'000'000;
+    maximum.page.paperSize = snow_shot::pdf::PaperSize::Custom;
+    maximum.page.customMillimeters = {381'000'000, 381'000'000};
     require(validateImageStitchingPdfSettings(maximum).isEmpty(),
             "the physical PDF MediaBox and UserUnit limit remains valid");
     for (const auto value : {qreal(381'000'001), qreal(1e308)}) {
-        maximum.customWidthMm = maximum.customHeightMm = value;
+        maximum.page.customMillimeters = {value, value};
         const auto errors = validateImageStitchingPdfSettings(maximum);
         require(errors.contains(QStringLiteral("custom_width_mm")) &&
                     errors.contains(QStringLiteral("custom_height_mm")),
@@ -326,8 +321,7 @@ void fieldValidationAndLastValidState() {
     }
     for (const auto value : {qreal(-1), nan, infinity}) {
         ImageStitchingPdfSettings settings;
-        settings.marginLeftMm = settings.marginRightMm = settings.marginTopMm =
-            settings.marginBottomMm = value;
+        settings.page.margins = snow_shot::pdf::uniformMargins(value);
         const auto errors = validateImageStitchingPdfSettings(settings);
         require(errors.contains(QStringLiteral("margin_left_mm")) &&
                     errors.contains(QStringLiteral("margin_right_mm")) &&
@@ -336,21 +330,21 @@ void fieldValidationAndLastValidState() {
                 "negative and nonfinite margins identify each invalid field");
     }
     ImageStitchingPdfSettings margins;
-    margins.marginLeftMm = 200;
-    margins.marginRightMm = 10;
+    margins.page.margins.setLeft(200);
+    margins.page.margins.setRight(10);
     require(
         validateImageStitchingPdfSettings(margins).contains(QStringLiteral("margin_left_mm")) &&
             validateImageStitchingPdfSettings(margins).contains(QStringLiteral("margin_right_mm")),
         "margins must leave strictly positive width, including the exact boundary");
     margins = {};
-    margins.marginTopMm = 300;
+    margins.page.margins.setTop(300);
     require(
         validateImageStitchingPdfSettings(margins).contains(QStringLiteral("margin_top_mm")) &&
             validateImageStitchingPdfSettings(margins).contains(QStringLiteral("margin_bottom_mm")),
         "margins must leave strictly positive height");
     ImageStitchingPdfSettings malformed;
-    malformed.paperSize = static_cast<ImageStitchingPdfPaperSize>(999);
-    malformed.orientation = static_cast<ImageStitchingPdfOrientation>(999);
+    malformed.page.paperSize = static_cast<snow_shot::pdf::PaperSize>(999);
+    malformed.page.orientation = static_cast<snow_shot::pdf::Orientation>(999);
     malformed.exportMode = static_cast<ImageStitchingPdfExportMode>(999);
     const auto malformedErrors = validateImageStitchingPdfSettings(malformed);
     require(malformedErrors.size() == 3,
@@ -358,24 +352,24 @@ void fieldValidationAndLastValidState() {
 
     ImageStitchingDocument document;
     ImageStitchingPdfSettings valid;
-    valid.marginTopMm = 22.25;
+    valid.page.margins.setTop(22.25);
     document.setPdfSettings(valid);
     auto invalid = valid;
-    invalid.marginTopMm = nan;
+    invalid.page.margins.setTop(nan);
     int changes = 0;
     QObject::connect(&document, &ImageStitchingDocument::changed, &document, [&] { ++changes; });
     document.setPdfSettings(invalid);
     document.setPdfSettings(invalid);
-    require(changes == 1 && std::isnan(document.pdfSettings().marginTopMm) &&
+    require(changes == 1 && std::isnan(document.pdfSettings().page.margins.top()) &&
                 document.lastValidPdfSettings() == valid,
             "incomplete settings remain editable while the last valid preview and notifications "
             "stay stable");
     document.setOutputType(ImageStitchingOutputType::PdfDocument);
     document.setOutputType(ImageStitchingOutputType::StaticImage);
-    require(std::isnan(document.pdfSettings().marginTopMm) &&
+    require(std::isnan(document.pdfSettings().page.margins.top()) &&
                 document.lastValidPdfSettings() == valid,
             "switching output type preserves invalid form state and its last valid preview");
-    invalid.marginTopMm = 4.125;
+    invalid.page.margins.setTop(4.125);
     document.setPdfSettings(invalid);
     require(document.lastValidPdfSettings() == invalid,
             "correcting a field promptly advances the valid preview settings");
@@ -388,8 +382,8 @@ void settingsPersistence() {
     storage::ConfigurationStore configuration(path, true, true, 60000);
     ImageStitchingSettingsStore store(configuration);
     const auto uniform = [](const ImageStitchingPdfSettings& settings, qreal value) {
-        return settings.marginTopMm == value && settings.marginBottomMm == value &&
-               settings.marginLeftMm == value && settings.marginRightMm == value;
+        return settings.page.margins.top() == value && settings.page.margins.bottom() == value &&
+               settings.page.margins.left() == value && settings.page.margins.right() == value;
     };
     require(store.readPdf() == ImageStitchingPdfSettings{},
             "PDF settings defaults come from the schema");
@@ -408,11 +402,10 @@ void settingsPersistence() {
             "storage on read");
     auto first = store.readPdf();
     auto second = first;
-    first.paperSize = ImageStitchingPdfPaperSize::Legal;
+    first.page.paperSize = snow_shot::pdf::PaperSize::Legal;
     require(store.writePdf(QStringLiteral("paper_size"), first),
             "paper preferences persist independently from the shared page margin");
-    second.marginTopMm = second.marginBottomMm = second.marginLeftMm = second.marginRightMm =
-        24.375;
+    second.page.margins = snow_shot::pdf::uniformMargins(24.375);
     const QStringList marginKeys{QStringLiteral("collage/pdf_margin_top_mm"),
                                  QStringLiteral("collage/pdf_margin_bottom_mm"),
                                  QStringLiteral("collage/pdf_margin_left_mm"),
@@ -438,18 +431,18 @@ void settingsPersistence() {
     require(atomic && changedMargins == expectedKeys,
             "one margin alias updates all four stored keys before announcing any change");
     const auto merged = store.readPdf();
-    require(merged.paperSize == ImageStitchingPdfPaperSize::Legal && uniform(merged, 24.375),
+    require(merged.page.paperSize == snow_shot::pdf::PaperSize::Legal && uniform(merged, 24.375),
             "a shared margin edit preserves newer paper settings from another independent window");
     ImageStitchingSettings raster;
     raster.border = 13;
     require(store.write(QStringLiteral("border_px"), raster) && store.readPdf() == merged,
             "static layout persistence does not overwrite PDF preferences");
     first = merged;
-    first.marginLeftMm = -1;
+    first.page.margins.setLeft(-1);
     require(!store.writePdf(QStringLiteral("margin_mm"), first) && store.readPdf() == merged,
             "invalid document margins cannot be persisted through the uniform alias");
     first = merged;
-    first.marginLeftMm = 22.5;
+    first.page.margins.setLeft(22.5);
     require(validateImageStitchingPdfSettings(first).isEmpty() &&
                 !store.writePdf(QStringLiteral("margin_mm"), first) && store.readPdf() == merged,
             "the uniform persistence alias rejects an unequal tuple without partially changing "
@@ -489,14 +482,16 @@ void imageSizePersistence() {
     storage::ConfigurationStore configuration(path, true, true, 60000);
     ImageStitchingSettingsStore store(configuration);
     auto settings = store.readPdf();
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
-    settings.orientation = ImageStitchingPdfOrientation::Landscape;
-    require(
-        store.writePdf({QStringLiteral("paper_size"), QStringLiteral("orientation")}, settings) &&
-            configuration.value(QStringLiteral("collage/pdf_paper_size")).toString() ==
-                QStringLiteral("image_size") &&
-            store.readPdf() == settings,
-        "image size persists with a stable key while retaining independent paper settings");
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
+    settings.templatePaperSize = snow_shot::pdf::PaperSize::Letter;
+    settings.page.orientation = snow_shot::pdf::Orientation::Landscape;
+    require(store.writePdf({QStringLiteral("paper_size"), QStringLiteral("template_paper_size"),
+                            QStringLiteral("orientation")},
+                           settings) &&
+                configuration.value(QStringLiteral("collage/pdf_paper_size")).toString() ==
+                    QStringLiteral("image_size") &&
+                store.readPdf() == settings,
+            "image size persists with a stable key while retaining independent paper settings");
     require(configuration.flushNow().success, "persist the image-size preference");
     storage::ConfigurationStore reopened(path, true, true, 60000);
     require(ImageStitchingSettingsStore(reopened).readPdf() == settings,
@@ -511,11 +506,10 @@ void inactiveDraftPersistence() {
     ImageStitchingSettingsStore store(configuration);
     const auto previous = store.readPdf();
     auto draft = previous;
-    draft.paperSize = ImageStitchingPdfPaperSize::ImageSize;
+    draft.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
     draft.exportMode = ImageStitchingPdfExportMode::PerPage;
-    draft.customWidthMm = std::numeric_limits<qreal>::quiet_NaN();
-    draft.customHeightMm = 0;
-    draft.marginTopMm = draft.marginBottomMm = draft.marginLeftMm = draft.marginRightMm = -1;
+    draft.page.customMillimeters = {std::numeric_limits<qreal>::quiet_NaN(), 0};
+    draft.page.margins = snow_shot::pdf::uniformMargins(-1);
     const QStringList fields{QStringLiteral("paper_size"), QStringLiteral("custom_width_mm"),
                              QStringLiteral("custom_height_mm"), QStringLiteral("margin_mm"),
                              QStringLiteral("export_mode")};
@@ -527,23 +521,22 @@ void inactiveDraftPersistence() {
                 store.writePdf(ready, draft),
             "independent valid preferences can persist while invalid fields remain pending");
     auto expected = previous;
-    expected.paperSize = ImageStitchingPdfPaperSize::ImageSize;
+    expected.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
     expected.exportMode = ImageStitchingPdfExportMode::PerPage;
-    require(store.readPdf() == expected && std::isnan(draft.customWidthMm) &&
-                draft.marginTopMm == -1,
+    require(store.readPdf() == expected && std::isnan(draft.page.customMillimeters.width()) &&
+                draft.page.margins.top() == -1,
             "saving eligible fields preserves both previous hidden preferences and raw drafts");
-    draft.customWidthMm = 180.5;
-    draft.customHeightMm = 260.25;
-    draft.marginTopMm = draft.marginBottomMm = draft.marginLeftMm = draft.marginRightMm = 12.5;
+    draft.page.customMillimeters = {180.5, 260.25};
+    draft.page.margins = snow_shot::pdf::uniformMargins(12.5);
     require(ImageStitchingSettingsStore::persistablePdfFields(fields, draft) == fields &&
                 store.writePdf(fields, draft) && store.readPdf() == draft,
             "corrected dimensions and uniform margins become eligible together");
-    draft.marginLeftMm = 13;
+    draft.page.margins.setLeft(13);
     require(!ImageStitchingSettingsStore::persistablePdfFields({QStringLiteral("margin_mm")}, draft)
                     .contains(QStringLiteral("margin_mm")) &&
                 !store.writePdf(QStringLiteral("margin_mm"), draft),
             "the uniform alias cannot silently persist an unequal margin tuple");
-    draft.orientation = static_cast<ImageStitchingPdfOrientation>(-1);
+    draft.page.orientation = static_cast<snow_shot::pdf::Orientation>(-1);
     require(
         ImageStitchingSettingsStore::persistablePdfFields({QStringLiteral("orientation")}, draft)
                 .isEmpty() &&
@@ -592,12 +585,12 @@ void templateGeometryAndPagination() {
                     imageStitchingPdfPageCount(item.capacity + 1, settings) == 2,
                 "all template capacities produce composed page counts");
         for (const auto orientation :
-             {ImageStitchingPdfOrientation::Portrait, ImageStitchingPdfOrientation::Landscape}) {
-            settings.orientation = orientation;
+             {snow_shot::pdf::Orientation::Portrait, snow_shot::pdf::Orientation::Landscape}) {
+            settings.page.orientation = orientation;
             const auto page = calculateImageStitchingPdfComposedPage(document.items(), settings, 0);
             require(page.isValid() && page.cells.size() == item.capacity,
                     "all templates produce valid portrait and landscape cells");
-            const bool landscape = orientation == ImageStitchingPdfOrientation::Landscape;
+            const bool landscape = orientation == snow_shot::pdf::Orientation::Landscape;
             require(page.pageMillimeters == (landscape ? QSizeF(297, 210) : QSizeF(210, 297)),
                     "template orientation controls paper dimensions");
             for (qsizetype index = 0; index < page.cells.size(); ++index) {
@@ -644,7 +637,7 @@ void templateGeometryAndPagination() {
         }
     }
     settings.templateType = ImageStitchingPdfTemplateType::FourImages;
-    settings.orientation = ImageStitchingPdfOrientation::Portrait;
+    settings.page.orientation = snow_shot::pdf::Orientation::Portrait;
     auto page = calculateImageStitchingPdfComposedPage(document.items(), settings, 0);
     require(page.cells[0].clipMillimeters == QRectF(10, 10, 92.5, 136) &&
                 page.cells[1].clipMillimeters == QRectF(107.5, 10, 92.5, 136) &&
@@ -659,7 +652,7 @@ void templateGeometryAndPagination() {
             page.cells[3].clipMillimeters.left() == page.cells[1].clipMillimeters.left() &&
             page.cells[4].clipMillimeters.left() == page.cells[1].clipMillimeters.left(),
         "five-image order alternates left and right sections before filling the final right cell");
-    settings.orientation = ImageStitchingPdfOrientation::Landscape;
+    settings.page.orientation = snow_shot::pdf::Orientation::Landscape;
     page = calculateImageStitchingPdfComposedPage(document.items(), settings, 0);
     require(page.cells[0].clipMillimeters == QRectF(10, 10, 136, 92.5) &&
                 page.cells[1].clipMillimeters == QRectF(10, 107.5, 89, 92.5) &&
@@ -684,17 +677,19 @@ void templateGeometryAndPagination() {
                 page.cells[2].clipMillimeters.topLeft() == QPointF(104, 10) &&
                 page.cells[6].clipMillimeters.topLeft() == QPointF(221.5, 107.5),
             "landscape seven-image layout alternates top and bottom before its last bottom cell");
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
     require(calculateImageStitchingPdfComposedPage(document.items(), settings, 0).pageMillimeters ==
                     QSizeF(297, 210) &&
-                settings.paperSize == ImageStitchingPdfPaperSize::ImageSize,
-            "template Image Size uses oriented A4 without changing the preference");
-    settings.paperSize = ImageStitchingPdfPaperSize::Custom;
-    settings.customWidthMm = 50;
-    settings.customHeightMm = 70;
-    settings.marginLeftMm = settings.marginRightMm = settings.marginTopMm =
-        settings.marginBottomMm = 5;
-    settings.marginLeftMm = settings.marginRightMm = 20;
+                settings.page.paperSize == snow_shot::pdf::PaperSize::ImageSize,
+            "page-based Image Size is independent of template A4");
+    settings.templatePaperSize = snow_shot::pdf::PaperSize::ImageSize;
+    require(validateImageStitchingPdfSettings(settings).contains(QStringLiteral("paper_size")),
+            "a template must have fixed paper dimensions");
+    settings.templatePaperSize = snow_shot::pdf::PaperSize::Custom;
+    settings.page.customMillimeters = {70, 50};
+    settings.page.margins = snow_shot::pdf::uniformMargins(5);
+    settings.page.margins.setLeft(20);
+    settings.page.margins.setRight(20);
     settings.templateType = ImageStitchingPdfTemplateType::IdCard;
     page = calculateImageStitchingPdfComposedPage(document.items(), settings, 0);
     require(page.isValid() && near(page.cells[0].clipMillimeters.width(), 12.5) &&
@@ -773,6 +768,11 @@ void templatePlacementAndTransforms() {
             !document.setPdfPlacement(second, {{std::numeric_limits<qreal>::quiet_NaN(), 0}, 1}),
         "invalid placement values are rejected");
     const auto rotatedTransform = document.items()[0].transform;
+    settings.templatePaperSize = snow_shot::pdf::PaperSize::Custom;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
+    document.setPdfSettings(settings);
+    require(document.items()[0].pdfPlacement == placement,
+            "changing the paper label without changing physical cells must retain placement");
     settings.stitchingMethod = ImageStitchingPdfStitchingMethod::PageBased;
     document.setPdfSettings(settings);
     settings.stitchingMethod = ImageStitchingPdfStitchingMethod::TemplateBased;

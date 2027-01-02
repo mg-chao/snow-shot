@@ -8424,7 +8424,7 @@ void ScreenshotPinnedWindow::printContent() {
                 {{QStringLiteral("request_kind"), QStringLiteral("pinned")},
                  {QStringLiteral("operation"), QString::number(replacement)},
                  {QStringLiteral("stage"), !snapshotSucceeded ? QStringLiteral("export_image")
-                                           : !printer ? QStringLiteral("service_destroyed")
+                                           : !printer         ? QStringLiteral("service_destroyed")
                                                       : QStringLiteral("service_rejected")}},
                 QtWarningMsg);
             finished({ScreenshotPrintService::Status::Failed,
@@ -8744,7 +8744,7 @@ void ScreenshotPinnedWindow::saveImageAsFile(std::shared_ptr<ScreenshotExportArt
             setProperty("saveDialogOpen", false);
         return;
     }
-    const ScreenshotPdfOptions pdf{screenshot_pdf::pageSizeForKey(outputSettings.pdfPageSize())};
+    const ScreenshotPdfOptions pdf{outputSettings.pdfPage()};
     const auto defaults = screenshotManualSaveDefaults();
     QString selectedFilter = defaults.selectedFilter;
     const QPointer<ScreenshotPinnedWindow> dialogLifetime(this);

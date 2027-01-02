@@ -150,11 +150,69 @@ enum CompressionLevel {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum PdfPageSize {
+enum PdfPagePreset {
     ImageSize,
     A4Portrait,
     A4Landscape,
 }
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum StandardPaper {
+    A3,
+    A4,
+    A5,
+    B5,
+    Letter,
+    Legal,
+}
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PdfOrientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "paper", rename_all = "snake_case", deny_unknown_fields)]
+enum PdfPhysicalPage {
+    /// The final positive dimensions determine the orientation.
+    Custom {
+        #[schemars(extend("exclusiveMinimum" = 0.0))]
+        width_mm: f64,
+        #[schemars(extend("exclusiveMinimum" = 0.0))]
+        height_mm: f64,
+        #[serde(default)]
+        #[schemars(range(min = 0.0))]
+        margin_mm: f64,
+    },
+    /// Use the image at 96 DPI without margins.
+    ImageSize {},
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+enum PdfPageSize {
+    Preset(PdfPagePreset),
+    Standard {
+        paper: StandardPaper,
+        #[serde(default)]
+        orientation: PdfOrientation,
+        #[serde(default)]
+        #[schemars(range(min = 0.0))]
+        margin_mm: f64,
+    },
+    Physical(PdfPhysicalPage),
+}
+
+impl Default for PdfPageSize {
+    fn default() -> Self {
+        Self::Preset(PdfPagePreset::A4Portrait)
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Output {
@@ -183,10 +241,10 @@ struct Save {
     #[serde(default)]
     compression_level: Option<CompressionLevel>,
     #[serde(default)]
-    pdf_page_size: Option<PdfPageSize>,
+    pdf_page_size: PdfPageSize,
     #[serde(default)]
     #[schemars(length(max = 1024))]
-    pdf_title: Option<String>,
+    pdf_title: String,
 }
 #[derive(Deserialize, JsonSchema)]
 struct Finish {
@@ -205,10 +263,10 @@ struct Finish {
     #[serde(default)]
     compression_level: Option<CompressionLevel>,
     #[serde(default)]
-    pdf_page_size: Option<PdfPageSize>,
+    pdf_page_size: PdfPageSize,
     #[serde(default)]
     #[schemars(length(max = 1024))]
-    pdf_title: Option<String>,
+    pdf_title: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -237,10 +295,10 @@ struct Direct {
     #[serde(default)]
     compression_level: Option<CompressionLevel>,
     #[serde(default)]
-    pdf_page_size: Option<PdfPageSize>,
+    pdf_page_size: PdfPageSize,
     #[serde(default)]
     #[schemars(length(max = 1024))]
-    pdf_title: Option<String>,
+    pdf_title: String,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

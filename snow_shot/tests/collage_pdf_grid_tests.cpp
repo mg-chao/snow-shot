@@ -181,27 +181,25 @@ void pageLayoutAndResponsiveColumns() {
     pump();
     require(grid.property("columnCount").toInt() == 1, "small viewport must retain one column");
     auto settings = document.pdfSettings();
-    settings.orientation = ImageStitchingPdfOrientation::Landscape;
-    settings.marginLeftMm = 20;
-    settings.marginRightMm = 30;
+    settings.page.orientation = snow_shot::pdf::Orientation::Landscape;
+    settings.page.margins.setLeft(20);
+    settings.page.margins.setRight(30);
     document.setPdfSettings(settings);
     pump();
     firstCard = card(grid, first);
     const auto landscape = firstCard->property("paperRect").toRectF();
     require(landscape.width() > landscape.height(),
             "orientation edits must immediately update paper proportions");
-    settings.customWidthMm = 10;
-    settings.customHeightMm = 400;
-    settings.paperSize = ImageStitchingPdfPaperSize::Custom;
-    settings.orientation = ImageStitchingPdfOrientation::Portrait;
-    settings.marginLeftMm = settings.marginRightMm = 0;
-    settings.marginTopMm = settings.marginBottomMm = 0;
+    settings.page.customMillimeters = {10, 400};
+    settings.page.paperSize = snow_shot::pdf::PaperSize::Custom;
+    settings.page.orientation = snow_shot::pdf::Orientation::Portrait;
+    settings.page.margins = snow_shot::pdf::uniformMargins(0);
     document.setPdfSettings(settings);
     pump();
     const auto custom = card(grid, first)->property("paperRect").toRectF();
     require(std::abs(custom.width() / custom.height() - 10.0 / 400.0) < 0.001,
             "extreme custom paper must show its actual proportions");
-    settings.marginLeftMm = 20;
+    settings.page.margins.setLeft(20);
     document.setPdfSettings(settings);
     pump();
     require(grid.findChild<QLabel*>(QStringLiteral("collagePdfValidationNotice"))->isVisible() &&
@@ -221,8 +219,7 @@ void solidContentBordersAtEveryDpi() {
         themes.setPreset(scheme);
         for (const qreal margin : {0.0, 10.0}) {
             auto settings = document.pdfSettings();
-            settings.marginLeftMm = settings.marginRightMm = margin;
-            settings.marginTopMm = settings.marginBottomMm = margin;
+            settings.page.margins = snow_shot::pdf::uniformMargins(margin);
             document.setPdfSettings(settings);
             pump();
             auto* page = card(grid, id);
@@ -287,8 +284,8 @@ void imageSizedPagePreview() {
     ImageStitchingPdfPageGrid grid(&document);
     show(grid);
     auto settings = document.pdfSettings();
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
-    settings.orientation = ImageStitchingPdfOrientation::Landscape;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
+    settings.page.orientation = snow_shot::pdf::Orientation::Landscape;
     document.setPdfSettings(settings);
     pump();
     const auto check = [&](quint64 id, qreal ratio) {
@@ -311,7 +308,7 @@ void imageSizedPagePreview() {
     pump();
     check(first, 0.5);
     check(second, 1.0 / 3.0);
-    settings.paperSize = ImageStitchingPdfPaperSize::A4;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::A4;
     document.setPdfSettings(settings);
     pump();
     const auto paper = card(grid, first)->property("paperRect").toRectF();
@@ -706,8 +703,7 @@ void originalPreviewIsolationAndOrder() {
     const auto transform = document.items()[1].transform;
     const auto pixels = document.items()[1].image.constBits();
     const auto settings = document.pdfSettings();
-    const auto layout =
-        calculateImageStitchingPdfPageLayout(transformedSize(document.items()[1]), settings);
+    const auto layout = settings.activePage().layout(transformedSize(document.items()[1]));
     auto* reply = viewer->imageLoader()->load(viewer->itemAt(1).source, {}, &grid);
     waitUntil([&] { return reply->isFinished(); });
     require(reply->isSuccessful() && reply->image().size() == QSize(50, 120) &&
@@ -720,8 +716,8 @@ void originalPreviewIsolationAndOrder() {
     viewer->flipY();
     viewer->zoomOut();
     pump();
-    const auto after = calculateImageStitchingPdfPageLayout(transformedSize(document.items()[1]),
-                                                            document.pdfSettings());
+    const auto after =
+        document.pdfSettings().activePage().layout(transformedSize(document.items()[1]));
     require(document.items()[1].transform == transform &&
                 document.items()[1].image.constBits() == pixels &&
                 document.pdfSettings() == settings &&
@@ -804,7 +800,7 @@ void emptyImportAndVirtualization() {
     require(document.selectedId() == ids.back() && card(grid, ids.back())->hasFocus(),
             "keyboard navigation must materialize and reveal a distant page");
     auto settings = document.pdfSettings();
-    settings.marginTopMm = 25;
+    settings.page.margins.setTop(25);
     document.setPdfSettings(settings);
     document.clear();
     pump();

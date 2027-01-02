@@ -295,13 +295,13 @@ void combinedOrderAndGeometry(const QString& directory) {
     auto items = document.items();
     std::reverse(items.begin(), items.end());
     ImageStitchingPdfSettings settings;
-    settings.marginTopMm = 17;
-    settings.marginBottomMm = 13;
-    settings.marginLeftMm = 23;
-    settings.marginRightMm = 7;
+    settings.page.margins.setTop(17);
+    settings.page.margins.setBottom(13);
+    settings.page.margins.setLeft(23);
+    settings.page.margins.setRight(7);
     for (auto orientation :
-         {ImageStitchingPdfOrientation::Portrait, ImageStitchingPdfOrientation::Landscape}) {
-        settings.orientation = orientation;
+         {snow_shot::pdf::Orientation::Portrait, snow_shot::pdf::Orientation::Landscape}) {
+        settings.page.orientation = orientation;
         const QString path = QDir(directory).filePath(
             QStringLiteral("combined-%1.pdf").arg(static_cast<int>(orientation)));
         qsizetype progressedPage = 0;
@@ -316,7 +316,7 @@ void combinedOrderAndGeometry(const QString& directory) {
                 "combined export must return one finalized file for all completed pages");
         const auto pdf = read(path);
         structure(pdf, 2);
-        const QByteArray media = orientation == ImageStitchingPdfOrientation::Portrait
+        const QByteArray media = orientation == snow_shot::pdf::Orientation::Portrait
                                      ? "/MediaBox [0 0 595.27559055 841.88976378]"
                                      : "/MediaBox [0 0 841.88976378 595.27559055]";
         require(pdf.count(media) == 2, "all pages must share selected physical paper dimensions");
@@ -325,8 +325,7 @@ void combinedOrderAndGeometry(const QString& directory) {
                     images.first().pixelColor(0, 0) == QColor(Qt::blue) &&
                     images.last().pixelColor(0, 0) == QColor(Qt::red),
                 "long image tiles must remain on one page and preserve current image order");
-        const auto layout =
-            calculateImageStitchingPdfPageLayout(transformedSize(items.first()), settings);
+        const auto layout = settings.activePage().layout(transformedSize(items.first()));
         const auto number = [](qreal value) { return QByteArray::number(value, 'f', 8); };
         constexpr qreal points = 72.0 / 25.4;
         require(pdf.contains(number(layout.imageMillimeters.left() * points)),
@@ -341,8 +340,8 @@ void imageSizedPages(const QString& directory) {
     require(first && second && document.rotate(second, true),
             "image-sized PDF fixtures must import and rotate");
     ImageStitchingPdfSettings settings;
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
-    settings.orientation = ImageStitchingPdfOrientation::Landscape;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
+    settings.page.orientation = snow_shot::pdf::Orientation::Landscape;
     const QList<QSize> expected{QSize(96, 192), QSize(96, 48)};
     for (const auto mode :
          {ImageStitchingPdfExportMode::Combined, ImageStitchingPdfExportMode::PerPage}) {
@@ -518,11 +517,11 @@ void invalidInput(const QString& directory) {
     require(document.append(fixture(), QStringLiteral("invalid.png")), "fixture must import");
     const QString path = QDir(directory).filePath(QStringLiteral("invalid.pdf"));
     ImageStitchingPdfSettings settings;
-    settings.marginLeftMm = 300;
+    settings.page.margins.setLeft(300);
     require(!exportImageStitchingPdf(document.items(), settings, {path}).succeeded() &&
                 !QFileInfo::exists(path),
             "invalid settings must fail before creating any output file");
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
     for (int quality : {-1, 101}) {
         settings.imageQuality = quality;
         require(!exportImageStitchingPdf(document.items(), settings, {path}).succeeded() &&
@@ -621,13 +620,12 @@ void positiveTinyPaperKeepsNonzeroGeometry(const QString& directory) {
     ImageStitchingDocument document;
     require(document.append(fixture(), QStringLiteral("tiny-paper.png")), "fixture must import");
     ImageStitchingPdfSettings settings;
-    settings.paperSize = ImageStitchingPdfPaperSize::Custom;
-    settings.customWidthMm = 1e-10;
-    settings.customHeightMm = 2e-10;
-    settings.marginTopMm = 0;
-    settings.marginBottomMm = 0;
-    settings.marginLeftMm = 0;
-    settings.marginRightMm = 0;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::Custom;
+    settings.page.customMillimeters = {1e-10, 2e-10};
+    settings.page.margins.setTop(0);
+    settings.page.margins.setBottom(0);
+    settings.page.margins.setLeft(0);
+    settings.page.margins.setRight(0);
     const QString path = QDir(directory).filePath(QStringLiteral("tiny-paper.pdf"));
     require(exportImageStitchingPdf(document.items(), settings, {path}).succeeded(),
             "valid positive paper dimensions must export even below fixed decimal precision");
@@ -648,10 +646,11 @@ void positiveTinyPaperKeepsNonzeroGeometry(const QString& directory) {
     const qreal left = placement.captured(3).toDouble();
     const qreal bottom = placement.captured(4).toDouble();
     constexpr qreal points = 72.0 / 25.4;
-    require(pageWidth > 0 && pageHeight > 0 && imageWidth > 0 && imageHeight > 0 &&
-                std::abs(pageWidth / (settings.customWidthMm * points) - 1) < 1e-12 &&
-                std::abs(pageHeight / (settings.customHeightMm * points) - 1) < 1e-12,
-            "small nonzero page and image dimensions must retain their physical values");
+    require(
+        pageWidth > 0 && pageHeight > 0 && imageWidth > 0 && imageHeight > 0 &&
+            std::abs(pageWidth / (settings.page.customMillimeters.width() * points) - 1) < 1e-12 &&
+            std::abs(pageHeight / (settings.page.customMillimeters.height() * points) - 1) < 1e-12,
+        "small nonzero page and image dimensions must retain their physical values");
     require(std::abs(imageWidth / imageHeight - 7.0 / 11.0) < 1e-12 && left >= 0 && bottom >= 0 &&
                 left + imageWidth <= pageWidth * (1 + 1e-12) &&
                 bottom + imageHeight <= pageHeight * (1 + 1e-12),

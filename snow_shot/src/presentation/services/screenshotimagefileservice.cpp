@@ -332,16 +332,15 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::saveEncodedBytesAutoma
 }
 
 ScreenshotImageFileSaveResult ScreenshotImageFileService::savePdfAutomatically(
-    const screenshot_pdf::Payload& payload, const QStringList& directories,
+    const screenshot_pdf::PreparedImage& payload, const QStringList& directories,
     const QString& filenameFormat, const QDateTime& timestamp, ScreenshotPdfOptions options,
     std::function<bool()> cancelled, const snow_shot::storage::ScreenshotExportContext& names,
     bool retainFile, quint64 firstSuffix) {
-    return savePreparedAutomatically(directories, ScreenshotImageFileFormat::Pdf, filenameFormat,
-                                     timestamp, cancelled, names, retainFile, firstSuffix,
-                                     [&](const QString& path, const QString& name) {
-                                         options.title = QFileInfo(name).completeBaseName();
-                                         return writePdf(payload, path, options, cancelled);
-                                     });
+    return savePreparedAutomatically(
+        directories, ScreenshotImageFileFormat::Pdf, filenameFormat, timestamp, cancelled, names,
+        retainFile, firstSuffix, [&](const QString& path, const QString& name) {
+            return writePdf(payload, path, options.forFile(name), cancelled);
+        });
 }
 
 QString ScreenshotImageFileService::suggestedBaseName(const QDateTime& timestamp) {
@@ -613,9 +612,9 @@ ScreenshotImageFileService::writeEncodedFile(const QString& encodedFile, const Q
 }
 
 ScreenshotImageFileSaveResult
-ScreenshotImageFileService::writePdf(const screenshot_pdf::Payload& payload, const QString& path,
-                                     ScreenshotPdfOptions options, std::function<bool()> cancelled,
-                                     bool retainFile) {
+ScreenshotImageFileService::writePdf(const screenshot_pdf::PreparedImage& payload,
+                                     const QString& path, ScreenshotPdfOptions options,
+                                     std::function<bool()> cancelled, bool retainFile) {
     const QString outputPath = normalizedPath(path, ScreenshotImageFileFormat::Pdf);
     if (outputPath.isEmpty())
         return {{},
@@ -629,10 +628,7 @@ ScreenshotImageFileService::writePdf(const screenshot_pdf::Payload& payload, con
         return {{},
                 QCoreApplication::translate("ScreenshotImageFileService",
                                             "The output directory could not be created")};
-    if (options.title.isEmpty())
-        options.title = QFileInfo(outputPath).completeBaseName();
-    if (!options.creationTime.isValid())
-        options.creationTime = QDateTime::currentDateTimeUtc();
+    options = options.forFile(outputPath);
     return writeAtomically(outputPath, retainFile, [&](QIODevice* device, QString* error) {
         return screenshot_pdf::write(payload, device, options, error, cancelled);
     });
@@ -730,10 +726,9 @@ ScreenshotImageFileService::write(const ScreenshotImageRowSource& source, const 
     }
     if (format == ScreenshotImageFileFormat::Pdf) {
         QString error;
-        pdf.quality = qBound(0, encoding.quality, 100);
-        auto payload = screenshot_pdf::prepare(source, pdf.quality, &error);
-        return payload ? writePdf(*payload, outputPath, std::move(pdf),
-                                  source.cancellationRequested, retainFile)
+        auto payload = screenshot_pdf::prepare(source, encoding.quality, &error);
+        return payload ? writePdf(payload, outputPath, std::move(pdf), source.cancellationRequested,
+                                  retainFile)
                        : ScreenshotImageFileSaveResult{{}, error};
     }
     if (format == ScreenshotImageFileFormat::Tiff) {
@@ -783,14 +778,13 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
                                             "The screenshot image is empty")};
     }
 
-    pdf.quality = qBound(0, encoding.quality, 100);
-    return savePreparedAutomatically(candidateDirectories, format, filenameFormat, timestamp, {},
-                                     names, retainFile, 0,
-                                     [&](const QString& path, const QString& name) {
-                                         if (format == ScreenshotImageFileFormat::Pdf)
-                                             pdf.title = QFileInfo(name).completeBaseName();
-                                         return write(image, path, format, pdf, {}, encoding);
-                                     });
+    return savePreparedAutomatically(
+        candidateDirectories, format, filenameFormat, timestamp, {}, names, retainFile, 0,
+        [&](const QString& path, const QString& name) {
+            return write(image, path, format,
+                         format == ScreenshotImageFileFormat::Pdf ? pdf.forFile(name) : pdf, {},
+                         encoding);
+        });
 }
 
 ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
@@ -805,14 +799,13 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
                                             "The screenshot image source is empty")};
     }
 
-    pdf.quality = qBound(0, encoding.quality, 100);
-    return savePreparedAutomatically(candidateDirectories, format, filenameFormat, timestamp,
-                                     source.cancellationRequested, names, retainFile, firstSuffix,
-                                     [&](const QString& path, const QString& name) {
-                                         if (format == ScreenshotImageFileFormat::Pdf)
-                                             pdf.title = QFileInfo(name).completeBaseName();
-                                         return write(source, path, format, pdf, encoding);
-                                     });
+    return savePreparedAutomatically(
+        candidateDirectories, format, filenameFormat, timestamp, source.cancellationRequested,
+        names, retainFile, firstSuffix, [&](const QString& path, const QString& name) {
+            return write(source, path, format,
+                         format == ScreenshotImageFileFormat::Pdf ? pdf.forFile(name) : pdf,
+                         encoding);
+        });
 }
 
 ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
