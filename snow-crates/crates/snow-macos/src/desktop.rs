@@ -328,7 +328,7 @@ fn persistent_window_plan(
     plan.sources[0].destination.height = output.height;
     Ok(plan)
 }
-/// Display and region plans use only Quartz. A window needs ScreenCaptureKit's
+/// Display and region plans need only display geometry. A window needs ScreenCaptureKit's
 /// independent-window geometry, so keep its snapshot for the corresponding filter.
 struct Layout {
     plan: Plan,
@@ -377,9 +377,14 @@ impl Layout {
 
     fn discover(config: &DesktopConfig, deadline: Deadline) -> MacResult<Self> {
         deadline.remaining()?;
-        let layout = Self::discover_with(config, display::active_displays, |scope| {
-            content::shareable_content(deadline, &config.cancellation, scope)
-        })?;
+        let layout = Self::discover_with(
+            config,
+            || display::active_displays_for_capture(deadline, &config.cancellation),
+            |scope| content::shareable_content(deadline, &config.cancellation, scope),
+        )?;
+        if config.cancellation.is_canceled() {
+            return Err(MacError::Canceled);
+        }
         deadline.remaining()?;
         Ok(layout)
     }

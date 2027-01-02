@@ -300,7 +300,10 @@ impl FollowState {
                         return Err(MacError::Canceled);
                     }
                     let deadline = crate::deadline::Deadline::new(worker_config.timeout)?;
-                    let displays = display::active_displays()?;
+                    let displays = display::active_displays_for_capture(
+                        deadline,
+                        &worker_config.cancellation,
+                    )?;
                     let display = displays
                         .iter()
                         .find(|display| super::follow_policy::contains(display.bounds, cursor))

@@ -44,23 +44,38 @@ Display enumeration, display and region preparation, and layout refresh use
 Core Graphics. `CGGetActiveDisplayList` supplies the display IDs. Each mirror
 set contributes its source display. The current mode's pixel-to-point ratios
 applied to `CGDisplayBounds` preserve the oriented backing size, including on
-rotated Retina displays. These queries need neither screen recording permission
-nor a list of windows. Independent-window targets use ScreenCaptureKit for
-their geometry.
+rotated Retina displays. Display enumeration needs neither screen recording
+permission nor a list of windows. Independent-window targets use ScreenCaptureKit
+for their geometry.
+
+After wake, `CGDisplayCopyDisplayMode` can keep returning null for an active
+display. Only then does the reader request a snapshot of `NSScreen` sizes on
+the main thread. It matches the display ID and oriented point dimensions,
+uses `convertRectToBacking` for the pixel size, and keeps the Quartz origin.
+All affected displays share that snapshot for one layout read. Workers wait
+at most 250 ms so the GUI thread can join them during shutdown. Desktop
+discovery and follow-mouse preparation also honor the remaining capture
+deadline. Cancellation wakes the waiter and discards any late reply.
+A timeout is reported separately from a missing or inconsistent display,
+which invalidates the entire layout.
 
 When investigating a failed screenshot after wake, use **Settings → Export &
 storage → Data storage → Export logs → Copy**. The ZIP includes logs and crash
 reports. Ask for the local time of the failed attempt. Find `display.wake`
 and the next `macos.display_enumeration_failed` warning. Its `fields.reason`
 distinguishes an empty active list, a missing or mirrored primary, a failed
-mode lookup (`mode_unavailable`), and invalid display dimensions. The message
-records the generation and the IDs from that read when available. Match
+mode lookup with no usable AppKit size (`mode_unavailable`), and invalid
+display dimensions. The message records the generation and IDs from that read
+when available. For `mode_unavailable`, `fallback` identifies why the reader
+could not recover the backing size. In particular, `appkit_timeout` means
+the main thread did not supply a snapshot within the wait budget.
+Canceled reads produce no enumeration warning. Match
 `display_id` to `display.configuration` in the same session for Qt's last
 reported refresh rate. A mode lookup failure has no native rate to report.
 The `count` in `capture.finished` counts captured frames, while `active_count`
 in the warning counts the IDs returned by Core Graphics.
 
-One Core Graphics observation supplies the geometry for all monitor workers.
+All monitor workers use one layout from a single Core Graphics generation.
 Each worker reuses its display descriptor only while the display ID and the
 reconfiguration generation still match. From the first reconfiguration
 begin callback until the first completion, layout reads and reuse are
