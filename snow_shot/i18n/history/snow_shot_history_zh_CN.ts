@@ -2629,10 +2629,6 @@ Files:
             <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 自动化”中允许 Snow Shot 访问访达，然后重试</translation>
         </message>
         <message>
-            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
-            <translation>请选择与画笔马赛克或旋转后的马赛克不相交的条带</translation>
-        </message>
-        <message>
             <source>Configure cloud upload before uploading an image</source>
             <translation>上传图像前请先配置云上传</translation>
         </message>
@@ -2709,16 +2705,28 @@ Files:
             <translation>打印功能不可用</translation>
         </message>
         <message>
+            <source>Rasterize</source>
+            <translation>栅格化</translation>
+        </message>
+        <message>
+            <source>Rasterize first or choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>请先栅格化，或选择不穿过画笔马赛克或已旋转马赛克的区域</translation>
+        </message>
+        <message>
             <source>Reset transform</source>
             <translation>重置变换</translation>
         </message>
         <message>
-            <source>Rotate clockwise by 90°</source>
-            <translation>顺时针旋转 90°</translation>
+            <source>Rotate clockwise to the next multiple of 90°</source>
+            <translation>顺时针旋转到下一个 90° 的整数倍</translation>
         </message>
         <message>
-            <source>Rotate counterclockwise by 90°</source>
-            <translation>逆时针旋转 90°</translation>
+            <source>Rotate counterclockwise to the next multiple of 90°</source>
+            <translation>逆时针旋转到下一个 90° 的整数倍</translation>
+        </message>
+        <message>
+            <source>Rotation angle</source>
+            <translation>旋转角度</translation>
         </message>
         <message>
             <source>Save as file</source>

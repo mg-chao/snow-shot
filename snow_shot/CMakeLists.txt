@@ -2214,6 +2214,10 @@ set(SNOW_SHOT_IMAGE_EDITING_SOURCES
     include/snow_shot/presentation/imagecroppreview.h
     src/presentation/imageediting/imagecroppreview.cpp
     include/snow_shot/presentation/imageeditingdocument.h
+    include/snow_shot/presentation/imageeditingtransform.h
+    src/presentation/imageediting/imageeditingrender_p.h
+    src/presentation/imageediting/imageeditinganglecontrol.h
+    src/presentation/imageediting/imageeditinganglecontrol.cpp
     include/snow_shot/presentation/imageeditingerror.h
     include/snow_shot/presentation/imageeditingcanvas.h
     include/snow_shot/presentation/imageeditingmode.h
@@ -6134,7 +6138,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     foreach(_snow_editor_regression IN ITEMS
-        close source smart-erase save pin canvas crosshair document translation branch history
+        close source smart-erase save pin canvas transforms crosshair document translation branch history
         conversion-availability import automatic-selection style wheel)
         set(_snow_editor_regression_test
             "snow-shot-image-editing-${_snow_editor_regression}-tests")

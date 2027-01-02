@@ -30,7 +30,7 @@ class ImageCropPreview {
     bool prepareTile(Band& band, QRect tile);
 
     QList<Band> m_bands;
-    Band m_downsample;
+    Band m_combined;
     QImage m_image;
     QImage::Format m_format = QImage::Format_Invalid;
     ImageCropRenderer m_renderer;

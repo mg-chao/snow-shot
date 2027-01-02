@@ -56,9 +56,9 @@ void drawExportedPreview(QPainter& painter, const QRectF& imageRect, const QImag
 }
 
 void mouse(SnowCanvasWidget& canvas, QEvent::Type type, QPointF point,
-           Qt::MouseButton button = Qt::NoButton, Qt::MouseButtons buttons = Qt::NoButton) {
-    QMouseEvent event(type, point, point, canvas.mapToGlobal(point), button, buttons,
-                      Qt::NoModifier);
+           Qt::MouseButton button = Qt::NoButton, Qt::MouseButtons buttons = Qt::NoButton,
+           Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    QMouseEvent event(type, point, point, canvas.mapToGlobal(point), button, buttons, modifiers);
     QApplication::sendEvent(&canvas, &event);
     QApplication::processEvents();
 }
@@ -1154,6 +1154,539 @@ void cropPreviewUsesContinuousSampling() {
     }
 }
 
+void tiltedCropPreviewMatchesPaintedSource() {
+    // Exceed the small downsample cache so the two edges use separate tiles.
+    QImage source(600, 400, QImage::Format_ARGB32_Premultiplied);
+    source.fill(Qt::white);
+    for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
+        ImageCropPreview preview;
+        for (const int length : {70, 3}) {
+            const ImageEditingStrip strip{
+                axis, 160, -length, {ImageCropEffect::Style::Sawtooth, 20, Qt::transparent}};
+            require(!preview.update(source, strip, {}).isEmpty(), "prepare tilted crop bands");
+            auto whole = source;
+            for (const auto& edge : ImageStripPlan::make(strip, source).edges)
+                require(ImageCropRenderer().paintEdge(whole, {}, edge),
+                        "paint the reference edges");
+            for (const auto angle : {30, -45}) {
+                for (const auto zoom : {0.55, 1.25}) {
+                    QImage actual(960, 900, source.format());
+                    actual.fill(Qt::black);
+                    auto expected = actual;
+                    const auto scale = QTransform::fromScale(zoom, zoom);
+                    const auto view = QTransform()
+                                          .translate(480.25, 450.75)
+                                          .rotate(angle)
+                                          .translate(-300 * zoom, -200 * zoom);
+                    {
+                        QPainter painter(&actual);
+                        painter.setRenderHint(QPainter::Antialiasing);
+                        painter.setTransform(view);
+                        preview.draw(painter, scale, scale.mapRect(source.rect()));
+                    }
+                    {
+                        QPainter painter(&expected);
+                        painter.setRenderHints(QPainter::Antialiasing |
+                                               QPainter::SmoothPixmapTransform);
+                        painter.setTransform(scale * view);
+                        painter.drawImage(QPoint(), whole);
+                    }
+                    // Short spans and full scanlines can use different Qt bilinear
+                    // kernels. Allow one 4-bit interpolation step at a contour.
+                    for (int y = 0; y < actual.height(); ++y) {
+                        const auto* row = reinterpret_cast<const QRgb*>(actual.constScanLine(y));
+                        const auto* reference =
+                            reinterpret_cast<const QRgb*>(expected.constScanLine(y));
+                        for (int x = 0; x < actual.width(); ++x)
+                            require(std::abs(qRed(row[x]) - qRed(reference[x])) <= 16,
+                                    "tilted crop bands match both edges without seams or overdraw");
+                    }
+                }
+            }
+        }
+    }
+}
+
+void selectElbowTool(ImageEditingCanvas& canvas) {
+    require(canvas.setCanvasTool(SnowCanvasTool::Arrow), "select elbow tool");
+    SnowCanvasShapeStyle style;
+    style.arrowType = SnowCanvasArrowType::Elbow;
+    require(canvas.setCanvasShapeStylePatch(style, SnowCanvasShapeStylePropertyArrowType,
+                                            SnowCanvasShapeKind::Arrow),
+            "select elbow routing");
+}
+
+void tiltedElbowGroupResize() {
+    Fixture fixture;
+    auto& canvas = fixture.canvas;
+    auto& document = fixture.document;
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(30))) ==
+                    SnowCanvasImageEditResult::Applied &&
+                canvas.setViewportCamera(120, 80, 1),
+            "tilt the group resize fixture");
+    selectElbowTool(canvas);
+    const auto center = fixture.view(document.bounds().center());
+    drag(canvas, center - QPointF(40, 20), center + QPointF(40, 20));
+    fixture.addRectangle({35, 15, 170, 130});
+    require(canvas.setCanvasTool(SnowCanvasTool::Select), "select the group resize tool");
+    drag(canvas, center - QPointF(92, 55), center + QPointF(92, 55));
+    require(document.runtime().selectedElementIds().size() == 2, "select the rectangle and elbow");
+    const auto before = document.checkpoint();
+    drag(canvas, fixture.view({205, 80}), fixture.view({230, 80}));
+    const auto resized = rectangle(document.runtime());
+    require(qFuzzyCompare(resized.value(QStringLiteral("width")).toDouble(), 195.) &&
+                qFuzzyCompare(resized.value(QStringLiteral("height")).toDouble(), 130. * 195 / 170),
+            "the whole group follows the handle while preserving the tilted elbow");
+    const auto after = document.checkpoint();
+    require(document.undo() && document.checkpoint() == before && document.redo() &&
+                document.checkpoint() == after,
+            "the group resize is one reversible edit");
+}
+
+void tiltedElbowsCommitAndRoundTrip() {
+    for (const int angle : {0, 30, 60, 90}) {
+        Fixture fixture;
+        auto& document = fixture.document;
+        auto& canvas = fixture.canvas;
+        if (angle)
+            require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                        document.angleRequest(angle))) == SnowCanvasImageEditResult::Applied,
+                    "rotate the elbow fixture");
+        selectElbowTool(canvas);
+        const auto center = fixture.view(document.bounds().center());
+        drag(canvas, center - QPointF(61, 35), center + QPointF(66, 35));
+        const auto arrows = records(document.runtime(), QStringLiteral("Arrow"));
+        require(arrows.size() == 1, "a tilted elbow survives pointer release and validation");
+        ImageEditingDocument restored;
+        require(restored.load(document.snapshot()) &&
+                    records(restored.runtime(), QStringLiteral("Arrow")) == arrows,
+                "a tilted elbow survives document serialization and validation");
+        require(document.undo() && !document.runtime().hasDocumentContent() && document.redo() &&
+                    records(document.runtime(), QStringLiteral("Arrow")) == arrows,
+                "undo and redo restore the complete tilted elbow");
+    }
+}
+
+void tiltedShapeInteractionsUseVisibleGeometry() {
+    for (const int angle : {30, -30}) {
+        Fixture fixture;
+        auto& document = fixture.document;
+        auto& canvas = fixture.canvas;
+        canvas.fit();
+        canvas.actualSize();
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.angleRequest(angle))) == SnowCanvasImageEditResult::Applied,
+                "rotate the interaction fixture");
+        const auto center = fixture.view(document.bounds().center());
+        const auto halfSize = QPointF(50, 30) * canvas.zoom();
+        drag(canvas, center - halfSize, center + halfSize);
+        require(canvas.setCanvasTool(SnowCanvasTool::Select), "select the drawn shape");
+        fixture.selectRectangle();
+        mouse(canvas, QEvent::MouseMove, center + QPointF(halfSize.x(), 0));
+        require(canvas.cursor().shape() == Qt::SizeHorCursor, "right handle resizes horizontally");
+        mouse(canvas, QEvent::MouseMove, center + QPointF(0, halfSize.y()));
+        require(canvas.cursor().shape() == Qt::SizeVerCursor, "bottom handle resizes vertically");
+        const auto payload = canvas.serializeSelectedDrawTemplate();
+        require(!payload.isEmpty() &&
+                    canvas.insertDrawTemplate(payload, document.bounds().center()),
+                "insert a template captured from the same view");
+        const auto shapes = records(document.runtime(), QStringLiteral("Rectangle"));
+        require(shapes.size() == 2, "both shapes are present");
+        for (const auto& shape : shapes) {
+            const auto rect = shape.toObject()
+                                  .value(QStringLiteral("data"))
+                                  .toObject()
+                                  .value(QStringLiteral("Rectangle"))
+                                  .toObject();
+            require(std::abs(rect.value(QStringLiteral("rotation")).toDouble() +
+                             qDegreesToRadians(angle)) < .0001,
+                    "template insertion preserves visible orientation");
+        }
+    }
+}
+
+void tiltedSnappingUsesOriginalEdges() {
+    for (const auto offset : {3, 19}) {
+        Fixture fixture;
+        auto& document = fixture.document;
+        auto& canvas = fixture.canvas;
+        canvas.fit();
+        canvas.actualSize();
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(30))) ==
+                    SnowCanvasImageEditResult::Applied,
+                "rotate the snapping fixture");
+        const auto center = fixture.view(document.bounds().center());
+        // Geometry scales with the camera. Snap distances are in view pixels.
+        const auto zoom = canvas.zoom();
+        const auto halfSize = QPointF(40, 22) * zoom;
+        drag(canvas, center - halfSize, center + halfSize);
+        require(canvas.resetEditingState() && canvas.setCanvasTool(SnowCanvasTool::Shape),
+                "prepare the second rectangle");
+        const auto end = center + QPointF(halfSize.x() + offset, 52 * zoom);
+        mouse(canvas, QEvent::MouseButtonPress, center + QPointF(-22, 33) * zoom, Qt::LeftButton,
+              Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton, Qt::ControlModifier);
+        mouse(canvas, QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton,
+              Qt::ControlModifier);
+        const auto shapes = records(document.runtime(), QStringLiteral("Rectangle"));
+        require(shapes.size() == 2, "both snapping shapes commit");
+        const auto rect = shapes.last()
+                              .toObject()
+                              .value(QStringLiteral("data"))
+                              .toObject()
+                              .value(QStringLiteral("Rectangle"))
+                              .toObject();
+        const auto pos = rect.value(QStringLiteral("center")).toObject();
+        const auto screen = fixture.view(
+            {pos.value(QStringLiteral("x")).toDouble(), pos.value(QStringLiteral("y")).toDouble()});
+        const auto right =
+            screen.x() - center.x() + rect.value(QStringLiteral("width")).toDouble() * zoom / 2;
+        require(std::abs(right - halfSize.x() - (offset == 3 ? 0 : offset)) < .01,
+                "only the visible edge attracts nearby rectangles");
+    }
+}
+
+void tiltedRecognitionRepaintsBothBackgroundPatches() {
+    Fixture fixture;
+    auto& canvas = fixture.canvas;
+    auto& document = fixture.document;
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(30))) ==
+                SnowCanvasImageEditResult::Applied,
+            "tilt the recognition fixture");
+    canvas.setMode(ImageEditingCanvas::Mode::Pan);
+    canvas.setRecognitionDisplay(document.image().transformed(QTransform().rotate(30)), true, true);
+    QApplication::processEvents();
+    PaintRegions events;
+    canvas.installEventFilter(&events);
+    QImage patch(22, 14, QImage::Format_ARGB32_Premultiplied);
+    patch.fill(Qt::red);
+    const QRectF first(60, 110, patch.width(), patch.height());
+    const QRectF second(196, 148, patch.width(), patch.height());
+    const auto view = canvas.recognitionToView();
+    const auto check = [&](const QRectF& previous, const QRectF& next) {
+        events.painted = {};
+        canvas.setRecognitionBackground(next.isEmpty() ? QImage{} : patch, next);
+        QApplication::processEvents();
+        QRegion expected;
+        for (const auto& bounds : {previous, next})
+            if (!bounds.isEmpty())
+                expected += view.mapRect(bounds).toAlignedRect();
+        require(expected.subtracted(events.painted).isEmpty() &&
+                    !events.painted.contains(canvas.rect().topLeft()),
+                "only the affected output patches need repainting after an OCR update");
+        const auto frame = renderWidget(canvas, 1);
+        for (const auto& bounds : {first, second}) {
+            const auto color =
+                bounds == next ? patch.pixelColor(0, 0) : document.image().pixelColor(0, 0);
+            require(frame.pixelColor(view.map(bounds.center()).toPoint()) == color,
+                    "the filtered background covers the current output patch");
+        }
+    };
+    check({}, first);
+    check(first, second);
+    check(second, {});
+    const auto corner = view.map(canvas.outputBounds().topLeft() + QPointF(8, 8)).toPoint();
+    const auto before = renderWidget(canvas, 1);
+    canvas.setRecognitionBackground(patch, canvas.outputBounds());
+    const auto after = renderWidget(canvas, 1);
+    require(before.rect().contains(corner) && before.pixel(corner) == after.pixel(corner) &&
+                after.pixelColor(view.map(first.center()).toPoint()) == QColor(Qt::red),
+            "a full OCR patch leaves the transparent corners outside the tilted image intact");
+}
+
+void diagonalMarqueeMatchesVisibleSelection() {
+    for (int angle : {-45, 45}) {
+        Fixture fixture;
+        auto& canvas = fixture.canvas;
+        auto& document = fixture.document;
+        // The first rectangle is off the drag diagonal. The second lies
+        // inside the canvas bounding box but outside the visible square.
+        fixture.addRectangle({132, 92, 8, 8});
+        const auto inside = records(document.runtime(), QStringLiteral("Rectangle"))
+                                .first()
+                                .toObject()
+                                .value(QStringLiteral("id"));
+        fixture.addRectangle({153, 43, 4, 4});
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.angleRequest(angle))) == SnowCanvasImageEditResult::Applied &&
+                    canvas.setViewportCamera(120, 80, 1) &&
+                    canvas.setCanvasTool(SnowCanvasTool::Select),
+                "activate selection on a diagonally rotated canvas");
+        const auto center = fixture.view(document.bounds().center());
+        const auto start = center - QPointF(40, 40);
+        const auto end = center + QPointF(40, 40);
+        const auto before = renderWidget(canvas, 1);
+        mouse(canvas, QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
+        const auto preview = renderWidget(canvas, 1);
+        const auto covered = (center + QPointF(-32, 30)).toPoint();
+        const auto clear = (center - QPointF(50, 0)).toPoint();
+        require(preview.pixel(covered) != before.pixel(covered) &&
+                    preview.pixel(clear) == before.pixel(clear),
+                "the marquee fills a screen square and leaves the area outside it unchanged");
+        mouse(canvas, QEvent::MouseButtonRelease, end, Qt::LeftButton);
+        require(document.runtime().selectedElementIds() == QJsonArray{inside},
+                "release selects exactly the rectangle inside the visible marquee");
+    }
+}
+
+void tiltedCanvasUsesScreenAxes() {
+    for (int angle : {30, -60}) {
+        Fixture fixture;
+        auto& canvas = fixture.canvas;
+        auto& document = fixture.document;
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.angleRequest(angle))) == SnowCanvasImageEditResult::Applied,
+                "rotate drawing fixture");
+        const auto center = fixture.view(document.bounds().center());
+        const auto tilt = qDegreesToRadians(document.transform().tilt());
+        const auto scale = canvas.zoom();
+        require(QLineF(center, QPointF(canvas.width() / 2., canvas.height() / 2.)).length() < .01,
+                "rotated image stays centered");
+        drag(canvas, center - QPointF(40, 22), center + QPointF(40, 22));
+        const auto shape = rectangle(document.runtime());
+        require(std::abs(shape.value(QStringLiteral("rotation")).toDouble() + tilt) < .0001 &&
+                    std::abs(shape.value(QStringLiteral("width")).toDouble() * scale - 80) < .1 &&
+                    std::abs(shape.value(QStringLiteral("height")).toDouble() * scale - 44) < .1,
+                "new rectangles start with screen-aligned edges and dimensions");
+        require(canvas.setCanvasTool(SnowCanvasTool::Text), "select text on a rotated image");
+        const auto point = center + QPointF(0, 50);
+        drag(canvas, point, point);
+        require(canvas.hasActiveTextEditing(), "open the rotated text draft");
+        QKeyEvent input(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("A"));
+        QApplication::sendEvent(&canvas, &input);
+        QKeyEvent commit(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+        QApplication::sendEvent(&canvas, &commit);
+        const auto texts = records(document.runtime(), QStringLiteral("Text"));
+        require(texts.size() == 1 && std::abs(texts.first()
+                                                  .toObject()
+                                                  .value(QStringLiteral("data"))
+                                                  .toObject()
+                                                  .value(QStringLiteral("Text"))
+                                                  .toObject()
+                                                  .value(QStringLiteral("rotation"))
+                                                  .toDouble() +
+                                              tilt) < .0001,
+                "new text keeps the upright draft angle through commit");
+        const auto output = canvas.recognitionToView();
+        require(std::abs(output.m12()) < .001 && std::abs(output.m21()) < .001,
+                "recognition and sampling refer to the upright output raster");
+        canvas.setMode(ImageEditingMode::Pan);
+        const auto delta = QPointF(11, 22);
+        drag(canvas, center, center + delta);
+        require(QLineF(fixture.view(document.bounds().center()), center + delta).length() < .01,
+                "pan follows the mouse in screen space");
+        const auto cursor = center + QPointF(74, -51);
+        const auto anchor = canvas.canvasToViewTransform().inverted().map(cursor);
+        QWheelEvent zoom(cursor, canvas.mapToGlobal(cursor), {}, QPoint(0, 120), Qt::NoButton,
+                         Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&canvas, &zoom);
+        require(QLineF(fixture.view(anchor), cursor).length() < .01,
+                "a tilted view zooms around the pixel under the cursor");
+        const QRect changed(cursor.toPoint(), QSize(4, 4));
+        const auto damage = canvas.repaintRegionForBackdropChange(changed);
+        require(damage.contains(changed) && !damage.contains(canvas.rect().topLeft()),
+                "projected backdrop damage stays in the visible widget coordinate system");
+    }
+}
+
+void rotationPreservesPannedImageCenter() {
+    for (bool manualZoom : {false, true}) {
+        Fixture fixture;
+        auto& document = fixture.document;
+        auto& canvas = fixture.canvas;
+        ImageEditingSource source;
+        source.image = QImage(240, 160, QImage::Format_ARGB32_Premultiplied);
+        source.image.fill(Qt::transparent);
+        {
+            QPainter painter(&source.image);
+            painter.fillRect(QRect(10, 20, 130, 120), Qt::blue);
+        }
+        source.canvasRect = QRectF(-15.5, 8, 240, 160);
+        require(document.load(source), "load an image with uneven transparent margins");
+        const QPointF markerOffset(-35, 14);
+        fixture.addRectangle(
+            QRectF(document.bounds().center() + markerOffset - QPointF(10, 8), QSizeF(20, 16)));
+        canvas.setMode(ImageEditingMode::Pan);
+        canvas.fit();
+        canvas.actualSize();
+        const QPointF middle(canvas.width() / 2., canvas.height() / 2.);
+        drag(canvas, middle, middle + QPointF(48, 27));
+        if (manualZoom) {
+            const QPointF anchor(140, 100);
+            QWheelEvent zoom(anchor, canvas.mapToGlobal(anchor), {}, {0, 120}, Qt::NoButton,
+                             Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(&canvas, &zoom);
+        }
+        const auto center = fixture.view(document.bounds().center());
+        const auto scale = canvas.zoom();
+        require(QLineF(center, middle).length() > 40, "the image is away from the viewport center");
+        const auto verify = [&](qreal degrees) {
+            require(QLineF(fixture.view(document.bounds().center()), center).length() < .01 &&
+                        qFuzzyCompare(canvas.zoom(), scale),
+                    "rotation keeps the full image center and zoom fixed on screen");
+            const auto point = center + QTransform().rotate(degrees).map(markerOffset) * scale;
+            const auto color = renderWidget(canvas, 1).pixelColor(point.toPoint());
+            require(color.red() > 240 && color.green() < 10,
+                    "the off-center annotation turns about the same point as the image");
+        };
+        const auto apply = [&](ImageEditingDocument::Edit edit) {
+            require(document.applyEdit(ImageEditingDocument::prepareEdit(std::move(edit))) ==
+                        SnowCanvasImageEditResult::Applied,
+                    "apply the panned image transform");
+        };
+        verify(0);
+        canvas.previewAngle(18);
+        verify(18);
+        canvas.previewAngle(55);
+        verify(55);
+        canvas.previewAngle(std::nullopt);
+        verify(0);
+        canvas.previewAngle(55);
+        apply(document.angleRequest(55));
+        verify(55);
+        apply(document.transformRequest(ImageEditingDocument::Transform::RotateClockwise));
+        verify(90);
+        apply(document.transformRequest(ImageEditingDocument::Transform::RotateCounterclockwise));
+        verify(0);
+        require(document.undo(), "undo the snapped turn");
+        verify(90);
+        require(document.undo(), "restore the 55 degree angle");
+        verify(55);
+        require(document.redo() && document.redo(), "redo both turns");
+        verify(0);
+    }
+}
+
+void tiltedAnnotationsRespectUnequalPixelScales() {
+    for (const int angle : {30, 60, -35}) {
+        Fixture fixture;
+        auto& canvas = fixture.canvas;
+        auto& document = fixture.document;
+        ImageEditingSource source;
+        source.image = QImage(700, 500, QImage::Format_ARGB32_Premultiplied);
+        source.image.fill(Qt::white);
+        source.canvasRect = QRectF(-8.5, 12.25, 1400, 750);
+        require(document.load(source) &&
+                    document.applyEdit(ImageEditingDocument::prepareEdit(
+                        document.angleRequest(angle))) == SnowCanvasImageEditResult::Applied,
+                "tilt an image with unequal canvas units per pixel");
+        canvas.actualSize();
+        SnowCanvasShapeStyle style;
+        style.stroke = Qt::red;
+        style.strokeWidth = 12;
+        require(canvas.setCanvasTool(SnowCanvasTool::Shape) &&
+                    canvas.setCanvasShapeStylePatch(style,
+                                                    SnowCanvasShapeStylePropertyStrokeColor |
+                                                        SnowCanvasShapeStylePropertyStrokeWidth,
+                                                    SnowCanvasShapeKind::Rectangle),
+                "draw a visible red border");
+        const auto center = fixture.view(document.bounds().center());
+        const auto halfSize = QPointF(210, 80) * canvas.zoom();
+        drag(canvas, center - halfSize, center + halfSize);
+        require(canvas.resetEditingState(), "remove selection handles");
+        const auto preview = renderWidget(canvas, 1);
+        const auto left = center + QPointF(-160, -80) * canvas.zoom();
+        const auto right = center + QPointF(160, -80) * canvas.zoom();
+        const auto a = canvas.outputPixelAt(left);
+        const auto b = canvas.outputPixelAt(right);
+        require(std::abs(a.y() - b.y()) < 1e-6, "the projected top edge stays level");
+        const auto recognition = document.pixelsToCanvas() * canvas.recognitionToView();
+        require(QLineF(recognition.map(a), left).length() < .01 &&
+                    QLineF(recognition.map(b), right).length() < .01,
+                "recognition and editing use the same view coordinates");
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.rasterizeRequest())) == SnowCanvasImageEditResult::Applied,
+                "rasterize the tilted rectangle");
+        for (const auto& point : {a, b}) {
+            const auto view = recognition.map(point);
+            require(preview.pixelColor(view.toPoint()).green() < 60 &&
+                        document.image().pixelColor(point.toPoint()).green() < 60 &&
+                        QLineF(fixture.view(document.pixelsToCanvas().map(point)), view).length() <
+                            .01,
+                    "both ends of the painted border retain their position after rasterization");
+        }
+    }
+}
+
+void rotatedPreviewAndRasterShareGeometry() {
+    Fixture fixture;
+    auto& document = fixture.document;
+    auto& canvas = fixture.canvas;
+    fixture.addRectangle({50, 26, 34, 22});
+    canvas.fit();
+    const auto before = document.checkpoint();
+    const QPointF marker(67, 37);
+    const auto verifyMarker = [&] {
+        const auto view = renderWidget(canvas, 1);
+        const auto point = fixture.view(marker).toPoint();
+        require(view.rect().contains(point) && view.pixelColor(point).red() > 240 &&
+                    view.pixelColor(point).green() < 10,
+                "painted marker matches the inverse pointer transform");
+    };
+    canvas.previewAngle(18);
+    canvas.cacheNextRotationFrameForTesting();
+    verifyMarker();
+    canvas.previewAngle(-55);
+    verifyMarker();
+    canvas.previewAngle(std::nullopt);
+    verifyMarker();
+    require(document.checkpoint() == before && document.baseState() == 0,
+            "cancelling a cached preview leaves no image edits");
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(30))) ==
+                SnowCanvasImageEditResult::Applied,
+            "rotate the annotated image");
+    verifyMarker();
+    const auto projected = document.projection().pixelsToOutput.map(marker);
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.rasterizeRequest())) ==
+                    SnowCanvasImageEditResult::Applied &&
+                document.image().pixelColor(projected.toPoint()).red() > 240,
+            "flattening includes the same projected marker at source resolution");
+    require(document.undo(), "restore marker after flattening");
+    verifyMarker();
+    fixture.selectRectangle();
+    const auto oldShape = rectangle(document.runtime());
+    drag(canvas, fixture.view(marker), fixture.view(marker + QPointF(16, 10)));
+    require(rectangle(document.runtime()) != oldShape && !document.runtime().canRedo(),
+            "the restored drawing is editable and a new edit drops the flattened redo branch");
+}
+
+void expansionUsesNearestRotatedAxis() {
+    for (int angle : {-136, -90, -44, 45, 46, 135}) {
+        for (const auto mode : {ImageEditingMode::ExpandRows, ImageEditingMode::ExpandColumns}) {
+            Fixture fixture;
+            auto& canvas = fixture.canvas;
+            auto& document = fixture.document;
+            require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                        document.angleRequest(angle))) == SnowCanvasImageEditResult::Applied,
+                    "rotate strip fixture");
+            const auto size = document.image().size();
+            canvas.setMode(mode);
+            const bool rows = mode == ImageEditingMode::ExpandRows;
+            const auto start = QPointF(61.1, 74.1);
+            const auto end = start + (rows ? QPointF(-9, 23) : QPointF(23, -9));
+            int requests = 0;
+            canvas.stripRequested = [&](ImageEditingStrip strip, QPoint sample) {
+                ++requests;
+                require(strip.rows() == rows && strip.start == (rows ? 74 : 61) &&
+                            strip.offset == 23 && sample == QPoint(61, 74),
+                        "expansion projects the drag and samples the starting pixel");
+                require(document.applyEdit(ImageEditingDocument::prepareEdit(document.stripRequest(
+                            strip, sample))) == SnowCanvasImageEditResult::Applied,
+                        "apply rotated expansion");
+            };
+            drag(canvas, fixture.view({-2, 65}), fixture.view(end));
+            require(!requests, "a press in a transparent corner cannot start expansion");
+            drag(canvas, fixture.view(start), fixture.view(end));
+            require(requests == 1 && document.transform().angle() == angle &&
+                        document.image().size() == size + (rows ? QSize(0, 23) : QSize(23, 0)) &&
+                        document.undo() && document.image().size() == size &&
+                        document.transform().angle() == angle,
+                    "both expansion tools retain the current transform through undo");
+        }
+    }
+}
+
 void expansionPreviewFollowsTheDrag() {
     for (const auto mode : {ImageEditingMode::ExpandRows, ImageEditingMode::ExpandColumns}) {
         Fixture fixture;
@@ -1337,7 +1870,19 @@ void runImageEditingCanvasTests() {
     cropPreviewInvalidatesOnlyChangedBands();
     cropPreviewRestoresErasedPixels();
     cropPreviewUsesContinuousSampling();
+    tiltedCropPreviewMatchesPaintedSource();
     expansionPreviewFollowsTheDrag();
+    tiltedRecognitionRepaintsBothBackgroundPatches();
+    tiltedCanvasUsesScreenAxes();
+    diagonalMarqueeMatchesVisibleSelection();
+    tiltedElbowsCommitAndRoundTrip();
+    tiltedElbowGroupResize();
+    tiltedShapeInteractionsUseVisibleGeometry();
+    tiltedSnappingUsesOriginalEdges();
+    rotationPreservesPannedImageCenter();
+    rotatedPreviewAndRasterShareGeometry();
+    tiltedAnnotationsRespectUnequalPixelScales();
+    expansionUsesNearestRotatedAxis();
 }
 
 void runImageEditingCanvasPreferencesTests() {

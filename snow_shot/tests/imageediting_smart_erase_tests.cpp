@@ -258,6 +258,21 @@ void runImageEditingSmartEraseTests() {
     require(rotated.undo(), "undo a transform with an erasure");
     until([&] { return render(rotated).pixelColor(32, 32) == QColor(Qt::white); });
 
+    require(rotated.applyEdit(ImageEditingDocument::prepareEdit(rotated.angleRequest(28))) ==
+                SnowCanvasImageEditResult::Applied,
+            "tilt the reconstructed image");
+    const auto seed = rotated.runtime().smartEraseSnapshot().cacheKey();
+    const auto tilted = exportImage(rotated.exportSource());
+    require(tilted.succeeded() && !seed.isEmpty() &&
+                rotated.applyEdit(ImageEditingDocument::prepareEdit(rotated.rasterizeRequest())) ==
+                    SnowCanvasImageEditResult::Applied &&
+                !rotated.runtime().hasDocumentContent(),
+            "flatten the completed reconstruction");
+    requirePixels(rotated.image(), tilted.image, "Rasterize matches Smart Erase export");
+    require(rotated.undo() && rotated.runtime().smartEraseSnapshot().cacheKey() == seed &&
+                render(rotated).pixelColor(32, 32) == QColor(Qt::white),
+            "undo immediately restores the editable erasure and completed pixels");
+
     ImageEditingDocument imported;
     require(imported.load(ready), "import completed live pin erasures");
     require(imported.runtime().smartEraseSnapshot().cacheKey() == ready.smartErase.cacheKey() &&

@@ -354,7 +354,10 @@ class IconNumericValuePreviewButton final : public adqt::widgets::AdButton {
 
     void setValue(double value);
     void setDecimalPlaces(int places);
+    void setValueFormatter(std::function<QString(double)> formatter);
+    void setCompact(bool compact);
     [[nodiscard]] QString valueText() const;
+    [[nodiscard]] int contentWidth(const QString& text) const;
     [[nodiscard]] double value() const;
     bool mixed() const {
         return m_mixed;
@@ -372,12 +375,15 @@ class IconNumericValuePreviewButton final : public adqt::widgets::AdButton {
     void paintEvent(QPaintEvent* event) override;
 
   private:
+    int iconTextGap() const;
     double m_value = 0.0;
     int m_decimalPlaces = 0;
+    std::function<QString(double)> m_valueFormatter;
     adqt::icons::IconRef m_iconRef;
     QString m_valueWidthReference = QStringLiteral("88");
     QString m_valueSuffix;
     qreal m_physicalScale = 1.0;
+    bool m_compact = false;
     bool m_mixed = false;
 };
 
@@ -404,6 +410,9 @@ struct ScreenshotToolPaletteNumericSliderConfig : ScreenshotToolPaletteNumericSl
     const char* labelContext = nullptr;
     bool keyboardEnabled = false;
     bool wheelIncludesPresets = false;
+    // Override discrete row steps when a single continuous gesture spans the
+    // trigger and the whole popover (including the label and margins).
+    std::function<void(const QWheelEvent&)> wheelGesture;
     QPointer<QWidget> additionalEscapeWindow;
     std::optional<ScreenshotToolPaletteNumericSliderRowConfig> bottomRow;
     std::function<QWidget*(QWidget*)> createFooter;

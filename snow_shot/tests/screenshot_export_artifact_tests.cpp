@@ -3508,6 +3508,39 @@ void cancelledEncodersRetainEveryConsumerLease() {
     }
 }
 
+void cancelledSharedRenderCanRetry() {
+    QObject receiver;
+    auto attempts = std::make_shared<std::atomic_int>(0);
+    auto entered = std::make_shared<QSemaphore>();
+    auto resume = std::make_shared<QSemaphore>();
+    auto input = std::make_shared<QImage>(testImage());
+    const std::weak_ptr<QImage> held = input;
+    auto source = ScreenshotExportSource::fromSharedProducer(
+        [attempts, entered, resume, input](const ScreenshotExportCancellation&) {
+            if (++*attempts == 1) {
+                entered->release();
+                if (!resume->tryAcquire(1, 5000))
+                    return QImage{};
+            }
+            return *input;
+        },
+        input->sizeInBytes());
+    input.reset();
+    ScreenshotExportArtifact cancelled(source);
+    require(cancelled.requestImage(&receiver, [](auto) {}), "start shared rendering");
+    processUntil([&] { return entered->available() > 0; });
+    cancelled.cancel();
+    resume->release();
+    QImage first, second;
+    ScreenshotExportArtifact retry(source), other(source);
+    require(retry.requestImage(&receiver, [&](auto result) { first = result.image; }) &&
+                other.requestImage(&receiver, [&](auto result) { second = result.image; }),
+            "two independent subscribers retry a cancelled shared render");
+    processUntil([&] { return !first.isNull() && !second.isNull() && held.expired(); });
+    require(*attempts == 2 && first.cacheKey() == second.cacheKey(),
+            "only the completed render is shared and its captured inputs are released");
+}
+
 void cancelledEncodersDestroyArtifactOnGuiThread() {
     enum class Output { Clipboard, Png, Bmp, Jpeg };
     QTemporaryDir directory;
@@ -4700,6 +4733,7 @@ int main(int argc, char** argv) {
             return EXIT_SUCCESS;
         }
         if (application.arguments().contains(QStringLiteral("--subscriber-lifecycle-only"))) {
+            cancelledSharedRenderCanRetry();
             cancelledEncodersDestroyArtifactOnGuiThread();
             cancelledEncodersRetainEveryConsumerLease();
             subscriberCallbacksMayRetireArtifact();

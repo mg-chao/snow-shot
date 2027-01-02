@@ -28,14 +28,26 @@ bool ImageEditController::canTransform(Transform operation) const {
 void ImageEditController::transform(Transform operation) {
     if (!canTransform(operation))
         return;
-    const auto current = busy() ? m_target : m_document.orientation();
-    m_target = current.then(ImageEditingDocument::transformAxes(operation, current));
+    const auto current = busy() ? m_target : m_document.transform();
+    m_target = current.applied(operation);
     if (busy()) {
         m_queue.enqueue(operation);
         emit stateChanged();
         return;
     }
     submit(m_document.transformRequest(operation), Phase::Transforming);
+}
+
+void ImageEditController::setAngle(int degrees) {
+    if (busy() || m_document.image().isNull())
+        return;
+    m_target = m_document.transform().withAngle(degrees);
+    submit(m_document.angleRequest(degrees), Phase::Transforming);
+}
+
+void ImageEditController::rasterize() {
+    if (!busy() && m_document.canRasterize())
+        submit(m_document.rasterizeRequest(), Phase::Exclusive);
 }
 
 void ImageEditController::editStrip(ImageEditingStrip strip, QPoint sample) {
@@ -46,10 +58,7 @@ void ImageEditController::editStrip(ImageEditingStrip strip, QPoint sample) {
 bool ImageEditController::travelHistory(bool redo) {
     if (busy())
         return false;
-    auto edit = m_document.historyTransition(redo);
-    if (edit.requiresRaster())
-        return submit(std::move(edit), Phase::Exclusive);
-    return m_document.applyEdit(std::move(edit)) == SnowCanvasImageEditResult::Applied;
+    return submit(m_document.historyTransition(redo), Phase::Exclusive);
 }
 
 void ImageEditController::cancel() {
@@ -66,9 +75,39 @@ void ImageEditController::finish() {
     emit stateChanged();
 }
 
+void ImageEditController::complete(quint64 generation, SnowCanvasImageEditResult result,
+                                   bool reportFailure) {
+    if (generation != m_generation)
+        return;
+    if (result == SnowCanvasImageEditResult::Applied && !m_queue.isEmpty()) {
+        // Capture the revision just published. Every click remains independently undoable.
+        submit(m_document.transformRequest(m_queue.dequeue()), Phase::Transforming);
+        return;
+    }
+    const QPointer<ImageEditController> lifetime(this);
+    if (busy())
+        finish();
+    if (lifetime && generation == m_generation && reportFailure &&
+        result != SnowCanvasImageEditResult::Applied)
+        emit failed(result);
+}
+
 bool ImageEditController::submit(ImageEditingDocument::Edit edit, Phase phase) {
     const QPointer<ImageEditController> lifetime(this);
     const auto generation = ++m_generation;
+    // The document chooses the same execution path for forward and reverse edits.
+    // Viewport updates never block keyboard repeats or wait for raster workers.
+    if (!edit.needsWorker()) {
+        using Kind = ImageEditingDocument::Edit::Kind;
+        const auto kind = edit.kind();
+        const auto result =
+            kind == Kind::Unchanged
+                ? SnowCanvasImageEditResult::Applied
+                : m_document.applyEdit(ImageEditingDocument::prepareEdit(std::move(edit)));
+        if (lifetime)
+            complete(generation, result, kind != Kind::DrawingHistory);
+        return result == SnowCanvasImageEditResult::Applied;
+    }
     if (!busy()) {
         m_phase = phase;
         emit stateChanged();
@@ -91,25 +130,14 @@ bool ImageEditController::submit(ImageEditingDocument::Edit edit, Phase phase) {
             m_job = {};
             const auto applied = result.succeeded() ? m_document.applyEdit(std::move(*prepared))
                                                     : SnowCanvasImageEditResult::Failed;
-            if (!guard || generation != m_generation)
-                return;
-            if (applied == SnowCanvasImageEditResult::Applied && !m_queue.isEmpty()) {
-                // Capture the revision and pixels just published, one undo step per click.
-                submit(m_document.transformRequest(m_queue.dequeue()), Phase::Transforming);
-                return;
-            }
-            finish();
-            if (guard && generation == m_generation &&
-                applied != SnowCanvasImageEditResult::Applied &&
-                result.failureStage != ScreenshotExportFailureStage::Cancelled)
-                emit failed(applied);
+            if (guard)
+                complete(generation, applied,
+                         result.failureStage != ScreenshotExportFailureStage::Cancelled);
         },
         workingBytes);
     if (m_job.isValid())
         return true;
-    finish();
-    if (lifetime && generation == m_generation)
-        emit failed(SnowCanvasImageEditResult::Failed);
+    complete(generation, SnowCanvasImageEditResult::Failed, true);
     return false;
 }
 } // namespace snow_shot::presentation

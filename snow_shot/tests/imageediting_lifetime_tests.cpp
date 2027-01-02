@@ -7,6 +7,7 @@
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
+#include "widgets/button.h"
 #include "widgets/color_picker.h"
 #include "widgets/modal.h"
 
@@ -231,6 +232,34 @@ void dirtyCloseCanCancelThenDiscard() {
     decision->accept();
     awaitCondition([&] { return !decision && objects.destroyed(); },
                    "discarding destroys the confirmation and complete editor session");
+}
+
+void shutdownRefusesPendingImageEdits() {
+    QList<bool> decisions;
+    ImageEditingWindowCoordinator coordinator({});
+    auto* window = open(coordinator, source().image);
+    auto* document = window->document();
+    require(document->crop(ImageEditingDocument::CropAxis::Rows, 2, 4),
+            "shutdown fixture contains an unsaved crop");
+    auto* rotate = window->canvas()->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("imageEditingRotateClockwise"));
+    require(rotate && rotate->isEnabled(), "the cropped image can be rotated");
+    const auto record = [&](bool accepted) { decisions.append(accepted); };
+
+    // The worker cannot publish until the GUI thread processes events.
+    rotate->click();
+    coordinator.confirmShutdown(record);
+    require(decisions == QList<bool>{false} && !confirmation(window),
+            "an unprepared editor vetoes shutdown before a checkpoint can be reviewed");
+    awaitCondition([&] { return document->transform().angle() == 90; },
+                   "the pending rotation completes after shutdown is refused");
+
+    coordinator.confirmShutdown(record);
+    auto* decision = confirmation(window);
+    require(decision && decisions.size() == 1, "retry reviews the completed image edit");
+    decision->reject();
+    require(decisions == QList<bool>{false, false} && window->dirty() && window->modal()->isOpen(),
+            "Continue Editing preserves both the crop and rotation");
 }
 
 void coordinatorShutdownDestroysRecognitionSessions() {
@@ -466,6 +495,7 @@ void shutdownStopsAutoFilterBeforeDestruction() {
 void runImageEditingLifetimeTests() {
     normalCloseReleasesBacking();
     dirtyCloseCanCancelThenDiscard();
+    shutdownRefusesPendingImageEdits();
     coordinatorShutdownDestroysRecognitionSessions();
     coordinatorDestructionCompletesPendingReview();
     lateImageLoadingCannotReopenSession();

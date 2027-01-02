@@ -7,6 +7,7 @@
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include <QPainter>
+#include <QPaintEvent>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QMouseEvent>
@@ -16,6 +17,7 @@
 #include <QRandomGenerator>
 #include <QKeyEvent>
 #include <QResizeEvent>
+#include <QElapsedTimer>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -83,29 +85,74 @@ void ImageEditingCanvas::restoreModeCursor() {
     else
         setCursorForLayer(host, m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::CrossCursor);
 }
-void ImageEditingCanvas::syncImage(const QTransform& transform) {
+void ImageEditingCanvas::syncImage(const ImageEditingDocument::BaseImageChange& change) {
+    m_rotationPreview.reset();
     cancelDrag();
     m_zoomReadout->dismiss();
     setContentClip(m_document.bounds());
     setDecorationRenderAreas({m_document.bounds(), m_document.bounds()});
-    if (m_viewMode == ViewMode::Initial ||
-        (m_viewMode == ViewMode::Fit && !transform.isIdentity())) {
-        fit();
-    } else {
-        m_center = transform.map(m_center);
-        if (m_viewMode == ViewMode::ActualSize)
-            m_zoom = actualSizeZoom();
-        syncCamera();
-    }
+    syncView(m_document.transform().tilt(), change.canvasTransform, change.rotationCenter);
     update();
 }
+void ImageEditingCanvas::syncView(qreal tilt, const QTransform& transform,
+                                  std::optional<QPointF> rotationCenter) {
+    const auto oldTilt = std::exchange(m_tilt, tilt);
+    setViewportRotation(m_tilt);
+    if (m_viewMode == ViewMode::Initial ||
+        (m_viewMode == ViewMode::Fit && (!transform.isIdentity() || oldTilt != m_tilt))) {
+        fit();
+        return;
+    }
+    const auto oldZoom = m_zoom;
+    if (m_viewMode == ViewMode::ActualSize)
+        m_zoom = actualSizeZoom();
+    if (rotationCenter) {
+        // Preserve the image midpoint's screen offset from the viewport center.
+        // A committed quarter turn is already present in the new raster bounds.
+        const auto offset = QTransform().rotate(oldTilt - m_tilt).map(m_center - *rotationCenter);
+        m_center = m_document.bounds().center() + offset * (oldZoom / m_zoom);
+    } else {
+        m_center = transform.map(m_center);
+    }
+    syncCamera();
+}
+void ImageEditingCanvas::previewAngle(std::optional<int> degrees) {
+    if (!degrees) {
+        m_rotationPreview.reset();
+        update();
+    } else if (!m_rotationPreview && m_viewMode == ViewMode::Fit &&
+               m_document.runtime().hasDocumentContent()) {
+        m_rotationPreview.emplace();
+    }
+    const auto current = m_document.transform();
+    const auto next = current.tilt() + degrees.value_or(current.angle()) - current.angle();
+    if (next != m_tilt)
+        syncView(next, {}, m_document.bounds().center());
+}
+
+QPointF ImageEditingCanvas::outputPixelAt(QPointF view) const {
+    // The color picker samples the exported raster while the editable canvas is visible.
+    return m_document.projection().pixelsToOutput.map(pixelAt(view));
+}
+
+QTransform ImageEditingCanvas::recognitionToView() const {
+    // OCR is already in output coordinates. Remove the shared image projection
+    // from the view, leaving just the camera and the raster's aligned origin.
+    return m_document.canvasToOutput().inverted() * canvasToViewTransform();
+}
+
+QRectF ImageEditingCanvas::outputBounds() const {
+    return m_document.pixelsToCanvas().mapRect(QRectF(QPointF(), m_document.projection().size));
+}
+
 void ImageEditingCanvas::fit(bool showZoomReadout) {
     const auto bounds = m_document.bounds();
     if (bounds.isEmpty() || width() <= 0 || height() <= 0)
         return;
     m_center = bounds.center();
-    m_zoom = std::min(std::max(1, width() - 48) / bounds.width(),
-                      std::max(1, height() - 48) / bounds.height());
+    const auto tilted = QTransform().rotate(m_tilt).mapRect(bounds);
+    m_zoom = std::min(std::max(1, width() - 48) / tilted.width(),
+                      std::max(1, height() - 48) / tilted.height());
     m_viewMode = ViewMode::Fit;
     syncCamera(showZoomReadout);
 }
@@ -126,24 +173,50 @@ void ImageEditingCanvas::syncCamera(bool showZoomReadout) {
     if (viewportChanged)
         viewportChanged();
 }
-void ImageEditingCanvas::setRecognitionDisplay(bool active, bool showImage, bool showFiltered) {
-    if (m_recognitionActive == active && m_showImage == showImage && m_showFiltered == showFiltered)
+void ImageEditingCanvas::setRecognitionDisplay(QImage raster, bool showImage, bool showFiltered) {
+    if (m_recognitionRaster.cacheKey() == raster.cacheKey() && m_showImage == showImage &&
+        m_showFiltered == showFiltered)
         return;
-    m_recognitionActive = active;
+    m_recognitionRaster = std::move(raster);
     m_showImage = showImage;
     m_showFiltered = showFiltered;
     if (!showImage)
         m_zoomReadout->dismiss();
-    setCanvasContentVisible(!active);
+    setCanvasContentVisible(m_recognitionRaster.isNull());
     update();
 }
-void ImageEditingCanvas::setRecognitionBackground(QImage image, const QRectF& canvasRect) {
+void ImageEditingCanvas::paintRecognition(const QRegion& exposed) {
+    if (!m_showImage)
+        return;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    const auto view = recognitionToView();
+    painter.drawImage(view.mapRect(outputBounds()), m_recognitionRaster);
+    if (!m_showFiltered || m_recognitionBackground.isNull())
+        return;
+    // A filtered patch can extend into the transparent corners of the projected image.
+    painter.setTransform(m_document.canvasToOutput() * view);
+    painter.setClipRect(m_document.bounds());
+    painter.resetTransform();
+    paintScreenshotOcrFilteredImage(painter, m_recognitionBackground,
+                                    view.mapRect(m_recognitionBackgroundRect), exposed, true);
+}
+void ImageEditingCanvas::setRecognitionBackground(QImage image, const QRectF& outputRect) {
     if (m_recognitionBackground.isNull() && image.isNull())
         return;
-    const QRect previous = viewRectForCanvasRect(m_recognitionBackgroundRect, 1);
+    const auto damage = [this] {
+        if (m_recognitionBackgroundRect.isEmpty())
+            return QRect{};
+        return recognitionToView()
+            .mapRect(m_recognitionBackgroundRect)
+            .adjusted(-1, -1, 1, 1)
+            .intersected(rect())
+            .toAlignedRect();
+    };
+    const QRect previous = damage();
     m_recognitionBackground = std::move(image);
-    m_recognitionBackgroundRect = m_recognitionBackground.isNull() ? QRectF() : canvasRect;
-    update(QRegion(previous) | viewRectForCanvasRect(m_recognitionBackgroundRect, 1));
+    m_recognitionBackgroundRect = m_recognitionBackground.isNull() ? QRectF() : outputRect;
+    update(QRegion(previous) | damage());
 }
 QPointF ImageEditingCanvas::pixelAt(QPointF view) const {
     return m_document.imagePixelAt(canvasToViewTransform().inverted().map(view));
@@ -165,6 +238,49 @@ bool ImageEditingCanvas::event(QEvent* event) {
     }
     return SnowCanvasWidget::event(event);
 }
+void ImageEditingCanvas::paintEvent(QPaintEvent* event) {
+    if (!m_recognitionRaster.isNull()) {
+        paintRecognition(event->region());
+        return;
+    }
+    // In Fit the complete scene is visible at every angle. If drawing it takes
+    // more than half a 60 Hz frame, reuse one viewport snapshot for the rest of
+    // this gesture. A zoomed or panned viewport can reveal previously hidden
+    // pixels, so it always paints the live scene.
+    if (!m_rotationPreview || m_viewMode != ViewMode::Fit) {
+        SnowCanvasWidget::paintEvent(event);
+        return;
+    }
+    auto& preview = *m_rotationPreview;
+    const auto revision = m_document.runtime().documentRevision();
+    if (preview.revision != revision)
+        preview.frame = {};
+    if (preview.cacheNextFrame && preview.frame.isNull()) {
+        preview.cacheNextFrame = false;
+        const QSize pixels = size() * devicePixelRatioF();
+        constexpr qint64 maxPreviewPixels = 8 * 1024 * 1024;
+        if (!pixels.isEmpty() && qint64(pixels.width()) * pixels.height() <= maxPreviewPixels) {
+            preview.frame = renderContentToImage(pixels);
+            preview.pixelsToCanvas = QTransform::fromScale(qreal(width()) / pixels.width(),
+                                                           qreal(height()) / pixels.height()) *
+                                     canvasToViewTransform().inverted();
+            preview.revision = revision;
+        }
+    }
+    if (!preview.frame.isNull()) {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.setTransform(preview.pixelsToCanvas * canvasToViewTransform());
+        painter.drawImage(QPointF(), preview.frame);
+        return;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    SnowCanvasWidget::paintEvent(event);
+    if (m_rotationPreview)
+        m_rotationPreview->cacheNextFrame = timer.elapsed() >= 8;
+}
+
 void ImageEditingCanvas::mousePressEvent(QMouseEvent* event) {
     const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
@@ -208,7 +324,8 @@ void ImageEditingCanvas::mouseMoveEvent(QMouseEvent* event) {
     if (m_panning) {
         if (m_viewMode == ViewMode::Fit)
             m_viewMode = ViewMode::Manual;
-        m_center -= (event->position() - m_last) / m_zoom;
+        const auto toCanvas = canvasToViewTransform().inverted();
+        m_center += toCanvas.map(m_last) - toCanvas.map(event->position());
         m_last = event->position();
         syncCamera();
         event->accept();
@@ -285,7 +402,7 @@ void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
         return;
     }
     const QPointer<ImageEditingCanvas> lifetime(this);
-    if (m_mode == Mode::Draw && !m_recognitionActive) {
+    if (m_mode == Mode::Draw && m_recognitionRaster.isNull()) {
         const bool styleHandled = styleWheel && styleWheel(*event);
         if (styleHandled || (lifetime && handleFontSizeWheel(*event))) {
             event->accept();
@@ -298,8 +415,9 @@ void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
     const double steps = event->pixelDelta().isNull() ? event->angleDelta().y() / 120.0
                                                       : event->pixelDelta().y() / 50.0;
     m_viewMode = ViewMode::Manual;
+    const auto previousZoom = m_zoom;
     m_zoom = std::clamp(m_zoom * std::pow(1.15, steps), 1e-9, 1e6);
-    m_center = anchor - (event->position() - QPointF(width() / 2.0, height() / 2.0)) / m_zoom;
+    m_center = anchor + (m_center - anchor) * (previousZoom / m_zoom);
     syncCamera(true);
     if (lifetime && m_mode == Mode::Draw && !m_panning && event->buttons() == Qt::NoButton)
         updatePointerHover(event->position(), event->modifiers());
@@ -336,7 +454,7 @@ bool ImageEditingCanvas::redo() {
 void ImageEditingCanvas::resizeEvent(QResizeEvent* event) {
     SnowCanvasWidget::resizeEvent(event);
     m_zoomReadout->layoutIn(rect());
-    if (m_viewMode == ViewMode::Initial)
+    if (m_viewMode == ViewMode::Initial || (m_tilt != 0 && m_viewMode == ViewMode::Fit))
         fit();
     else
         syncCamera();
@@ -357,33 +475,18 @@ std::optional<SnowCanvasFilterRenderReference> ImageEditingCanvas::filterRenderR
     // An unscaled preview partitions the damage into disjoint blits of the
     // original and the cropped bands. Each pixel is replaced exactly once.
     reference.replacesReferenceBackground =
-        !m_recognitionActive && (m_cropPreview.isEmpty() || imageToCanvas().isIdentity()) &&
+        m_recognitionRaster.isNull() &&
+        (m_cropPreview.isEmpty() || m_document.pixelsToCanvas().isIdentity()) &&
         image.format() == QImage::Format_ARGB32_Premultiplied &&
         QSizeF(image.size()) == m_document.bounds().size() * scale;
     return reference;
 }
 void ImageEditingCanvas::renderBeforeCanvas(QPainter& painter,
                                             const SnowCanvasRenderContext& context) {
-    const bool recognition =
-        m_recognitionActive && context.purpose == SnowCanvasRenderContext::Purpose::Widget;
-    if (recognition && !m_showImage)
-        return;
-    painter.save();
     renderOriginalBackground(painter, context);
-    painter.restore();
-    if (recognition && m_showFiltered) {
-        painter.save();
-        painter.setClipRect(context.canvasToViewTransform.mapRect(m_document.bounds()),
-                            Qt::IntersectClip);
-        paintScreenshotOcrFilteredImage(
-            painter, m_recognitionBackground,
-            context.canvasToViewTransform.mapRect(m_recognitionBackgroundRect),
-            context.exposedRegion, true);
-        painter.restore();
-    }
 }
 bool ImageEditingCanvas::showsCropPreview(SnowCanvasRenderContext::Purpose purpose) const {
-    return purpose == SnowCanvasRenderContext::Purpose::Widget && !m_recognitionActive &&
+    return purpose == SnowCanvasRenderContext::Purpose::Widget && m_recognitionRaster.isNull() &&
            !m_cropPreview.isEmpty();
 }
 
@@ -395,7 +498,7 @@ bool ImageEditingCanvas::canCacheOriginalBackground(
 void ImageEditingCanvas::renderOriginalBackground(QPainter& painter,
                                                   const SnowCanvasRenderContext& context) {
     if (showsCropPreview(context.purpose)) {
-        m_cropPreview.draw(painter, imageToCanvas() * context.canvasToViewTransform,
+        m_cropPreview.draw(painter, m_document.pixelsToCanvas() * context.canvasToViewTransform,
                            context.exposedRegion);
         return;
     }
@@ -419,13 +522,6 @@ ImageEditingStrip ImageEditingCanvas::dragEdit(const StripDrag& drag) const {
     return strip;
 }
 
-QTransform ImageEditingCanvas::imageToCanvas() const {
-    const auto bounds = m_document.bounds();
-    const auto size = m_document.image().size();
-    return QTransform::fromTranslate(bounds.x(), bounds.y())
-        .scale(bounds.width() / size.width(), bounds.height() / size.height());
-}
-
 void ImageEditingCanvas::refreshCropPreview() {
     const bool dragging = m_stripDrag && isCropMode(m_mode);
     if (!dragging && m_cropPreview.isEmpty())
@@ -433,7 +529,7 @@ void ImageEditingCanvas::refreshCropPreview() {
     const auto strip = dragging ? dragEdit(*m_stripDrag) : ImageEditingStrip{};
     const auto damage = m_cropPreview.update(m_document.image(), strip, m_document.cropHistory());
     if (!damage.isEmpty() && !m_document.image().isNull()) {
-        const auto transform = imageToCanvas();
+        const auto transform = m_document.pixelsToCanvas();
         for (const auto& rect : damage)
             updateBackdrop(transform.mapRect(QRectF(rect)));
     }
@@ -513,10 +609,6 @@ void ImageEditingCanvas::renderAfterCanvas(QPainter& painter,
     painter.setClipRect(imageView, Qt::IntersectClip);
     if (pixels > 0) {
         painter.fillRect(view, expansion ? kExpansionFill : QColor(240, 65, 65, 95));
-        if (!expansion) {
-            painter.setPen(Qt::white);
-            painter.drawText(view, Qt::AlignCenter, stripDistance(pixels));
-        }
     }
     const bool rows = strip->rows();
     const qreal minimum = rows ? imageView.top() : imageView.left();
@@ -538,10 +630,16 @@ void ImageEditingCanvas::renderAfterCanvas(QPainter& painter,
     painter.drawLines(guides, pixels > 0 ? 2 : 1);
     painter.restore();
 
-    if (expansion && pixels > 0) {
+    if (pixels > 0) {
+        painter.save();
         const auto text = stripDistance(pixels);
+        const auto viewToSurface = viewToSurfaceTransform();
+        painter.setTransform(viewToSurface, true);
+        const auto labelView = canvasToViewTransform().mapRect(m_document.stripBounds(*strip));
         painter.setPen(Qt::white);
-        painter.drawText(expansionLabelRect(view, text), Qt::AlignCenter, text);
+        painter.drawText(expansion ? expansionLabelRect(labelView, text) : labelView,
+                         Qt::AlignCenter, text);
+        painter.restore();
     }
 }
 } // namespace snow_shot::presentation

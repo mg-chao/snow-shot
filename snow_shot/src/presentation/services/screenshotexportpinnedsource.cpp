@@ -13,8 +13,6 @@
 #include <QList>
 #include <QColorSpace>
 #include <QPainter>
-#include <QMutex>
-#include <QMutexLocker>
 #include <QScopeGuard>
 
 #include <utility>
@@ -23,14 +21,6 @@
 #include <limits>
 
 namespace {
-struct PinnedPixels final {
-    explicit PinnedPixels(ScreenshotPinnedViewportExportSource value) : source(std::move(value)) {}
-
-    QMutex mutex;
-    std::optional<ScreenshotPinnedViewportExportSource> source;
-    QImage image;
-};
-
 std::optional<int> roundedPixel(qreal value) {
     const auto rounded = std::round(value);
     if (!std::isfinite(rounded) || rounded < std::numeric_limits<int>::min() ||
@@ -406,28 +396,13 @@ ScreenshotExportSource::fromPinnedViewport(ScreenshotPinnedViewportExportSource 
     const auto plan = screenshotPinnedViewportRenderPlan(source);
     auto placement = source.clipboardPlacement;
     auto appearance = source.clipboardAppearance;
-    auto pixels = std::make_shared<PinnedPixels>(std::move(source));
-    auto result = fromProducer(
-        [pixels = std::move(pixels)](const ScreenshotExportCancellation& cancellation) {
-            QMutexLocker lock(&pixels->mutex);
-            if (cancellation.isCancellationRequested())
-                return QImage{};
-            if (!pixels->image.isNull())
-                return pixels->image;
-            QImage image = renderScreenshotPinnedViewport(
-                *pixels->source, [&] { return cancellation.isCancellationRequested(); });
-            if (!image.isNull()) {
-                pixels->image = image;
-                // Copies of this source share the immutable rendered pixels. Once
-                // ready, retain no background, document, or reconstruction donors.
-                pixels->source.reset();
-            }
-            return image;
-        });
-    result.m_clipboardPlacement = std::move(placement);
-    result.m_clipboardAppearance = std::move(appearance);
-    result.m_renderingBytes = plan ? plan->workingBytes : std::numeric_limits<qint64>::max();
-    return result;
+    return fromSharedProducer(
+        [source = std::move(source)](const ScreenshotExportCancellation& cancellation) {
+            return renderScreenshotPinnedViewport(
+                source, [&] { return cancellation.isCancellationRequested(); });
+        },
+        plan ? plan->workingBytes : std::numeric_limits<qint64>::max(), std::move(placement),
+        std::move(appearance));
 }
 
 ScreenshotExportSource

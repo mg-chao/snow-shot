@@ -27,8 +27,12 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     }
     void fit(bool showZoomReadout = false);
     void actualSize();
-    void setRecognitionDisplay(bool active, bool showImage, bool showFiltered);
-    void setRecognitionBackground(QImage image = {}, const QRectF& canvasRect = {});
+    void previewAngle(std::optional<int> degrees);
+    QPointF outputPixelAt(QPointF view) const;
+    QTransform recognitionToView() const;
+    QRectF outputBounds() const;
+    void setRecognitionDisplay(QImage raster, bool showImage, bool showFiltered);
+    void setRecognitionBackground(QImage image = {}, const QRectF& outputRect = {});
     [[nodiscard]] const QImage& recognitionBackground() const {
         return m_recognitionBackground;
     }
@@ -45,6 +49,10 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
         return m_stripDrag.has_value();
     }
 #if defined(SNOW_SHOT_TEST_HOOKS)
+    void cacheNextRotationFrameForTesting() {
+        if (m_rotationPreview)
+            m_rotationPreview->cacheNextFrame = true;
+    }
     // Set after press and before the first move so benchmarks replay the same tear.
     void setStripDragSeedForTesting(quint32 seed) {
         if (m_stripDrag)
@@ -62,6 +70,7 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
 
   protected:
     bool event(QEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -72,6 +81,12 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     void resizeEvent(QResizeEvent* event) override;
 
   private:
+    struct RotationPreview {
+        bool cacheNextFrame = false;
+        QImage frame;
+        QTransform pixelsToCanvas;
+        quint64 revision = 0;
+    };
     struct StripDrag {
         QPointF first;
         QPointF last;
@@ -80,16 +95,17 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
         ImageCropEffect effect{};
         quint32 seed = 0;
     };
-    void syncImage(const QTransform& transform);
+    void syncImage(const ImageEditingDocument::BaseImageChange& change);
+    void syncView(qreal tilt, const QTransform& transform, std::optional<QPointF> rotationCenter);
     void syncCamera(bool showZoomReadout = false);
     double actualSizeZoom() const;
+    void paintRecognition(const QRegion& exposed);
     QPointF pixelAt(QPointF view) const;
     ImageEditingStripSelection dragSelection(const StripDrag& drag) const;
     ImageEditingStrip dragEdit(const StripDrag& drag) const;
     void refreshCropPreview();
     bool showsCropPreview(SnowCanvasRenderContext::Purpose purpose) const;
     bool canCacheOriginalBackground(SnowCanvasRenderContext::Purpose purpose) const override;
-    QTransform imageToCanvas() const;
     std::optional<ImageEditingStrip> previewStrip() const;
     QRegion stripPreviewDamage() const;
     QRegion stripMotionDamage(const ImageEditingStripSelection& before,
@@ -106,6 +122,8 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     Mode m_mode = Mode::Pan;
     QPointF m_center;
     double m_zoom = 1;
+    qreal m_tilt = 0;
+    std::optional<RotationPreview> m_rotationPreview;
     enum class ViewMode { Initial, Fit, ActualSize, Manual };
     ViewMode m_viewMode = ViewMode::Initial;
     bool m_panning = false;
@@ -116,7 +134,7 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     QPointF m_last;
     QImage m_recognitionBackground;
     QRectF m_recognitionBackgroundRect;
-    bool m_recognitionActive = false;
+    QImage m_recognitionRaster;
     bool m_showImage = true;
     bool m_showFiltered = false;
 };

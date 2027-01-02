@@ -28,19 +28,6 @@ bool copyTile(QImage& pixels, const QImage& source, const QRect& tile, QImage::F
     });
 }
 
-// Round shared endpoints independently so neighboring clips partition whole pixels.
-// At the perimeter include even partially covered pixels for Qt to antialias.
-QRect deviceClip(QRect area, QRect image, const QTransform& toDevice) {
-    const auto projected = toDevice.mapRect(QRectF(area));
-    const int left =
-        area.left() == image.left() ? qFloor(projected.left()) : qRound(projected.left());
-    const int top = area.top() == image.top() ? qFloor(projected.top()) : qRound(projected.top());
-    const int right =
-        area.right() == image.right() ? qCeil(projected.right()) : qRound(projected.right());
-    const int bottom =
-        area.bottom() == image.bottom() ? qCeil(projected.bottom()) : qRound(projected.bottom());
-    return {left, top, right - left, bottom - top};
-}
 } // namespace
 
 QRegion ImageCropPreview::update(const QImage& image, const ImageEditingStrip& strip,
@@ -82,7 +69,7 @@ QRegion ImageCropPreview::update(const QImage& image, const ImageEditingStrip& s
     }
 
     if (!damage.isEmpty())
-        m_downsample = {};
+        m_combined = {};
     m_image = isEmpty() ? QImage{} : image;
     if (isEmpty())
         m_renderer = ImageCropRenderer{};
@@ -140,55 +127,69 @@ void ImageCropPreview::draw(QPainter& painter, const QTransform& imageToView,
             painter.drawImage(part.topLeft(), m_image, part);
         return;
     }
-    const auto visible = imageToView.inverted()
-                             .mapRect(QRectF(exposed.boundingRect()))
-                             .adjusted(-1, -1, 1, 1)
-                             .intersected(QRectF(m_image.rect()))
-                             .toAlignedRect();
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const auto image = m_image.rect();
+    const auto fromDevice = toDevice.inverted();
+    // Leave a device pixel for polygon rounding and one for antialiasing at
+    // the image perimeter. Clip to the exposed area before creating scanlines
+    // since even one source pixel can span many screens at high zoom.
+    const auto footprint = fromDevice.mapRect(QRectF(0, 0, 1, 1));
+    const auto dx = 2 * footprint.width();
+    const auto dy = 2 * footprint.height();
+    const QMarginsF margin(dx, dy, dx, dy);
+    const auto visible = imageToView.inverted().mapRect(QRectF(exposed.boundingRect())) + margin;
+    const auto combined = [&]() -> Band& {
+        if (m_combined.edges.isEmpty()) {
+            for (const auto& band : std::as_const(m_bands)) {
+                m_combined.edges.append(band.edges);
+                m_combined.coverage |= band.coverage;
+            }
+        }
+        return m_combined;
+    };
     // Qt can round downsampled pixels differently when a horizontal scanline is
-    // split into very short spans. When the image fits in one small tile, sample
-    // both edges together. Large images keep the bounded, visible band path.
+    // split into very short spans. Sample small downscaled images in one pass.
     constexpr qsizetype tileBytes = 256 * 1024;
-    if (toDevice.m11() < 1 && snowCanvasImageStorageBytes(m_image.size(), m_format) <= tileBytes) {
-        if (m_downsample.edges.isEmpty()) {
-            for (const auto& band : std::as_const(m_bands))
-                m_downsample.edges.append(band.edges);
-        }
-        if (prepareTile(m_downsample, m_image.rect())) {
-            painter.drawImage(QPoint(), m_downsample.pixels);
-            return;
-        }
+    if ((footprint.width() > 1 || footprint.height() > 1) &&
+        snowCanvasImageStorageBytes(m_image.size(), m_format) <= tileBytes &&
+        prepareTile(combined(), image)) {
+        painter.drawImage(QPoint(), m_combined.pixels);
+        return;
     }
     const auto world = painter.worldTransform();
-    const auto fromDevice = toDevice.inverted();
     const auto clipPixels = [&](const QRegion& pixels) {
         painter.setWorldTransform(fromDevice, true);
         painter.setClipRegion(pixels, Qt::IntersectClip);
         painter.setWorldTransform(world);
     };
-    // Replace the affected pixels in the base pass. Painting a transparent
-    // preview on top of the original would leave the original visible.
-    QRegion untouched(toDevice.mapRect(QRectF(m_image.rect())).toAlignedRect());
-    for (auto& band : m_bands) {
-        const auto area = band.coverage.intersected(visible);
+    // Partition device pixels using the actual projected bands. This also
+    // prevents a transparent edge from revealing an earlier draw of the source.
+    QRegion untouched(toDevice.mapRect(visible).toAlignedRect());
+    const auto drawBand = [&](Band& band) {
+        const auto area = (QRectF(band.coverage) + margin).intersected(visible);
         if (area.isEmpty())
-            continue;
-        const auto clip = deviceClip(area, m_image.rect(), toDevice);
-        if (clip.isEmpty())
-            continue;
-        // Leave one device pixel for coverage and one source pixel for bilinear sampling.
-        const auto tile = fromDevice.mapRect(QRectF(clip).adjusted(-1, -1, 1, 1))
-                              .adjusted(-1, -1, 1, 1)
-                              .toAlignedRect()
-                              .intersected(m_image.rect());
-        if (!prepareTile(band, tile))
-            continue;
+            return;
+        const auto region = toDevice.isRotating()
+                                ? QRegion(toDevice.map(QPolygonF(area)).toPolygon())
+                                : QRegion(toDevice.mapRect(area).toAlignedRect());
+        const auto clip = region & untouched;
+        // Include samples on the far side of a rounded clip edge for bilinear filtering.
+        const auto tile = (area + margin).adjusted(-1, -1, 1, 1).intersected(image).toAlignedRect();
+        if (clip.isEmpty() || !prepareTile(band, tile))
+            return;
         painter.save();
         clipPixels(clip);
         painter.drawImage(band.tile.topLeft(), band.pixels);
         painter.restore();
         untouched -= clip;
+    };
+    // A narrow cut can put both contours in the same device pixel.
+    if (m_bands.size() == 2 && (QRectF(m_bands.first().coverage) + margin)
+                                   .intersects(QRectF(m_bands.last().coverage) + margin)) {
+        drawBand(combined());
+    } else {
+        for (auto& band : m_bands)
+            drawBand(band);
     }
     clipPixels(untouched);
     painter.drawImage(QPoint(), m_image);

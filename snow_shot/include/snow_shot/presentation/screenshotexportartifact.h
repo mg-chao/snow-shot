@@ -174,6 +174,13 @@ class ScreenshotExportSource final {
                  std::optional<ScreenshotClipboardPlacement> placement = {},
                  std::optional<ScreenshotClipboardAppearance> appearance = {});
 
+    // Copies share one successful render and release its captured inputs. Each
+    // artifact owns cancellation independently. A failed attempt can be retried.
+    [[nodiscard]] static ScreenshotExportSource
+    fromSharedProducer(ImageProducer producer, qint64 workingBytes,
+                       std::optional<ScreenshotClipboardPlacement> placement = {},
+                       std::optional<ScreenshotClipboardAppearance> appearance = {});
+
     // GUI-thread pinned snapshots only. The key identifies immutable pixels across commands;
     // it excludes placement/publication metadata. Change it whenever any exported pixel changes.
     void setEncodingCacheKey(QByteArray key) {

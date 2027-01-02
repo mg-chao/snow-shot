@@ -668,6 +668,23 @@ void pinnedOutlineFollowsTheVisibleRaster() {
     require(document.undo() && document.snapshot().borderAppearance == frame,
             "undo restores the original frame for reuse");
 
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(30))) ==
+                SnowCanvasImageEditResult::Applied,
+            "tilt the cropped pin without changing its base pixels");
+    ImageEditingDocument restored;
+    require(restored.load(document.snapshot()) && restored.cropHistory().hasOutline(),
+            "a tilted snapshot keeps the frame in base pixel coordinates");
+    ScreenshotExportArtifact tilted(restored.exportSource());
+    require(!requestPixels(tilted).appearance,
+            "the original frame does not describe the tilted output");
+    require(restored.applyEdit(ImageEditingDocument::prepareEdit(restored.angleRequest(0))) ==
+                SnowCanvasImageEditResult::Applied,
+            "reset the tilt on the restored pin");
+    ScreenshotExportArtifact upright(restored.exportSource());
+    const auto reset = requestPixels(upright);
+    require(reset.appearance && reset.appearance->borderAppearance == frame,
+            "resetting the tilt after reload recovers the original frame");
+
     ScreenshotResultStyle style;
     style.region = QRegion(0, 0, 30, 20).subtracted(QRect(11, 5, 5, 10));
     const auto scaled = ScreenshotResultCompositor::scaledStyle(style, 2);
