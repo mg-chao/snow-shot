@@ -3,6 +3,7 @@
 
 #include "snow_draw_qt/snow_canvas_runtime.h"
 #include "snow_shot/presentation/imageeditingerror.h"
+#include "snow_shot/presentation/imageeditingtransform.h"
 #include "snow_shot/presentation/imagecropedges.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
@@ -15,11 +16,13 @@
 #include <QFuture>
 #include <QHash>
 #include <QMap>
+#include <optional>
 #include <variant>
 
 namespace snow_shot::presentation {
 
 class PinnedWindowGroupManager;
+struct ImageEditingRenderPlan;
 
 struct ImageEditingSource {
     QImage image;
@@ -35,12 +38,21 @@ struct ImageEditingSource {
     QString originalFileName;
     ImageEditingError error;
     bool flattened = false;
+    // Exact axes are already applied to image and canvasSession. Preserve
+    // their provenance for editing and apply only the residual tilt on output.
+    ImageEditingTransform transform;
     // Geometry of effects already present in image, independent of pending composition.
     std::optional<snow_shot::ImageFrame> borderAppearance;
     // A pending pin appearance is composed before importing into a rectangular document.
     std::optional<ScreenshotResultStyle> resultStyle;
     // Baked into the base raster before applying a pin appearance or publishing the document.
     ScreenshotTextAnnotationRenderSnapshot textAnnotations;
+
+    QSizeF unitsPerPixel() const {
+        if (image.isNull() || canvasRect.isEmpty())
+            return {1, 1};
+        return {canvasRect.width() / image.width(), canvasRect.height() / image.height()};
+    }
 };
 
 ImageEditingSource readImageEditingHistory(storage::CaptureHistoryRepository& repository,
@@ -83,12 +95,12 @@ class ImageEditingDocument final : public QObject {
     Q_OBJECT
   public:
     using CropAxis = ImageStripAxis;
-    enum class Transform {
-        RotateClockwise,
-        RotateCounterclockwise,
-        FlipHorizontal,
-        FlipVertical,
-        Reset
+    using Transform = ImageEditingTransform::Operation;
+    struct BaseImageChange {
+        QTransform canvasTransform;
+        std::optional<QPointF> rotationCenter;
+        // The output projection changes, but the working pixels and canvas bounds are unchanged.
+        bool viewportOnly = false;
     };
     struct StripDelta {
         ImageStripPlan plan;
@@ -98,16 +110,31 @@ class ImageEditingDocument final : public QObject {
     };
 
   private:
-    // Orientation deltas are signed permutations of the axes, independent of canvas origin.
-    using Delta = std::variant<StripDelta, SnowCanvasOrientation>;
+    struct OrientationDelta {
+        ImageEditingTransform target;
+        SnowCanvasOrientation axes;
+    };
+    // Only the inactive side of a rasterization lives in history. Travel swaps
+    // it with the active raster, so redo never has to render the drawing again.
+    struct RasterSnapshot {
+        QImage pixels;
+        QList<SnowCanvasBaseImageSource> samplingSources;
+        SnowCanvasSmartEraseSnapshot smartErase;
+        QTransform toOther;
+    };
+    using RasterizeDelta = std::shared_ptr<const RasterSnapshot>;
+    using Delta = std::variant<std::monostate, StripDelta, OrientationDelta, RasterizeDelta>;
     enum class Action { Commit, Undo, Redo };
 
   public:
     // A worker owns the request while preparing its pixels. Only applyEdit can publish it.
     class Edit {
       public:
-        bool requiresRaster() const {
-            return action == Action::Commit || state != nextState;
+        enum class Kind { Unchanged, DrawingHistory, Viewport, Reorient, Strip, Rasterize };
+        Kind kind() const;
+        bool needsWorker() const;
+        bool changesImage() const {
+            return !std::holds_alternative<std::monostate>(delta);
         }
         qint64 workingBytes() const;
         bool prepared() const {
@@ -122,13 +149,14 @@ class ImageEditingDocument final : public QObject {
         quint64 revision = 0;
         quint64 generation = 0;
         qint64 sourceKey = 0;
-        Delta delta = StripDelta{};
+        Delta delta;
         QPoint sample;
         SnowCanvasOrientation axes() const;
-        SnowCanvasOrientationEdit drawing;
+        SnowCanvasProjectionEdit drawing;
         QTransform canvasTransform;
         QList<SnowCanvasBaseImageSource> samplingSources;
         QFuture<void> previousRelease;
+        std::shared_ptr<const ImageEditingRenderPlan> composition;
         QImage sourceImage;
         QImage result;
         ImageCropHistory cropHistory;
@@ -161,6 +189,9 @@ class ImageEditingDocument final : public QObject {
     QRectF stripBounds(const ImageEditingStrip& strip) const;
     ImageCropHistory cropHistory() const;
     QPointF imagePixelAt(QPointF canvasPoint) const;
+    QTransform pixelsToCanvas() const;
+    // Working canvas coordinates to the projected raster's canvas coordinates.
+    QTransform canvasToOutput() const;
     quint64 baseState() const {
         return m_runtime.hostHistoryState();
     }
@@ -168,15 +199,22 @@ class ImageEditingDocument final : public QObject {
     QString rasterKey() const;
     bool retainsRaster(const QString& key) const;
     bool isOriginalRaster() const;
-    SnowCanvasOrientation orientation() const;
+    ImageEditingTransform transform() const;
     bool hasTransform() const {
-        return !orientation().isIdentity();
+        return !transform().isIdentity();
     }
-    static SnowCanvasOrientation transformAxes(Transform transform,
-                                               SnowCanvasOrientation orientation);
+    ImageEditingProjection projection() const {
+        return ImageEditingProjection::forImage(m_image.size(), m_unitsPerPixel,
+                                                transform().tilt());
+    }
+    bool canRasterize() const {
+        return !m_image.isNull() && (hasTransform() || m_runtime.hasDocumentContent());
+    }
     QList<SnowCanvasBaseImageSource> baseImageSources() const;
     Edit stripRequest(ImageEditingStrip strip, QPoint sample = {}) const;
     Edit transformRequest(Transform transform) const;
+    Edit angleRequest(int degrees) const;
+    Edit rasterizeRequest() const;
     Edit historyTransition(bool redo) const;
     static Edit prepareEdit(Edit edit, const std::function<bool()>& cancelled = {});
     SnowCanvasImageEditResult applyEdit(Edit edit);
@@ -186,7 +224,8 @@ class ImageEditingDocument final : public QObject {
     QByteArray checkpoint() const;
     bool dirty() const;
     void markExported(QByteArray checkpoint);
-    ImageEditingSource snapshot() const;
+    enum class Layers { Base, All };
+    ImageEditingSource snapshot(Layers layers = Layers::All) const;
     ScreenshotExportSource exportSource(ImageEditingError* error = nullptr) const;
     // Discard reproducible data without touching undo history or the saved revision.
     void releaseDerivedCaches();
@@ -200,24 +239,29 @@ class ImageEditingDocument final : public QObject {
 
   signals:
     void changed();
-    void baseImageChanged(const QTransform& canvasTransform);
+    void baseImageChanged(const BaseImageChange& change);
 
   private:
     struct Raster {
         qint64 pixels = 0;
-        SnowCanvasOrientation orientation;
+        ImageEditingTransform transform;
+        bool sameBasePixels(const Raster& other) const {
+            return pixels == other.pixels && transform.axes() == other.transform.axes();
+        }
         QString key() const;
     };
     struct ImageEntry {
         Raster raster;
-        Delta delta = StripDelta{};
+        Delta delta;
         ImageCropHistory cropHistory;
     };
     Raster raster() const;
+    ImageEditingSource renderSource() const;
+    Edit projectionRequest(ImageEditingTransform target) const;
     Edit editRequest(Action action, Delta delta) const;
     QRectF boundsForPixelSize(QSize size) const;
     void discardRedoBranch(quint64 state);
-    void notifyBaseImageChanged(const QTransform& canvasTransform = {});
+    void notifyBaseImageChanged(const BaseImageChange& change);
     SnowCanvasRuntime m_runtime;
     QImage m_image;
     QList<SnowCanvasBaseImageSource> m_samplingSources;

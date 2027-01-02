@@ -2641,10 +2641,6 @@ Files:
             <translation>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</translation>
         </message>
         <message>
-            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
-            <translation>Choose a strip that does not cross a brush mosaic or a rotated mosaic</translation>
-        </message>
-        <message>
             <source>Configure cloud upload before uploading an image</source>
             <translation>Configure cloud upload before uploading an image</translation>
         </message>
@@ -2721,16 +2717,28 @@ Files:
             <translation>Printing is unavailable</translation>
         </message>
         <message>
+            <source>Rasterize</source>
+            <translation>Rasterize</translation>
+        </message>
+        <message>
+            <source>Rasterize first or choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>Rasterize first or choose a strip that does not cross a brush mosaic or a rotated mosaic</translation>
+        </message>
+        <message>
             <source>Reset transform</source>
             <translation>Reset transform</translation>
         </message>
         <message>
-            <source>Rotate clockwise by 90°</source>
-            <translation>Rotate clockwise by 90°</translation>
+            <source>Rotate clockwise to the next multiple of 90°</source>
+            <translation>Rotate clockwise to the next multiple of 90°</translation>
         </message>
         <message>
-            <source>Rotate counterclockwise by 90°</source>
-            <translation>Rotate counterclockwise by 90°</translation>
+            <source>Rotate counterclockwise to the next multiple of 90°</source>
+            <translation>Rotate counterclockwise to the next multiple of 90°</translation>
+        </message>
+        <message>
+            <source>Rotation angle</source>
+            <translation>Rotation angle</translation>
         </message>
         <message>
             <source>Save as file</source>

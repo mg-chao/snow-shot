@@ -27,8 +27,8 @@ QString ImageEditingError::text() const {
     case FileSelectionFailed:
         return ImageEditingWindow::tr("Could not read the selected image files. Please try again");
     case StripIntersectsFilter:
-        return ImageEditingWindow::tr(
-            "Choose a strip that does not cross a brush mosaic or a rotated mosaic");
+        return ImageEditingWindow::tr("Rasterize first or choose a strip that does not cross a "
+                                      "brush mosaic or a rotated mosaic");
     case EditFailed:
         return ImageEditingWindow::tr("The image edit could not be applied");
     case ExportPreparationFailed:

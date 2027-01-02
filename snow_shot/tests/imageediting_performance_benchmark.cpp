@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingwindow.h"
+#include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -20,6 +21,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <algorithm>
+#include <array>
 #include <utility>
 
 using namespace snow_shot::presentation;
@@ -322,6 +324,160 @@ void addAnnotations(SnowCanvasRuntime& runtime, QSize size, int count, int strok
     }
 }
 
+void measureAngleTransitions(ImageEditingDocument& document, QJsonObject& result) {
+    const auto measure = [&](const QString& key, auto operation) {
+        document.waitForRasterReleaseForTesting();
+        QElapsedTimer timer;
+        timer.start();
+        require(operation(), "angle transition succeeds");
+        result.insert(key, milliseconds(timer));
+    };
+    const auto commit = [&](int angle) {
+        return document.applyEdit(ImageEditingDocument::prepareEdit(
+                   document.angleRequest(angle))) == SnowCanvasImageEditResult::Applied;
+    };
+    const auto pixels = document.image().cacheKey();
+    measure(QStringLiteral("tilt_commit_ms"), [&] { return commit(45); });
+    measure(QStringLiteral("tilt_undo_ms"), [&] { return document.undo(); });
+    measure(QStringLiteral("tilt_redo_ms"), [&] { return document.redo(); });
+    require(document.image().cacheKey() == pixels, "tilt history reuses the original storage");
+    measure(QStringLiteral("cross_45_to_46_ms"), [&] { return commit(46); });
+    measure(QStringLiteral("cross_46_to_45_undo_ms"), [&] { return document.undo(); });
+    require(document.transform().angle() == 45, "undo restores the boundary angle");
+}
+
+void measureRepeatedExports(ImageEditingDocument& document, QJsonObject& result) {
+    const auto exportImage = [&](const QString& key) {
+        QObject receiver;
+        QElapsedTimer timer;
+        timer.start();
+        ScreenshotExportArtifact artifact(document.exportSource());
+        std::optional<ScreenshotExportImageResult> output;
+        require(artifact.requestImage(&receiver, [&](auto value) { output = std::move(value); }),
+                "start tilted export");
+        while (!output && timer.elapsed() < 60000) {
+            QApplication::processEvents();
+            QThread::yieldCurrentThread();
+        }
+        require(output && output->succeeded(), "complete tilted export");
+        result.insert(key, milliseconds(timer));
+        require(output->image.size() == document.projection().size, "projected export size");
+        // Release the consumer's image between requests. Only the editor cache
+        // should retain the first result, particularly for the tall fixture.
+        return output->image.cacheKey();
+    };
+    const auto first = exportImage(QStringLiteral("first_export_ms"));
+    const auto second = exportImage(QStringLiteral("repeat_export_ms"));
+    result.insert(QStringLiteral("export_reused_pixels"), first == second);
+}
+
+double measureTiltedSnapping(ImageEditingCanvas& canvas, ImageEditingDocument& document) {
+    canvas.setMode(ImageEditingMode::Draw);
+    require(canvas.setCanvasTool(SnowCanvasTool::Shape), "select the rectangle tool");
+    canvas.fit();
+    QApplication::processEvents();
+    const auto before = document.runtime().documentRevision();
+    const auto start =
+        canvas.canvasToViewTransform().map(document.bounds().bottomRight() - QPointF(5, 5));
+    const auto send = [&](QEvent::Type type, QPointF point) {
+        const bool move = type == QEvent::MouseMove;
+        QMouseEvent event(type, point, canvas.mapToGlobal(point),
+                          move ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::NoModifier : Qt::ControlModifier);
+        QApplication::sendEvent(&canvas, &event);
+    };
+    send(QEvent::MouseButtonPress, start);
+    std::array<double, 40> samples;
+    auto point = start;
+    for (auto& sample : samples) {
+        point -= QPointF(1, 5);
+        QElapsedTimer timer;
+        timer.start();
+        send(QEvent::MouseMove, point);
+        sample = milliseconds(timer);
+        QApplication::processEvents();
+    }
+    send(QEvent::MouseButtonRelease, point);
+    require(document.runtime().documentRevision() != before, "snapped drag commits a shape");
+    std::ranges::sort(samples);
+    return samples[37];
+}
+
+QJsonObject measureAngleEditing(const QString& name, QSize size, int count = 0) {
+    ImageEditingDocument document;
+    ImageEditingCanvas canvas(document);
+    canvas.resize(1280, 800);
+    canvas.show();
+    ImageEditingSource source;
+    source.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+    source.image.fill(QColor(230, 240, 250, 160));
+    source.canvasRect = QRectF(QPointF(), size);
+    require(document.load(source), "angle benchmark opens");
+    addAnnotations(document.runtime(), size, count);
+    canvas.fit();
+    QApplication::processEvents();
+    const auto initial = document.checkpoint();
+    const auto sourceKey = document.image().cacheKey();
+    const auto initialState = document.baseState();
+    const auto before = snow::test_support::memorySnapshot();
+    QElapsedTimer timer;
+    std::vector<double> inputs, frames;
+    for (int i = 1; i <= 40; ++i) {
+        timer.start();
+        canvas.previewAngle(i * 3 / 2);
+        inputs.push_back(milliseconds(timer));
+        QApplication::processEvents();
+        frames.push_back(milliseconds(timer));
+        require(document.image().cacheKey() == sourceKey && document.baseState() == initialState,
+                "preview shares the source and leaves history alone");
+    }
+    const auto preview = snow::test_support::memorySnapshot();
+    std::sort(frames.begin(), frames.end());
+    std::sort(inputs.begin(), inputs.end());
+    require(document.checkpoint() == initial, "preview does not change the drawing");
+    canvas.previewAngle(15);
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(15))) ==
+                SnowCanvasImageEditResult::Applied,
+            "commit angle");
+    canvas.previewAngle(std::nullopt);
+    const auto tilted = document.checkpoint();
+    const auto reserved = imageStitchingResourceUsage().reservedBytes;
+    timer.start();
+    auto request = document.rasterizeRequest();
+    const auto capture = milliseconds(timer);
+    auto edit = ImageEditingDocument::prepareEdit(std::move(request));
+    const auto prepared = milliseconds(timer);
+    require(document.applyEdit(std::move(edit)) == SnowCanvasImageEditResult::Applied,
+            "rasterize projected image");
+    const auto applied = milliseconds(timer);
+    require(document.undo() && document.checkpoint() == tilted && document.redo(),
+            "restore the tilted drawing and redo rasterization");
+    document.waitForRasterReleaseForTesting();
+    const auto after = snow::test_support::memorySnapshot();
+    const auto retained = imageStitchingResourceUsage().reservedBytes - reserved;
+    require(retained == document.image().sizeInBytes(),
+            "the flattened raster has exactly one lease");
+    QJsonObject result{{QStringLiteral("fixture"), name},
+                       {QStringLiteral("rasterize_retained_bytes"), retained},
+                       {QStringLiteral("input_p95_ms"), inputs[37]},
+                       {QStringLiteral("frame_p50_ms"), frames[19]},
+                       {QStringLiteral("frame_p95_ms"), frames[37]},
+                       {QStringLiteral("preview_private_bytes_delta"),
+                        qint64(preview.footprintBytes) - qint64(before.footprintBytes)},
+                       {QStringLiteral("rasterize_owner_ms"), capture + applied - prepared},
+                       {QStringLiteral("rasterize_prepare_ms"), prepared - capture},
+                       {QStringLiteral("peak_resident_bytes"), qint64(after.peakResidentBytes)},
+                       {QStringLiteral("retained_private_bytes_delta"),
+                        qint64(after.footprintBytes) - qint64(before.footprintBytes)}};
+    require(document.undo() && document.checkpoint() == tilted, "restore editable layers");
+    measureRepeatedExports(document, result);
+    measureAngleTransitions(document, result);
+    if (count > 0)
+        result.insert(QStringLiteral("snap_input_p95_ms"), measureTiltedSnapping(canvas, document));
+    return result;
+}
+
 QJsonObject measureTransforms(const QString& name, QSize size, int count = 0,
                               int strokePoints = 0) {
     using Transform = ImageEditingDocument::Transform;
@@ -600,6 +756,11 @@ int main(int argc, char** argv) {
             framed.prior = 1;
             framed.parallel = true;
             add(framed);
+        } else if (QApplication::arguments().contains(QStringLiteral("--angle-editing-only"))) {
+            report.append(measureAngleEditing(QStringLiteral("4k"), QSize(3840, 2160)));
+            report.append(measureAngleEditing(QStringLiteral("tall"), QSize(2160, 16000)));
+            report.append(
+                measureAngleEditing(QStringLiteral("8000-rectangles"), QSize(2000, 2000), 8000));
         } else if (QApplication::arguments().contains(QStringLiteral("--transforms-only"))) {
             report.append(measureTransforms(QStringLiteral("4k"), QSize(3840, 2160)));
             report.append(measureTransforms(QStringLiteral("tall"), QSize(2160, 16000)));

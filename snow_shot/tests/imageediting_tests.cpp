@@ -9,7 +9,9 @@
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/imageeditingcanvas.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "../src/presentation/imageediting/imageeditingexportcontroller.h"
+#include "../src/presentation/tools/screenshottoolpalettebuttons.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
@@ -21,8 +23,11 @@
 #include "snow_shot/platform/windows/windowalwaysontop.h"
 #endif
 #include "widgets/modal.h"
+#include "widgets/slider.h"
+#include "widgets/popover.h"
 #include "widgets/message.h"
 #include <QApplication>
+#include <QLocale>
 #include <QByteArrayView>
 #include <QFontDatabase>
 #include "snow_shot/storage/settingsadapters.h"
@@ -975,6 +980,101 @@ void verifyRecognitionOverlayViewport() {
             "leaving recognition restores drawing layers");
     window.shutdown();
 }
+void verifyRotatedRecognition() {
+    using namespace snow_shot::presentation;
+    auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto fillKey = QStringLiteral("text_recognition/fill_style");
+    const auto oldFill = configuration.value(fillKey);
+    const auto restoreFill = qScopeGuard([&] { configuration.setValue(fillKey, oldFill); });
+    require(configuration.setValue(fillKey, QStringLiteral("blur")), "select filtered OCR");
+    DeferredOcr provider;
+    ImageEditingWindow window(
+        {[&] { return ScreenshotPinnedRecognitionProviders{&provider, nullptr, nullptr}; }});
+    auto input = source();
+    input.image = QImage(700, 500, QImage::Format_ARGB32_Premultiplied);
+    input.image.fill(Qt::blue);
+    const QRect marker(488, 158, 24, 24);
+    {
+        QPainter painter(&input.image);
+        painter.fillRect(marker, Qt::red);
+    }
+    input.canvasRect = QRectF(-8.5, 12.25, 1400, 750);
+    window.present(input);
+    auto& document = *window.document();
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(-35))) ==
+                SnowCanvasImageEditResult::Applied,
+            "rotate before recognition");
+    auto* canvas = window.canvas();
+    const auto markerPixel = QRectF(marker).center();
+    const auto sourceView =
+        canvas->canvasToViewTransform().map(document.pixelsToCanvas().map(markerPixel));
+    const auto outputPixel = document.projection().pixelsToOutput.map(markerPixel);
+    require(QLineF(canvas->outputPixelAt(sourceView), outputPixel).length() < .01,
+            "the color picker maps editable pixels to the exported raster");
+    window.palette()->ocrRequested();
+    awaitCondition([&] { return !provider.pending.isEmpty(); }, "send tilted recognition target");
+    const auto& request = provider.pending.first().request;
+    require(request.image.size() == document.projection().size &&
+                request.image.pixelColor(0, 0).alpha() == 0 &&
+                request.image.pixelColor(outputPixel.toPoint()) == QColor(Qt::red) &&
+                request.canvasRect == window.canvas()->outputBounds(),
+            "recognition receives rotated base pixels and corresponding output bounds");
+    const auto outputPoint = document.pixelsToCanvas().map(outputPixel);
+    const QRectF patchBounds(outputPoint - QPointF(30, 24), QSizeF(60, 48));
+    QImage patch(30, 32, QImage::Format_ARGB32_Premultiplied);
+    patch.fill(Qt::green);
+    auto presentation = std::make_shared<ScreenshotOcrPresentation>();
+    presentation->selection = request.canvasRect.toAlignedRect();
+    const QRectF lineBounds(outputPoint + QPointF(-22, -17), QSizeF(44, 10));
+    ScreenshotOcrLine line;
+    line.text = QStringLiteral("Marker");
+    line.quad = {lineBounds.topLeft(), lineBounds.topRight(), lineBounds.bottomRight(),
+                 lineBounds.bottomLeft()};
+    presentation->lines.append(line);
+    presentation->prepareForRendering();
+    provider.complete(0, presentation, {}, patch, patchBounds);
+    auto* view = canvas->findChild<ScreenshotRecognitionWindow*>();
+    require(view && view->isVisible(), "show the tilted recognition layer");
+    const auto markerPosition = [&] {
+        // Use the selectable OCR layer's actual mapping, independently of how the canvas paints.
+        const auto selection = ScreenshotRecognitionWindowTestAccess::canvasSelection(*view);
+        const auto offset = outputPoint - selection.topLeft();
+        return QPointF(offset.x() * view->width() / selection.width(),
+                       offset.y() * view->height() / selection.height());
+    };
+    const auto sampleMarker = [&] {
+        const auto point = markerPosition();
+        const auto pixels = canvas->grab().toImage();
+        return pixels.pixelColor((point * pixels.devicePixelRatio()).toPoint());
+    };
+    require(sampleMarker() == QColor(Qt::green), "the filtered patch aligns with the OCR layer");
+    const auto anchor = markerPosition();
+    const auto zoom = canvas->zoom();
+    QWheelEvent wheel(anchor, canvas->mapToGlobal(anchor), {}, QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(view, &wheel);
+    require(canvas->zoom() > zoom && QLineF(anchor, markerPosition()).length() < .01 &&
+                sampleMarker() == QColor(Qt::green),
+            "zoom keeps the tilted recognition patch under the cursor");
+    const QPointF delta(24, 8);
+    mouse(view, QEvent::MouseButtonPress, anchor, Qt::MiddleButton, Qt::MiddleButton);
+    mouse(view, QEvent::MouseMove, anchor + delta, Qt::NoButton, Qt::MiddleButton);
+    mouse(view, QEvent::MouseButtonRelease, anchor + delta, Qt::MiddleButton, Qt::NoButton);
+    require(QLineF(anchor + delta, markerPosition()).length() < .01 &&
+                sampleMarker() == QColor(Qt::green),
+            "pan moves the tilted recognition patch and selection together");
+    window.palette()->showOriginalImageRequested(true);
+    require(sampleMarker() == QColor(Qt::red),
+            "the source marker stays under the OCR patch with unequal pixel scales");
+    canvas->fit();
+    window.palette()->moveRequested();
+    require(QLineF(sourceView,
+                   canvas->canvasToViewTransform().map(document.pixelsToCanvas().map(markerPixel)))
+                    .length() < .01,
+            "leaving recognition restores the editable canvas projection");
+    window.shutdown();
+}
+
 void verifyRecognitionFeedback(snow_shot::presentation::ImageEditingSource original) {
     using namespace snow_shot::presentation;
     using adqt::widgets::AdMessage;
@@ -1117,24 +1217,47 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
     auto* horizontal = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingFlipHorizontal"));
     auto* vertical = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingFlipVertical"));
     auto* reset = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingResetTransform"));
+    auto* angle = dynamic_cast<IconNumericValuePreviewButton*>(
+        toolbar->findChild<AdButton*>(QStringLiteral("imageEditingAngle")));
+    auto* rasterize = toolbar->findChild<AdButton*>(QStringLiteral("imageEditingRasterize"));
     auto* divider = toolbar->findChild<adqt::widgets::AdDivider*>();
-    require(clockwise && counter && horizontal && vertical && reset && divider &&
-                divider->orientation() == adqt::widgets::AdDivider::Orientation::Vertical &&
-                toolbar->layout()->count() == 8 && toolbar->layout()->indexOf(clockwise) == 0 &&
-                toolbar->layout()->indexOf(counter) == 1 &&
-                toolbar->layout()->indexOf(horizontal) == 2 &&
-                toolbar->layout()->indexOf(vertical) == 3 &&
-                toolbar->layout()->indexOf(reset) == 4 &&
-                toolbar->layout()->indexOf(divider) == 5 && toolbar->layout()->indexOf(fit) == 6 &&
-                toolbar->layout()->indexOf(actual) == 7 && !reset->isEnabled(),
-            "the stitching transform group precedes a vertical separator and the two zoom actions");
+    require(
+        clockwise && counter && horizontal && vertical && reset && divider &&
+            divider->orientation() == adqt::widgets::AdDivider::Orientation::Vertical && angle &&
+            rasterize && angle->valueText() == QStringLiteral("0°") &&
+            angle->accessibleName() == QStringLiteral("Rotation angle") &&
+            rasterize->toolTip() == QStringLiteral("Rasterize") &&
+            toolbar->layout()->count() == 11 && toolbar->layout()->indexOf(clockwise) == 0 &&
+            toolbar->layout()->indexOf(counter) == 1 && toolbar->layout()->indexOf(angle) == 2 &&
+            toolbar->layout()->indexOf(horizontal) == 3 &&
+            toolbar->layout()->indexOf(vertical) == 4 && toolbar->layout()->indexOf(reset) == 5 &&
+            toolbar->layout()->indexOf(divider) == 6 &&
+            toolbar->layout()->indexOf(rasterize) == 7 && toolbar->layout()->indexOf(fit) == 9 &&
+            toolbar->layout()->indexOf(actual) == 10 && !reset->isEnabled(),
+        "the angle follows counterclockwise, with Rasterize between separators after Reset");
+    const int angleContent = angle->contentWidth(angle->valueText());
+    require(angle->text().isEmpty() && angle->height() == fit->height() &&
+                angle->accentRole() == AdButton::AccentRole::Neutral &&
+                angle->focusPolicy() == Qt::StrongFocus && angle->iconSize() == QSize(16, 16) &&
+                angleContent < angle->width() &&
+                angle->accessibleDescription() == angle->valueText(),
+            "the watermark-style angle button reserves space for its icon and accessible value");
+    const auto withIcon = angle->grab().toImage();
+    angle->setIconRef({});
+    const auto withoutIcon = angle->grab().toImage();
+    const int left = (angle->width() - angleContent) / 2;
+    const QRect margin(0, 0, qFloor((left - 1) * withIcon.devicePixelRatio()), withIcon.height());
+    require(withoutIcon != withIcon && withIcon.copy(margin) == withoutIcon.copy(margin),
+            "the icon stays beside a short value, centered together within the fixed button");
+    angle->setIconRef(icons::custom::outlined::Angle());
+    require(angle->grab().toImage() == withIcon, "the angle icon matches the watermark editor");
     require(fit->text().isEmpty() && fit->iconRef().isValid() && fit->size() == QSize(32, 32) &&
                 fit->toolTip() == QStringLiteral("Fit image to window") &&
                 actual->text().isEmpty() && actual->iconRef().isValid() &&
                 actual->size() == fit->size() &&
                 actual->toolTip() == QStringLiteral("View at actual size (100%)"),
             "zoom actions use the same button size as other preview toolbars");
-    for (auto* action : {clockwise, counter, horizontal, vertical, reset, fit, actual})
+    for (auto* action : {clockwise, counter, horizontal, vertical, reset, rasterize, fit, actual})
         require(action->size() == fit->size() && action->iconRef().isValid() &&
                     action->text().isEmpty() && !action->toolTip().isEmpty() &&
                     action->buttonStyle() == AdButton::ButtonStyle::Text &&
@@ -1205,11 +1328,12 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
         AdButton* button;
         const char* source;
     } toolbarLabels[] = {
-        {clockwise, "Rotate clockwise by 90°"},
-        {counter, "Rotate counterclockwise by 90°"},
+        {clockwise, "Rotate clockwise to the next multiple of 90°"},
+        {counter, "Rotate counterclockwise to the next multiple of 90°"},
         {horizontal, "Flip horizontally"},
         {vertical, "Flip vertically"},
         {reset, "Reset transform"},
+        {rasterize, "Rasterize"},
         {fit, "Fit image to window"},
         {actual, "View at actual size (100%)"},
     };
@@ -1231,6 +1355,8 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
             QApplication::processEvents();
             for (const auto& label : toolbarLabels)
                 checkLabel(label.button, catalog.text(label.source), locale);
+            require(angle->accessibleName() == catalog.text("Rotation angle"),
+                    "the angle control follows live language changes");
             requireAnchored();
         }
         QApplication::processEvents();
@@ -1299,6 +1425,156 @@ void verifyCanvasToolbar(snow_shot::presentation::ImageEditingSource original) {
     window.shutdown();
     require(!toolbar->isVisible(), "closing the editor hides the canvas zoom toolbar");
 }
+void stepAngleRight(adqt::widgets::AdSlider* slider) {
+    require(slider, "the angle slider is available");
+    QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(slider, &right);
+    QKeyEvent rightReleased(QEvent::KeyRelease, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(slider, &rightReleased);
+}
+
+void verifyAngleControl() {
+    using namespace snow_shot::presentation;
+    using namespace adqt::widgets;
+    ImageEditingWindow window;
+    window.present(source());
+    QApplication::processEvents();
+    auto* canvas = window.canvas();
+    auto& document = *window.document();
+    auto* angle = dynamic_cast<IconNumericValuePreviewButton*>(
+        canvas->findChild<AdButton*>(QStringLiteral("imageEditingAngle")));
+    auto* flatten = canvas->findChild<AdButton*>(QStringLiteral("imageEditingRasterize"));
+    require(angle && flatten, "the editor exposes the numeric angle button and rasterization");
+    const auto hasWheelCursor = [](const QWidget* widget) {
+        return widget && widget->cursor() == wheelAdjustmentCursor(widget->devicePixelRatioF());
+    };
+    require(hasWheelCursor(angle) && !hasWheelCursor(canvas),
+            "only the angle control uses the watermark editor's wheel cursor over the canvas");
+    auto* popup = angle->findChild<AdPopover*>(QStringLiteral("imageEditingAnglePopover"));
+    require(popup && popup->triggers().testFlag(AdPopover::Trigger::Hover) && !flatten->isEnabled(),
+            "hover opens the angle control on an unchanged image");
+    popup->showForHover();
+    auto* slider =
+        popup->contentWidget()->findChild<AdSlider*>(QStringLiteral("imageEditingAngleSlider"));
+    require(slider && slider->minimum() == -180 && slider->maximum() == 180 &&
+                slider->singleStep() == 1 && slider->value() == 0 && slider->tooltipFormatter() &&
+                slider->tooltipFormatter()(-18) == QStringLiteral("-18°"),
+            "the slider covers a complete turn in whole degrees");
+    auto* label =
+        popup->contentWidget()->findChild<QLabel*>(QStringLiteral("screenshotNumericSliderLabel"));
+    require(hasWheelCursor(angle) && hasWheelCursor(popup->surfaceWidget()) &&
+                hasWheelCursor(label) && hasWheelCursor(slider),
+            "the angle trigger, popover padding, label and slider share the wheel cursor");
+    const auto wheel = [](QWidget* widget, bool shift = false) {
+        const QPointF center = widget->rect().center();
+        QWheelEvent event(center, widget->mapToGlobal(center), {}, {0, 120}, Qt::NoButton,
+                          shift ? Qt::ShiftModifier : Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &event);
+        require(event.isAccepted(), "the angle control consumes scrolling before canvas zoom");
+    };
+    const auto saved = document.checkpoint();
+    const auto width = angle->width();
+    {
+        EditorCatalog catalog(QStringLiteral("zh_CN"));
+        auto& theme = styles::ThemeManager::instance();
+        theme.setThemeAppearance(styles::ThemeAppearance::Dark);
+        QApplication::processEvents();
+        require(popup->isVisible() && slider->accessibleName() == catalog.text("Rotation angle"),
+                "the open slider updates its language and follows the theme");
+        theme.setThemeAppearance(styles::ThemeAppearance::Light);
+    }
+    QApplication::processEvents();
+    popup->hide();
+    popup->releasePopupResources();
+    wheel(angle);
+    QKeyEvent cancelWheel(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(angle, &cancelWheel);
+    require(angle->valueText() == QStringLiteral("0°") && document.checkpoint() == saved,
+            "Escape cancels a wheel burst before the popup opens");
+    wheel(angle);
+    popup->showForHover();
+    slider = popup->contentWidget()->findChild<AdSlider*>();
+    require(hasWheelCursor(slider) && hasWheelCursor(popup->surfaceWidget()),
+            "recreating the angle popover restores the wheel cursor");
+    wheel(slider);
+    wheel(popup->surfaceWidget(), true);
+    require(document.checkpoint() == saved && angle->valueText() == QStringLiteral("3°") &&
+                angle->accessibleDescription() == angle->valueText() && slider->value() == 3 &&
+                angle->width() == width,
+            "wheel preview spans the trigger, slider and padding without publishing pixels");
+    awaitCondition([&] { return document.transform().angle() == 3; }, "wheel burst commits");
+    require(flatten->isEnabled() && canvas->undo(), "one undo reverts the wheel burst");
+    awaitCondition([&] { return document.checkpoint() == saved; }, "restore wheel origin");
+    require(!document.runtime().canUndo(), "wheel events are one history entry");
+    angle->click();
+    slider = popup->contentWidget()->findChild<AdSlider*>();
+    stepAngleRight(slider);
+    require(document.transform().angle() == 1 && angle->valueText() == QStringLiteral("1°") &&
+                canvas->undo(),
+            "keyboard adjustment changes the angle by one degree");
+    awaitCondition([&] { return document.checkpoint() == saved; }, "undo keyboard step");
+    angle->click();
+    slider = popup->contentWidget()->findChild<AdSlider*>();
+    const auto drag = [](AdSlider* control, QEvent::Type type, int x) {
+        const QPointF point(x, control->height() / 2.);
+        QMouseEvent event(type, point, control->mapToGlobal(point),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(control, &event);
+    };
+    drag(slider, QEvent::MouseButtonPress, slider->width() - 1);
+    drag(slider, QEvent::MouseMove, slider->width() / 4);
+    require(document.checkpoint() == saved && angle->value() != 0 &&
+                angle->value() == qRound(angle->value()) &&
+                angle->valueText() == slider->tooltipFormatter()(slider->sliderPosition()),
+            "the live preview and tooltip agree on whole degrees without editing history");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(slider, &escape);
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(angle, &release);
+    require(angle->valueText() == QStringLiteral("0°") && document.checkpoint() == saved,
+            "Escape drops the preview without an undo entry");
+    angle->click();
+    slider = popup->contentWidget()->findChild<AdSlider*>();
+    drag(slider, QEvent::MouseButtonPress, slider->width() / 4);
+    drag(slider, QEvent::MouseMove, slider->width() - 1);
+    drag(slider, QEvent::MouseButtonRelease, slider->width() - 1);
+    require(!angle->isEnabled() && !hasWheelCursor(angle),
+            "the angle button releases the wheel cursor during a pending rotation");
+    awaitCondition([&] { return document.transform().angle() == 180; },
+                   "slider commits on release");
+    require(hasWheelCursor(angle), "the angle button restores its wheel cursor after rotation");
+    require(angle->valueText() == QStringLiteral("180°") && flatten->isEnabled(),
+            "published angle enables rasterization");
+    const auto before = document.checkpoint();
+    flatten->click();
+    awaitCondition([&] { return !document.hasTransform(); }, "Rasterize clears rotation");
+    require(!flatten->isEnabled() && canvas->undo(), "the flattened image is undoable");
+    awaitCondition([&] { return document.checkpoint() == before; }, "restore pre-raster state");
+    require(canvas->undo(), "undo slider drag");
+    awaitCondition([&] { return document.checkpoint() == saved; }, "one undo per drag");
+    {
+        const QLocale previous;
+        QLocale::setDefault(QLocale(QLocale::Russian));
+        QEvent localeChange(QEvent::LocaleChange);
+        QApplication::sendEvent(angle, &localeChange);
+        const auto restore = qScopeGuard([&] {
+            QLocale::setDefault(previous);
+            QApplication::sendEvent(angle, &localeChange);
+        });
+        const auto localizedWidth = angle->width();
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.angleRequest(-179))) == SnowCanvasImageEditResult::Applied &&
+                    angle->valueText() == QStringLiteral("-179°") &&
+                    angle->accessibleDescription() == angle->valueText() &&
+                    angle->width() == localizedWidth &&
+                    angle->contentWidth(angle->valueText()) + 12 <= localizedWidth,
+                "a localized negative angle fits without moving the adjacent buttons");
+    }
+    window.shutdown();
+}
+
 void verifyQueuedTransforms() {
     using namespace snow_shot::presentation;
     using adqt::widgets::AdButton;
@@ -1357,6 +1633,24 @@ void verifyQueuedTransforms() {
     reset->click();
     awaitCondition([&] { return document.image() == original.image; }, "reset to initial pixels");
 
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(18))) ==
+                SnowCanvasImageEditResult::Applied,
+            "start a queued turn at 18 degrees");
+    published.clear();
+    right->click();
+    right->click();
+    awaitCondition([&] { return published.size() == 2; }, "publish both snapped turns");
+    require(published.first() == turned && document.transform().angle() == 180 && canvas->undo(),
+            "queued clicks advance from 18 to 90 to 180 degrees");
+    awaitCondition([&] { return document.transform().angle() == 90; }, "undo the second turn");
+    require(canvas->undo(), "undo the first snapped turn");
+    awaitCondition([&] { return document.transform().angle() == 18; }, "restore the exact tilt");
+    reset->click();
+    require(!document.hasTransform() && right->isEnabled() && canvas->undo() &&
+                document.transform().angle() == 18 && right->isEnabled() && canvas->redo() &&
+                !document.hasTransform() && right->isEnabled(),
+            "viewport reset, undo and redo finish without blocking the toolbar or pumping events");
+
     published.clear();
     right->click();
     flip->click();
@@ -1412,6 +1706,45 @@ void verifyQueuedTransforms() {
     require(document.baseState() == beforeClose && !window.palette()->signalsBlocked(),
             "shutdown cancels pending edits and releases the input guard");
 }
+void verifyTiltDuringAutoFilterDetection() {
+    using namespace snow_shot::presentation;
+    using namespace adqt::widgets;
+    int completions = 0;
+    ImageEditingWindow window;
+    window.present(source());
+    QApplication::processEvents();
+    auto* canvas = window.canvas();
+    auto* detector = window.findChild<ScreenshotAutoFilterController*>();
+    auto* button = canvas->findChild<AdButton*>(QStringLiteral("imageEditingAngle"));
+    require(button && detector, "angle control and Auto Mosaic are available");
+    button->click();
+    auto* popup = button->findChild<AdPopover*>(QStringLiteral("imageEditingAnglePopover"));
+    require(popup && popup->contentWidget(), "open the angle slider before starting detection");
+    auto* slider = popup->contentWidget()->findChild<AdSlider*>();
+    QObject::connect(detector, &ScreenshotAutoFilterController::detectionFinished, &window,
+                     [&] { ++completions; });
+    // Commit the viewport change before the GUI thread can deliver the detector result.
+    window.palette()->autoFilterRequested();
+    require(detector->detecting(), "start Auto Mosaic before tilting");
+    stepAngleRight(slider);
+    auto& document = *window.document();
+    require(document.transform().angle() == 1 && detector->detecting() && completions == 0,
+            "a viewport-only edit keeps the existing detection in flight");
+    awaitCondition([&] { return canvas->autoFilterRegions().has_value(); },
+                   "the original detection publishes on the tilted canvas");
+    require(completions == 1 && canvas->autoFilterRegions()->sourceBounds == document.bounds(),
+            "the scan publishes once in working image coordinates");
+    require(canvas->undo() && !canvas->autoFilterRegions(), "undo the scan result before tilt");
+    detector->validate();
+    require(detector->detecting() && canvas->undo() && document.transform().angle() == 0 &&
+                !detector->detecting() && document.runtime().canRedo(),
+            "undoing the tilt cancels detection to protect the redo branch");
+    require(canvas->redo() && document.transform().angle() == 1 && canvas->redo() &&
+                canvas->autoFilterRegions().has_value(),
+            "redo restores the tilt and the detected regions in order");
+    window.shutdown();
+}
+
 void verifyTransformsDuringAutoFilterDetection() {
     using namespace snow_shot::presentation;
     const auto original = source();
@@ -3100,6 +3433,15 @@ void runImageEditingTests() {
         require(!loadingToolbar, "closing the editor releases its independent toolbar");
         return;
     }
+    if (QApplication::arguments().contains(QStringLiteral("--image-editing-transforms-only"))) {
+        verifyCanvasToolbar(source());
+        verifyAngleControl();
+        verifyRotatedRecognition();
+        verifyQueuedTransforms();
+        verifyTiltDuringAutoFilterDetection();
+        verifyTransformsDuringAutoFilterDetection();
+        return;
+    }
     verifyLinearPreviewScaling();
     verifyCropMeasurementColor();
     if (QApplication::arguments().contains(QStringLiteral("--crop-measurement-color-only")))
@@ -3110,7 +3452,10 @@ void runImageEditingTests() {
 #endif
     const auto original = source();
     verifyCanvasToolbar(original);
+    verifyAngleControl();
+    verifyRotatedRecognition();
     verifyQueuedTransforms();
+    verifyTiltDuringAutoFilterDetection();
     verifyTransformsDuringAutoFilterDetection();
     verifyRasterUndoEndsPan();
     verifyLoadingFeedback(original);

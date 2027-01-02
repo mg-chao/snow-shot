@@ -21,6 +21,8 @@ class ImageEditController final : public QObject {
     }
     bool canTransform(Transform operation) const;
     void transform(Transform operation);
+    void setAngle(int degrees);
+    void rasterize();
     void editStrip(ImageEditingStrip strip, QPoint sample);
     bool travelHistory(bool redo);
     void cancel();
@@ -32,6 +34,7 @@ class ImageEditController final : public QObject {
   private:
     enum class Phase { Idle, Exclusive, Transforming };
     bool submit(ImageEditingDocument::Edit edit, Phase phase);
+    void complete(quint64 generation, SnowCanvasImageEditResult result, bool reportFailure);
     void finish();
 
     ImageEditingDocument& m_document;
@@ -39,6 +42,6 @@ class ImageEditController final : public QObject {
     quint64 m_generation = 0;
     Phase m_phase = Phase::Idle;
     QQueue<Transform> m_queue;
-    SnowCanvasOrientation m_target;
+    ImageEditingTransform m_target;
 };
 } // namespace snow_shot::presentation

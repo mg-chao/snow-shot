@@ -2653,10 +2653,6 @@ Files:
             <translation>Разрешите Snow Shot доступ к Finder в разделе «Системные настройки &gt; Конфиденциальность и безопасность &gt; Автоматизация», затем повторите попытку</translation>
         </message>
         <message>
-            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
-            <translation>Выберите полосу, которая не пересекает повёрнутую мозаику или мозаику, нанесённую кистью</translation>
-        </message>
-        <message>
             <source>Configure cloud upload before uploading an image</source>
             <translation>Настройте загрузку в облако перед загрузкой изображения</translation>
         </message>
@@ -2733,16 +2729,28 @@ Files:
             <translation>Печать недоступна</translation>
         </message>
         <message>
+            <source>Rasterize</source>
+            <translation>Растрировать</translation>
+        </message>
+        <message>
+            <source>Rasterize first or choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>Сначала растрируйте изображение или выберите полосу, которая не пересекает мозаику, нанесённую кистью, или повёрнутую мозаику</translation>
+        </message>
+        <message>
             <source>Reset transform</source>
             <translation>Сбросить преобразование</translation>
         </message>
         <message>
-            <source>Rotate clockwise by 90°</source>
-            <translation>Повернуть на 90° по часовой стрелке</translation>
+            <source>Rotate clockwise to the next multiple of 90°</source>
+            <translation>Повернуть по часовой стрелке до следующего угла, кратного 90°</translation>
         </message>
         <message>
-            <source>Rotate counterclockwise by 90°</source>
-            <translation>Повернуть на 90° против часовой стрелки</translation>
+            <source>Rotate counterclockwise to the next multiple of 90°</source>
+            <translation>Повернуть против часовой стрелки до следующего угла, кратного 90°</translation>
+        </message>
+        <message>
+            <source>Rotation angle</source>
+            <translation>Угол поворота</translation>
         </message>
         <message>
             <source>Save as file</source>

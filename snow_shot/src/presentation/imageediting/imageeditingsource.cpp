@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "snow_shot/presentation/imageeditingdocument.h"
+#include "imageeditingrender_p.h"
+#include "snow_draw_qt/snow_canvas_image.h"
+#include "snow_shot/image/imageimportlimits.h"
 #include "snow_shot/presentation/historypinplacement.h"
+#include "snow_shot/presentation/collagedocument.h"
 #include "../services/imageimportsourcereader_p.h"
 #include "../pinned/screenshotpinnedexportgeometry.h"
 #include "../services/screenshotpinnedrenderbytes_p.h"
@@ -235,7 +238,7 @@ ScreenshotExportSource imageEditingCompositeSource(const ImageEditingSource& sou
     return imageEditingExportSource(source);
 }
 
-ScreenshotExportSource imageEditingExportSource(const ImageEditingSource& source) {
+static ScreenshotPinnedViewportExportSource imageEditingViewport(const ImageEditingSource& source) {
     auto outputStyle = source.resultStyle.value_or(ScreenshotResultStyle{});
     const qreal scale =
         source.canvasRect.width() > 0 ? source.image.width() / source.canvasRect.width() : 1.0;
@@ -254,12 +257,118 @@ ScreenshotExportSource imageEditingExportSource(const ImageEditingSource& source
     else
         viewport.clipboardAppearance =
             screenshotRasterAppearance(source.image.size(), source.borderAppearance);
-    return ScreenshotExportSource::fromPinnedViewport(std::move(viewport));
+    return viewport;
+}
+
+ImageEditingRenderPlan ImageEditingRenderPlan::make(const ImageEditingSource& source,
+                                                    ImageEditingError* error) {
+    if (error)
+        *error = {};
+    const auto reject = [error](ImageEditingError reason) {
+        if (error)
+            *error = std::move(reason);
+        return ImageEditingRenderPlan{};
+    };
+    if (!source.error.isEmpty())
+        return reject(source.error);
+    if (source.image.isNull())
+        return reject(ImageEditingError::ExportPreparationFailed);
+
+    ImageEditingRenderPlan plan;
+    const int tilt = source.transform.tilt();
+    const bool compose =
+        !source.canvasSession.isEmpty() || source.resultStyle || !source.textAnnotations.empty();
+    constexpr auto composedFormat = QImage::Format_ARGB32_Premultiplied;
+    plan.size = source.image.size();
+    if (compose) {
+        auto viewport = imageEditingViewport(source);
+        const auto composition = screenshotPinnedViewportRenderPlan(viewport);
+        if (!composition)
+            return reject(ImageEditingError::ExportPreparationFailed);
+        plan.size = composition->outputSize();
+        plan.outputBytes = snowCanvasImageStorageBytes(plan.size, composedFormat);
+        if (plan.outputBytes <= 0 || plan.outputBytes > image::maximumImageImportBytes)
+            return reject(ImageEditingError::ImageTooLarge);
+        plan.workingBytes = std::max(plan.outputBytes, composition->workingBytes);
+        if (tilt == 0)
+            plan.appearance = std::move(viewport.clipboardAppearance);
+        plan.render = [viewport = std::move(viewport)](const Cancelled& cancelled) {
+            return renderScreenshotPinnedViewport(viewport, cancelled);
+        };
+    } else {
+        plan.render = [image = source.image](const Cancelled&) { return image; };
+        if (tilt == 0) {
+            plan.sharesInput = true;
+            plan.outputBytes = source.image.sizeInBytes();
+            plan.appearance = screenshotRasterAppearance(plan.size, source.borderAppearance);
+        }
+    }
+    if (tilt == 0)
+        return plan;
+
+    // The compositor releases its scratch before rotation. Only its output
+    // coexists with the new pixels. A bare source is already owned by the caller.
+    const auto projection =
+        ImageEditingProjection::forImage(plan.size, source.unitsPerPixel(), tilt);
+    const auto rotatedSize = projection.size;
+    const auto rotation = compose
+                              ? snowCanvasRotationStorage(plan.size, composedFormat, rotatedSize)
+                              : snowCanvasRotationStorage(source.image, rotatedSize);
+    qint64 rotationBytes = plan.outputBytes;
+    // A narrow input can project to a huge square. The coordinator limits
+    // concurrent work but admits even an oversized job when idle.
+    if (rotation.outputBytes <= 0 || rotation.outputBytes > image::maximumImageImportBytes ||
+        !screenshot_pinned_render::addBytes(rotationBytes, rotation.outputBytes) ||
+        !screenshot_pinned_render::addBytes(rotationBytes, rotation.temporaryBytes))
+        return reject(ImageEditingError::ImageTooLarge);
+    plan.size = rotatedSize;
+    plan.outputBytes = rotation.outputBytes;
+    plan.workingBytes = std::max(plan.workingBytes, rotationBytes);
+    plan.render = [render = std::move(plan.render),
+                   transform = projection.rotation](const Cancelled& cancelled) {
+        const auto image = render(cancelled);
+        if (image.isNull() || (cancelled && cancelled()))
+            return QImage{};
+        return snowCanvasTransformImage(image, transform, Qt::SmoothTransformation);
+    };
+    return plan;
+}
+
+QImage ImageEditingRenderPlan::rasterize(const Cancelled& cancelled) const {
+    if (!render || (cancelled && cancelled()))
+        return {};
+    if (sharesInput)
+        return render(cancelled);
+    if (outputBytes > workingBytes)
+        return {};
+    // Reserve the peak before rendering. The lease shrinks to the actual
+    // raster size when temporaries are gone and follows every shared copy.
+    return retainImageStitchingRaster(size, workingBytes, [&] {
+        const auto result = render(cancelled);
+        return result.sizeInBytes() <= outputBytes ? result : QImage{};
+    });
+}
+
+ScreenshotExportSource ImageEditingRenderPlan::exportSource() && {
+    if (!render)
+        return {};
+    const auto bytes = workingBytes;
+    auto clipboardAppearance = std::move(appearance);
+    return ScreenshotExportSource::fromSharedProducer(
+        [plan = std::move(*this)](const ScreenshotExportCancellation& cancel) {
+            return plan.rasterize([&] { return cancel.isCancellationRequested(); });
+        },
+        bytes, {}, std::move(clipboardAppearance));
+}
+
+ScreenshotExportSource imageEditingExportSource(const ImageEditingSource& source) {
+    return ImageEditingRenderPlan::make(source).exportSource();
 }
 
 ImageEditingSource completeImageEditingComposite(ImageEditingSource source,
                                                  ScreenshotExportImageResult result) {
     source.image = std::move(result.image);
+    source.transform = {};
     source.borderAppearance.reset();
     if (result.appearance && result.appearance->rasterSize == source.image.size())
         source.borderAppearance = std::move(result.appearance->borderAppearance);

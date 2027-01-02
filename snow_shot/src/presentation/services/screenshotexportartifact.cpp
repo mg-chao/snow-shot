@@ -368,6 +368,38 @@ ScreenshotExportSource::fromProducer(ImageProducer producer, RowSourceFactory ro
     return source;
 }
 
+ScreenshotExportSource ScreenshotExportSource::fromSharedProducer(
+    ImageProducer producer, qint64 workingBytes,
+    std::optional<ScreenshotClipboardPlacement> placement,
+    std::optional<ScreenshotClipboardAppearance> appearance) {
+    if (!producer)
+        return {};
+    struct SharedPixels {
+        QMutex mutex;
+        ImageProducer render;
+        QImage image;
+    };
+    auto pixels = std::make_shared<SharedPixels>();
+    pixels->render = std::move(producer);
+    auto result = fromProducer(
+        [pixels = std::move(pixels)](const ScreenshotExportCancellation& cancellation) {
+            QMutexLocker lock(&pixels->mutex);
+            if (cancellation.isCancellationRequested())
+                return QImage{};
+            if (pixels->image.isNull()) {
+                auto image = pixels->render(cancellation);
+                if (image.isNull() || cancellation.isCancellationRequested())
+                    return QImage{};
+                pixels->image = std::move(image);
+                pixels->render = {};
+            }
+            return pixels->image;
+        },
+        {}, std::move(placement), std::move(appearance));
+    result.m_renderingBytes = workingBytes;
+    return result;
+}
+
 bool ScreenshotExportSource::isValid() const {
     return static_cast<bool>(m_imageLoader) || static_cast<bool>(m_imageProducer) ||
            static_cast<bool>(m_rowSourceFactory) || static_cast<bool>(m_rowSourceLoader);

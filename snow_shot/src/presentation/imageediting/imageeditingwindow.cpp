@@ -7,6 +7,8 @@
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "imageeditingexportcontroller.h"
 #include "imageeditcontroller.h"
+#include "imageeditinganglecontrol.h"
+#include "../tools/screenshottoolpalettebuttons.h"
 #include "snow_shot/storage/imageeditingsettings.h"
 #include "../services/imageimportsourcereader_p.h"
 #include "../services/screenshotclipboardappearance_p.h"
@@ -334,6 +336,8 @@ struct ImageEditingWindow::Impl {
         Transform operation;
     };
     QList<TransformAction> transformActions;
+    std::optional<ImageEditingAngleControl> rotation;
+    AdButton* rasterize;
     std::optional<ImageEditInputGuard> inputGuard;
     std::optional<quint64> resumeDetectionForLoad;
     AdButton *fit, *actual;
@@ -344,6 +348,8 @@ struct ImageEditingWindow::Impl {
     ScreenshotRecognitionWindow* recognitionView = nullptr;
     bool recognitionVisible = false;
     QPointer<Session> session;
+    std::shared_ptr<ScreenshotExportArtifact> pendingRecognition;
+    QImage recognitionRaster;
     struct RecognitionState {
         QPointer<Session> controller;
         QHash<QString, QByteArray> saved;
@@ -429,12 +435,28 @@ struct ImageEditingWindow::Impl {
                      Transform::RotateClockwise);
         addTransform(adqt::icons::antd::outlined::RotateLeft(),
                      "imageEditingRotateCounterclockwise", Transform::RotateCounterclockwise);
+        auto* angle = canvasToolbar->addAction<IconNumericValuePreviewButton>(
+            icons::custom::outlined::Angle(), "imageEditingAngle");
+        angle->setAccentRole(AdButton::AccentRole::Neutral);
+        rotation.emplace(*angle, *canvas, document, imageEdits,
+                         [this] { return prepareTransform() && !imageEdits.busy(); });
         addTransform(icons::custom::outlined::FlipHorizontal(), "imageEditingFlipHorizontal",
                      Transform::FlipHorizontal);
         addTransform(icons::custom::outlined::FlipVertical(), "imageEditingFlipVertical",
                      Transform::FlipVertical);
         addTransform(adqt::icons::antd::outlined::Reload(), "imageEditingResetTransform",
                      Transform::Reset);
+        canvasToolbar->addSeparator();
+        rasterize = canvasToolbar->addAction(adqt::icons::antd::outlined::Appstore(),
+                                             "imageEditingRasterize");
+        QObject::connect(rasterize, &AdButton::clicked, &q, [this] {
+            rotation->finishWheel();
+            if (imageEdits.busy() || !prepareTransform())
+                return;
+            const QPointer<ImageEditingWindow> lifetime(&q);
+            if (document.runtime().prepareForImageExport() && lifetime && !closing && !loading)
+                imageEdits.rasterize();
+        });
         canvasToolbar->addSeparator();
         fit = canvasToolbar->addAction(icons::custom::outlined::FitToWindow(), "imageEditingFit");
         actual = canvasToolbar->addAction(icons::custom::outlined::ActualSize(),
@@ -498,7 +520,7 @@ struct ImageEditingWindow::Impl {
                 autoFilter->validate();
         });
         palette->setDrawTemplateCallbacks(
-            [this] { return document.runtime().serializeSelectedDrawTemplate(); },
+            [this] { return canvas->serializeSelectedDrawTemplate(); },
             [this](const QByteArray& data) {
                 if (!imageEdits.busy())
                     canvas->insertDrawTemplate(data, canvas->center());
@@ -529,27 +551,8 @@ struct ImageEditingWindow::Impl {
             pruneRecognitionSessions();
             syncPalette();
         });
-        QObject::connect(&document, &ImageEditingDocument::baseImageChanged, &q, [this] {
-            const QPointer<ImageEditingWindow> lifetime(&q);
-            const auto previous = session;
-            if (previous) {
-                previous->deactivate();
-                if (!lifetime)
-                    return;
-                if (previous)
-                    previous->cancelWorkflow();
-                if (!lifetime)
-                    return;
-                if (previous)
-                    previous->releaseTargetImage();
-                if (session == previous)
-                    session = nullptr;
-            }
-            autoFilter->resetSession();
-            if (!lifetime)
-                return;
-            syncAvailability();
-        });
+        QObject::connect(&document, &ImageEditingDocument::baseImageChanged, &q,
+                         [this](const auto& change) { onBaseImageChanged(change); });
         autoFilter->attachCanvas(canvas);
         QObject::connect(autoFilter, &ScreenshotAutoFilterController::availabilityChanged, palette,
                          &ScreenshotToolPalette::setAutoFilterAvailable);
@@ -802,8 +805,7 @@ struct ImageEditingWindow::Impl {
             cancelColorSampling();
             return true;
         }
-        const QPointF point = document.imagePixelAt(
-            canvas->canvasToViewTransform().inverted().map(mouse->position()));
+        const auto point = canvas->outputPixelAt(mouse->position());
         const auto preview = ScreenshotCanvasColorSampler::previewFromPhysicalRaster(
             colorImage, colorImage.rect(), QPoint(qFloor(point.x()), qFloor(point.y())));
         if (!preview.isNull())
@@ -818,9 +820,9 @@ struct ImageEditingWindow::Impl {
     static QString transformLabel(Transform operation) {
         switch (operation) {
         case Transform::RotateClockwise:
-            return ImageEditingWindow::tr("Rotate clockwise by 90°");
+            return ImageEditingWindow::tr("Rotate clockwise to the next multiple of 90°");
         case Transform::RotateCounterclockwise:
-            return ImageEditingWindow::tr("Rotate counterclockwise by 90°");
+            return ImageEditingWindow::tr("Rotate counterclockwise to the next multiple of 90°");
         case Transform::FlipHorizontal:
             return ImageEditingWindow::tr("Flip horizontally");
         case Transform::FlipVertical:
@@ -839,6 +841,7 @@ struct ImageEditingWindow::Impl {
         };
         for (const auto& action : transformActions)
             setLabel(action.button, transformLabel(action.operation));
+        setLabel(rasterize, ImageEditingWindow::tr("Rasterize"));
         setLabel(fit, ImageEditingWindow::tr("Fit image to window"));
         setLabel(actual, ImageEditingWindow::tr("View at actual size (100%)"));
         emptyState->title->setText(ImageEditingWindow::tr("Add images to start image editing"));
@@ -925,6 +928,8 @@ struct ImageEditingWindow::Impl {
     void setLoading(bool value) {
         loading = value;
         if (loading) {
+            rotation->cancel();
+            cancelRecognitionProjection();
             imageEdits.cancel();
             canvas->cancelDrag();
         }
@@ -1027,6 +1032,34 @@ struct ImageEditingWindow::Impl {
         floating->prepareForDisplay();
         placeToolbar();
     }
+    void onBaseImageChanged(const ImageEditingDocument::BaseImageChange& change) {
+        const QPointer<ImageEditingWindow> lifetime(&q);
+        // Every projection changes the OCR target, even when the working pixels are shared.
+        cancelRecognitionProjection();
+        recognitionRaster = {};
+        const auto previous = session;
+        if (previous) {
+            previous->deactivate();
+            if (!lifetime)
+                return;
+            if (previous)
+                previous->cancelWorkflow();
+            if (!lifetime)
+                return;
+            if (previous)
+                previous->releaseTargetImage();
+            if (!lifetime)
+                return;
+            if (session == previous)
+                session = nullptr;
+        }
+        // Auto Mosaic samples the working image. Keep its scan unless the input changed
+        // or publishing a result would discard the user's redo branch.
+        if (!change.viewportOnly || document.runtime().canRedo())
+            autoFilter->resetSession();
+        if (lifetime)
+            syncAvailability();
+    }
     void syncImageEditState() {
         if (!closing)
             syncTransformActions();
@@ -1052,6 +1085,11 @@ struct ImageEditingWindow::Impl {
             autoFilter->validate();
     }
     void syncTransformActions() {
+        const bool enabled =
+            !loading && !closing && !recognitionVisible && !document.image().isNull();
+        rotation->sync(enabled);
+        rasterize->setEnabled(enabled && !imageEdits.busy() &&
+                              (document.canRasterize() || canvas->hasActiveTextEditing()));
         for (const auto& action : transformActions)
             action.button->setEnabled(canTransform(action.operation));
     }
@@ -1063,7 +1101,7 @@ struct ImageEditingWindow::Impl {
         const auto cached = current                       ? current->cachedRecognitionResults()
                             : document.isOriginalRaster() ? initialRecognition
                                                           : ScreenshotRecognitionResults{};
-        const bool sized = screenshotOcrImageWithinPixelLimit(document.image().size());
+        const bool sized = screenshotOcrImageWithinPixelLimit(document.projection().size);
         palette->setOcrEnabled((sized && providers.recognition) || cached.text.has_value() ||
                                (current && current->hasTextResult()));
         palette->setTableEnabled((sized && providers.tableRecognition) ||
@@ -1075,6 +1113,7 @@ struct ImageEditingWindow::Impl {
                                            !cached.conversions.isEmpty());
     }
     void syncPalette() {
+        syncTransformActions();
         if (session && session->active())
             return;
         palette->setHistoryState({document.runtime().canUndo(), document.runtime().canRedo()});
@@ -1086,6 +1125,7 @@ struct ImageEditingWindow::Impl {
         if (loading || imageEdits.busy() || document.image().isNull())
             return;
         angleWheelSteps.reset();
+        cancelRecognitionProjection();
         cancelColorSampling();
         if (session)
             session->deactivate();
@@ -1111,21 +1151,22 @@ struct ImageEditingWindow::Impl {
     bool canTransform(Transform operation) const {
         return !closing && !loading && !recognitionVisible && imageEdits.canTransform(operation);
     }
+    bool prepareTransform() {
+        const QPointer<ImageEditingWindow> lifetime(&q);
+        const auto generation = loadGeneration;
+        canvas->cancelDrag();
+        cancelColorSampling();
+        return lifetime && q.preparePendingEdits(true) && lifetime &&
+               generation == loadGeneration && !loading && !closing && !recognitionVisible;
+    }
     void transformImage(Transform transform) {
-        if (!canTransform(transform))
+        rotation->finishWheel();
+        if (!canTransform(transform) || (!imageEdits.busy() && !prepareTransform()))
             return;
-        if (!imageEdits.busy()) {
-            const QPointer<ImageEditingWindow> lifetime(&q);
-            const auto generation = loadGeneration;
-            canvas->cancelDrag();
-            cancelColorSampling();
-            if (!lifetime || !q.preparePendingEdits(true) || !lifetime ||
-                generation != loadGeneration || !canTransform(transform))
-                return;
-        }
         imageEdits.transform(transform);
     }
     bool undo(bool redo) {
+        rotation->finishWheel();
         if (imageEdits.busy() || loading || closing)
             return false;
         canvas->cancelDrag();
@@ -1154,6 +1195,10 @@ struct ImageEditingWindow::Impl {
     void bindRecognition();
     void activate(Session::Mode mode, bool translate = false,
                   ScreenshotClipboardService::PublicationId copySourceOnReady = 0);
+    void cancelRecognitionProjection() {
+        if (auto artifact = std::exchange(pendingRecognition, {}))
+            artifact->cancel();
+    }
     Session* ensureSession();
     void pruneRecognitionSessions(bool replaceDocument = false) {
         for (auto it = sessions.begin(); it != sessions.end();) {
@@ -1205,7 +1250,7 @@ void ImageEditingWindow::Impl::syncRecognitionGeometry() {
     if (!recognitionVisible || !recognitionView)
         return;
     const QRect viewport = canvas->rect();
-    const auto bounds = canvas->canvasToViewTransform().inverted().mapRect(QRectF(viewport));
+    const auto bounds = canvas->recognitionToView().inverted().mapRect(QRectF(viewport));
     static_cast<void>(recognitionView->updateSelectionGeometry(viewport, bounds));
 }
 
@@ -1213,8 +1258,8 @@ void ImageEditingWindow::Impl::syncRecognitionDisplay() {
     syncTransformActions();
     const bool showImage = showsRecognitionImage();
     const bool showFiltered = showImage && !session->showOriginalImage();
-    canvas->setRecognitionDisplay(recognitionVisible, !recognitionVisible || showImage,
-                                  showFiltered);
+    canvas->setRecognitionDisplay(recognitionVisible ? recognitionRaster : QImage{},
+                                  !recognitionVisible || showImage, showFiltered);
     canvasToolbar->setVisible(!recognitionVisible || showImage);
     if (showImage)
         canvasToolbar->raise();
@@ -1298,7 +1343,7 @@ ScreenshotRecognitionWindow* ImageEditingWindow::Impl::ensureRecognitionView() {
     config.screen = surface->screen();
     config.geometry = canvas->rect();
     config.canvasSelection =
-        canvas->canvasToViewTransform().inverted().mapRect(QRectF(config.geometry));
+        canvas->recognitionToView().inverted().mapRect(QRectF(config.geometry));
     config.transientOwner = surface->window();
     static_cast<void>(recognitionView->present(config));
     return recognitionView;
@@ -1312,7 +1357,7 @@ Session* ImageEditingWindow::Impl::ensureSession() {
     if (!session)
         session = sessions.value(state).controller;
     if (session) {
-        session->setTarget({target, document.image(), document.bounds()});
+        session->setTarget({target, recognitionRaster, canvas->outputBounds()});
         session->setProviders(providers.recognition, providers.qrRecognition,
                               providers.tableRecognition);
         return session;
@@ -1330,7 +1375,7 @@ Session* ImageEditingWindow::Impl::ensureSession() {
     };
     actions.applyOcrBackgroundImage = [this](auto, QImage image, QRectF bounds) {
         canvas->setRecognitionBackground(std::move(image),
-                                         bounds.isValid() ? bounds : document.bounds());
+                                         bounds.isValid() ? bounds : canvas->outputBounds());
     };
     actions.ocrBackgroundColor = [this] { return surface->palette().window().color(); };
     actions.applyFormattedText = [this](auto doc) {
@@ -1390,7 +1435,7 @@ Session* ImageEditingWindow::Impl::ensureSession() {
         [this]() -> std::optional<ScreenshotRecognitionImageSnapshot> {
         if (!recognitionView)
             return {};
-        return recognitionView->imageSnapshot(document.image(), document.bounds(),
+        return recognitionView->imageSnapshot(recognitionRaster, canvas->outputBounds(),
                                               canvas->recognitionBackground(),
                                               canvas->recognitionBackgroundRect(), true);
     };
@@ -1398,7 +1443,7 @@ Session* ImageEditingWindow::Impl::ensureSession() {
                           providers.tableRecognition, std::move(actions), &q);
     *owner = session;
     session->setIndependentEditing(true);
-    session->setTarget({target, document.image(), document.bounds()});
+    session->setTarget({target, recognitionRaster, canvas->outputBounds()});
     if (document.isOriginalRaster()) {
         auto seed = initialRecognition;
         seed.key = target;
@@ -1432,6 +1477,33 @@ void ImageEditingWindow::Impl::activate(
     static_cast<void>(canvas->resetEditingStatePreservingTool());
     if (!lifetime)
         return;
+    cancelRecognitionProjection();
+    // Recognition uses the base image in output coordinates. Keep annotations
+    // editable, and let the export worker allocate and rotate large targets.
+    if (document.transform().tilt() == 0)
+        recognitionRaster = document.image();
+    if (recognitionRaster.isNull()) {
+        const auto source = document.snapshot(ImageEditingDocument::Layers::Base);
+        pendingRecognition =
+            std::make_shared<ScreenshotExportArtifact>(imageEditingExportSource(source));
+        auto* request = pendingRecognition.get();
+        if (!request->requestImage(
+                &q, [this, request, mode, translate, copySourceOnReady](auto result) {
+                    if (pendingRecognition.get() != request || closing || loading)
+                        return;
+                    pendingRecognition.reset();
+                    if (!result.succeeded()) {
+                        showImageEditError();
+                        return;
+                    }
+                    recognitionRaster = std::move(result.image);
+                    activate(mode, translate, copySourceOnReady);
+                })) {
+            pendingRecognition.reset();
+            showImageEditError();
+        }
+        return;
+    }
     canvas->setMode(ImageEditingCanvas::Mode::Pan);
     translateWhenReady = translate;
     const QPointer<Session> current = ensureSession();
@@ -1709,11 +1781,12 @@ bool ImageEditingWindow::Impl::exportContent(ExportOperation operation,
         }
     }
     if (!recognitionContent) {
-        auto snapshot = recognition
-                            ? recognition->imageExportSnapshot(document.image(), document.bounds(),
-                                                               canvas->recognitionBackground(),
-                                                               canvas->recognitionBackgroundRect())
-                            : std::nullopt;
+        auto snapshot =
+            recognition
+                ? recognition->imageExportSnapshot(recognitionRaster, canvas->outputBounds(),
+                                                   canvas->recognitionBackground(),
+                                                   canvas->recognitionBackgroundRect())
+                : std::nullopt;
         if (snapshot) {
             content = ScreenshotExportSource::fromRecognitionImage(std::move(*snapshot));
         } else {
@@ -2146,6 +2219,9 @@ bool ImageEditingWindow::preparePendingEdits(bool requireCanvasCommit) {
     if (m_impl->closing)
         return false;
     const QPointer<ImageEditingWindow> lifetime(this);
+    m_impl->rotation->finishWheel();
+    if (!lifetime || m_impl->imageEdits.busy())
+        return false;
     const bool canvasPrepared = m_impl->canvas->resetEditingStatePreservingTool();
     if (!lifetime || m_impl->closing || (requireCanvasCommit && !canvasPrepared))
         return false;
@@ -2204,6 +2280,8 @@ void ImageEditingWindow::shutdown() {
     auto& d = *m_impl;
     const QPointer<AdModal> confirmation = d.confirmation;
     d.closing = true;
+    d.rotation->cancel();
+    d.cancelRecognitionProjection();
     // Release the palette signal blocker before any close callback can destroy the editor.
     d.imageEdits.cancel();
     d.cancelLoading();
@@ -2498,11 +2576,13 @@ void ImageEditingWindowCoordinator::confirmShutdown(std::function<void(bool)> do
             for (auto window : windows) {
                 if (!window)
                     continue;
-                const bool prepared = window->preparePendingEdits();
-                if (!lifetime)
+                // Finishing a gesture can start a worker. Until it publishes there
+                // is no stable checkpoint to approve, even for a previously clean editor.
+                if (!window->preparePendingEdits() || !lifetime || !window) {
+                    accepted = false;
                     break;
-                if (prepared && window && window->dirty() &&
-                    approved->value(window) != window->contentCheckpoint()) {
+                }
+                if (window->dirty() && approved->value(window) != window->contentCheckpoint()) {
                     pending = window;
                     break;
                 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
+#include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/image/imagecontentgeometry.h"
 #include "snow_shot/image/screenshotselectionrasterplan.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
@@ -7,6 +8,7 @@
 #include "snow_shot/image/screenshotresultcompositor.h"
 #include "snow_draw_qt/snow_canvas_image.h"
 #include "../src/presentation/imageediting/imagecroppixels_p.h"
+#include "../src/presentation/imageediting/imageeditingrender_p.h"
 #include <QApplication>
 #include <QColorSpace>
 #include <QElapsedTimer>
@@ -1283,6 +1285,15 @@ void transformsRespectPixelAndCanvasCoordinates() {
     transform(document, Transform::FlipVertical);
     require(!document.hasTransform() && document.image() == original.image && !document.dirty(),
             "two vertical flips restore every pixel without a spurious unsaved change");
+
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.angleRequest(30))) ==
+                SnowCanvasImageEditResult::Applied,
+            "tilt the non-square pixel grid");
+    const auto logicalRotation = QTransform().scale(1. / 2, 1. / 1.5).rotate(30).scale(2, 1.5);
+    const auto expected = original.image.transformed(logicalRotation, Qt::SmoothTransformation);
+    require(document.projection().size == expected.size() &&
+                rendered(document.exportSource()) == expected,
+            "the exported pixels rotate with the canvas at the original sampling densities");
 }
 
 void largeReplacedImagesReleaseOffTheOwnerThread() {
@@ -1429,6 +1440,335 @@ void transformsShareHistoryWithDrawingsAndStrips() {
             "replacement resets orientation and ignores work from the previous document");
 }
 
+void angle(ImageEditingDocument& document, int degrees) {
+    auto edit = document.angleRequest(degrees);
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(std::move(edit))) ==
+                SnowCanvasImageEditResult::Applied,
+            "apply an arbitrary angle");
+}
+
+void turnsSnapInTheRequestedDirection() {
+    const struct {
+        int start;
+        int clockwise;
+        int counterclockwise;
+    } cases[] = {
+        {-180, -90, 90}, {-179, -90, -180}, {-91, -90, -180}, {-90, 0, -180}, {-89, 0, -90},
+        {-18, 0, -90},   {-1, 0, -90},      {0, 90, -90},     {1, 90, 0},     {18, 90, 0},
+        {89, 90, 0},     {90, 180, 0},      {91, 180, 90},    {179, 180, 90}, {180, -90, 90},
+    };
+    for (const auto& test : cases) {
+        for (bool mirrored : {false, true}) {
+            ImageEditingTransform start;
+            if (mirrored)
+                start = start.applied(Transform::FlipHorizontal);
+            start = start.withAngle(test.start);
+            require(start.applied(Transform::RotateClockwise) == start.withAngle(test.clockwise) &&
+                        start.applied(Transform::RotateCounterclockwise) ==
+                            start.withAngle(test.counterclockwise),
+                    "turns advance to the next signed right angle without losing a mirror");
+        }
+    }
+}
+
+void orientationBoundariesAndMirrors() {
+    auto original = source();
+    original.image.setPixelColor(2, 3, Qt::red);
+    ImageEditingDocument document;
+    require(document.load(original), "load angle fixture");
+    const auto saved = document.checkpoint();
+    for (int sign : {1, -1}) {
+        for (int magnitude : {1, 44, 45, 46, 90, 134, 135, 136, 179, 180}) {
+            const auto turns = magnitude <= 45 ? 0 : magnitude <= 135 ? 1 : 2;
+            const auto target = sign * magnitude;
+            const auto expected =
+                original.image.transformed(QTransform().rotate(90 * sign * turns));
+            angle(document, target);
+            require(document.transform().angle() == target && document.image() == expected &&
+                        document.transform().tilt() == target - 90 * sign * turns,
+                    "axis selection is deterministic on either side of the diagonals");
+            const auto output = rendered(document.exportSource());
+            require(output.size() == document.projection().size,
+                    "the full extent of each tilted raster matches its output projection");
+        }
+        require(!ImageEditingDocument::prepareEdit(document.angleRequest(-sign * 180)).prepared(),
+                "both ends of the slider describe one projection");
+        transform(document, Transform::Reset);
+        require(document.checkpoint() == saved && document.image() == original.image,
+                "many angle changes preserve the original pixels");
+    }
+    angle(document, 24);
+    const auto tilted = document.checkpoint();
+    transform(document, Transform::FlipHorizontal);
+    require(document.transform().angle() == -24 &&
+                document.image() == original.image.flipped(Qt::Horizontal),
+            "a displayed horizontal mirror also reflects the tilt");
+    transform(document, Transform::FlipVertical);
+    require(document.transform().angle() == -156 &&
+                document.image() == original.image.flipped(Qt::Horizontal | Qt::Vertical),
+            "perpendicular mirrors compose to a half turn");
+    transform(document, Transform::RotateClockwise);
+    require(document.transform().angle() == -90, "the first turn removes the residual tilt");
+    transform(document, Transform::RotateClockwise);
+    require(document.transform().angle() == 0 && document.checkpoint() == saved,
+            "the second turn restores the original orientation");
+    angle(document, 24);
+    require(document.checkpoint() == tilted, "equivalent orientations identify the same content");
+}
+
+void editPlansFollowTheSameAxesInBothDirections() {
+    using Kind = ImageEditingDocument::Edit::Kind;
+    ImageEditingDocument document;
+    require(document.load(source()), "load edit planning fixture");
+    const auto check = [](const ImageEditingDocument::Edit& edit, Kind kind, bool worker) {
+        require(edit.kind() == kind && edit.needsWorker() == worker,
+                "forward and reverse edit plans agree on required work");
+    };
+    check(document.angleRequest(0), Kind::Unchanged, false);
+    check(document.angleRequest(45), Kind::Viewport, false);
+    angle(document, 45);
+    check(document.historyTransition(false), Kind::Viewport, false);
+    require(document.undo(), "undo a viewport change");
+    check(document.historyTransition(true), Kind::Viewport, false);
+    require(document.redo(), "redo a viewport change");
+    check(document.angleRequest(46), Kind::Reorient, true);
+    angle(document, 46);
+    check(document.historyTransition(false), Kind::Reorient, true);
+    require(document.undo(), "undo an exact reorientation");
+    check(document.historyTransition(true), Kind::Reorient, true);
+    check(document.rasterizeRequest(), Kind::Rasterize, true);
+    check(document.stripRequest({ImageStripAxis::Rows, 3, 1}), Kind::Strip, true);
+}
+
+void tiltedSnapshotsRetainTheirTransform() {
+    ImageEditingDocument document;
+    auto input = source();
+    input.image.setPixelColor(2, 5, Qt::red);
+    require(document.load(input), "load snapshot fixture");
+    transform(document, Transform::FlipHorizontal);
+    for (int degrees : {30, 60, -135, 90}) {
+        angle(document, degrees);
+        const auto first = rendered(document.exportSource());
+        require(rendered(document.exportSource()).cacheKey() == first.cacheKey(),
+                "unannotated exports share unchanged projected pixels");
+        ImageEditingDocument restored;
+        require(
+            restored.load(document.snapshot()) && restored.transform() == document.transform() &&
+                restored.image().cacheKey() == document.image().cacheKey() &&
+                rendered(restored.exportSource()) == first && !restored.dirty(),
+            "loading restores orientation metadata without applying the pixel permutation twice");
+        transform(restored, Transform::Reset);
+        require(restored.image() == input.image && !restored.hasTransform(),
+                "reset after a snapshot undoes the original axes exactly once");
+    }
+}
+
+void oversizedRotationFailsBeforeRendering() {
+    auto stretched = source();
+    stretched.canvasRect.setWidth(1e12);
+    stretched.transform = stretched.transform.withAngle(30);
+    ImageEditingError extentError;
+    require(!ImageEditingRenderPlan::make(stretched, &extentError).render &&
+                extentError == ImageEditingError::ImageTooLarge,
+            "reject an unrepresentable projected extent before rounding to integer pixels");
+    ImageEditingSource input;
+    input.image = QImage(8, 80000, QImage::Format_ARGB32_Premultiplied);
+    input.image.fill(Qt::blue);
+    input.canvasRect = input.image.rect();
+    ImageEditingDocument document;
+    require(document.load(input), "a narrow source fits in the editor");
+    angle(document, 45);
+    const auto before = document.checkpoint();
+    const auto base = document.snapshot(ImageEditingDocument::Layers::Base);
+    require(!ImageEditingRenderPlan::make(base).render && !imageEditingExportSource(base).isValid(),
+            "the projected 12 GiB base cannot start a recognition render");
+    ImageEditingError error;
+    require(!document.exportSource(&error).isValid() && error == ImageEditingError::ImageTooLarge,
+            "export and color sampling reject an oversized projection");
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.rasterizeRequest())) ==
+                    SnowCanvasImageEditResult::Failed &&
+                document.checkpoint() == before,
+            "denied rasterization keeps editable content and history intact");
+    auto composed = base;
+    composed.resultStyle = ScreenshotResultStyle{};
+    require(!imageEditingCompositeSource(composed).isValid(),
+            "the projected extent is checked after composition planning");
+    require(document.undo() && document.exportSource().isValid(),
+            "undoing the tilt restores the original export");
+}
+
+void tiltedExportReservesPeakAndRetainsOnlyOutput() {
+    const auto usage = [] { return imageStitchingResourceUsage().reservedBytes; };
+    const auto before = usage();
+    ImageEditingSource input;
+    input.image = QImage(600, 480, QImage::Format_Grayscale16);
+    input.image.fill(Qt::gray);
+    input.canvasRect = input.image.rect();
+    input.transform = input.transform.withAngle(-30);
+    auto plan = ImageEditingRenderPlan::make(input);
+    const auto expected =
+        input.image.transformed(QTransform().rotate(-30), Qt::SmoothTransformation);
+    require(plan.outputBytes == expected.sizeInBytes() && plan.workingBytes == 2 * plan.outputBytes,
+            "the temporary Qt image coexists with the final mapped copy");
+    const auto peak = plan.workingBytes;
+    plan.render = [render = std::move(plan.render), usage, before, peak](const auto& cancelled) {
+        if (usage() != before + peak)
+            return QImage{};
+        return render(cancelled);
+    };
+    {
+        const auto frozen = std::move(plan).exportSource();
+        const auto first = rendered(frozen);
+        require(first == expected && rendered(frozen).cacheKey() == first.cacheKey() &&
+                    usage() == before + expected.sizeInBytes(),
+                "shared exports release the temporary charge and retain one output");
+    }
+    require(usage() == before, "the last exported reference releases the rotated raster");
+}
+
+void rasterizedHistoryOwnsItsPixels() {
+    const auto usage = [] { return imageStitchingResourceUsage().reservedBytes; };
+    const auto before = usage();
+    auto input = source();
+    input.transform = input.transform.withAngle(30);
+    auto plan = ImageEditingRenderPlan::make(input);
+    require(plan.outputBytes > input.image.sizeInBytes() && plan.workingBytes == plan.outputBytes,
+            "a bare tilt admits the projected extent, including transparent corners");
+    bool attempted = false;
+    plan.render = [&](const auto&) {
+        attempted = true;
+        return input.image;
+    };
+    plan.workingBytes = imageStitchingResourceUsage().limitBytes + 1;
+    require(plan.rasterize({}).isNull() && !attempted && usage() == before,
+            "denial occurs before any rendering or persistent allocation");
+    QImage snapshot;
+    {
+        ImageEditingDocument document;
+        require(document.load(source()), "load raster budget fixture");
+        qint64 total = before;
+        for (int i = 0; i < 3; ++i) {
+            angle(document, 30);
+            require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                        document.rasterizeRequest())) == SnowCanvasImageEditResult::Applied,
+                    "rasterize a growing image");
+            total += document.image().sizeInBytes();
+            require(usage() == total, "each undoable raster is charged exactly once");
+        }
+        snapshot = document.image();
+        require(document.undo() && usage() == total && document.redo() && usage() == total &&
+                    document.image().cacheKey() == snapshot.cacheKey(),
+                "undo and redo share reservations with the inactive history entry");
+    }
+    require(usage() == before + snapshot.sizeInBytes(),
+            "the exported snapshot owns its reservation");
+    snapshot = {};
+    require(usage() == before, "the final reference releases the raster reservation");
+}
+
+void rasterizeTiltedGrayscale() {
+    for (const auto format : {QImage::Format_Grayscale8, QImage::Format_Grayscale16}) {
+        ImageEditingSource input;
+        input.image = QImage(115, 65, format);
+        input.image.fill(QColor::fromRgba64(0x4321, 0x4321, 0x4321, 0xffff));
+        input.canvasRect = input.image.rect();
+        const auto shared = ImageEditingRenderPlan::make(input);
+        require(shared.sharesInput && shared.workingBytes == 0 &&
+                    shared.outputBytes == input.image.sizeInBytes(),
+                "an unchanged grayscale raster retains its native storage and row padding");
+
+        ImageEditingDocument document;
+        require(document.load(input), "load the grayscale raster");
+        angle(document, 30);
+        const auto expected =
+            input.image.transformed(QTransform().rotate(30), Qt::SmoothTransformation);
+        auto request = document.rasterizeRequest();
+        require(request.workingBytes() == expected.sizeInBytes(),
+                "rotation reserves the full alpha-capable output at native channel precision");
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(std::move(request))) ==
+                        SnowCanvasImageEditResult::Applied &&
+                    document.image() == expected && document.image().pixelColor(0, 0).alpha() == 0,
+                "a bare grayscale image rasterizes with transparent corners");
+        require(document.undo() && document.image() == input.image &&
+                    document.transform().angle() == 30,
+                "undo restores the original grayscale pixels and tilt");
+    }
+}
+
+void rasterizeTiltedComposition() {
+    ImageEditingDocument document;
+    require(document.load(source()) && !document.canRasterize(), "no redundant rasterization");
+    const auto original = document.checkpoint();
+    const auto key = document.image().cacheKey();
+    auto tilt = document.angleRequest(30);
+    require(tilt.workingBytes() == 0 &&
+                document.applyEdit(ImageEditingDocument::prepareEdit(std::move(tilt))) ==
+                    SnowCanvasImageEditResult::Applied &&
+                document.image().cacheKey() == key,
+            "a tilt reuses the source pixels");
+    const auto bare = rendered(document.exportSource());
+    auto stale = ImageEditingDocument::prepareEdit(document.rasterizeRequest());
+    require(
+        !document.runtime()
+             .applyAnnotationTransaction(QByteArrayLiteral(
+                 R"({"version":1,"operations":[{"type":"rectangle","bounds":[-6,14,6,6],"style":{"fill":[255,0,0,255],"stroke":[0,0,0,0]}}]})"))
+             .isEmpty(),
+        "add editable content before rasterization");
+    require(document.applyEdit(std::move(stale)) == SnowCanvasImageEditResult::Failed &&
+                rendered(document.exportSource()) != bare,
+            "a stale flatten cannot lose annotations");
+    auto scene = document.snapshot();
+    const auto rotated = ImageEditingRenderPlan::make(scene);
+    scene.transform = {};
+    const auto composed = ImageEditingRenderPlan::make(scene);
+    require(rotated.workingBytes ==
+                std::max(composed.workingBytes, composed.outputBytes + rotated.outputBytes),
+            "composition scratch is released before rotating the completed canvas");
+    angle(document, 60);
+    require(document.image().size() == QSize(24, 32) &&
+                document.applyEdit(ImageEditingDocument::prepareEdit(document.stripRequest(
+                    {ImageStripAxis::Rows, 29, 3}, {0, 0}))) == SnowCanvasImageEditResult::Applied,
+            "expansion follows the nearest rotated axis");
+    const auto before = document.checkpoint();
+    const auto slotsBefore = annotationSlots(document);
+    const auto pixels = document.image();
+    const auto exported = rendered(document.exportSource());
+    require(rendered(document.exportSource()).cacheKey() == exported.cacheKey(),
+            "repeated annotated exports reuse the rendered, rotated image");
+    require(
+        exported.size() == document.projection().size && exported.pixelColor(0, 0).alpha() == 0 &&
+            exported.pixelColor(document.projection().pixelsToOutput.map(QPointF(19, 5)).toPoint())
+                    .red() > 240,
+        "export rotates editable content once and preserves transparent corners");
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.rasterizeRequest(),
+                                                                 [] { return true; })) ==
+                    SnowCanvasImageEditResult::Failed &&
+                document.checkpoint() == before,
+            "cancellation is atomic");
+    require(document.applyEdit(ImageEditingDocument::prepareEdit(document.rasterizeRequest())) ==
+                    SnowCanvasImageEditResult::Applied &&
+                document.image() == exported && !document.hasTransform() &&
+                !document.runtime().hasDocumentContent() && !document.canRasterize(),
+            "Rasterize bakes the exported scene and clears the editable layers");
+    const auto flattened = document.checkpoint();
+    require(document.undo() && document.checkpoint() == before && document.image() == pixels &&
+                annotationSlots(document) == slotsBefore && document.transform().angle() == 60,
+            "undo restores the exact editable scene and angle");
+    require(document.undo() && document.image().size() == QSize(24, 32) && document.undo() &&
+                document.transform().angle() == 30 && document.undo() && document.undo() &&
+                document.checkpoint() == original,
+            "all history before rasterization is still available");
+    require(document.redo() && document.redo() && document.redo() && document.redo() &&
+                document.redo() && document.checkpoint() == flattened &&
+                document.image() == exported,
+            "redo reuses the identical flattened pixels");
+    require(document.undo(), "undo Rasterize again");
+    angle(document, -42);
+    require(!document.redo() && !document.runtime().canRedo() &&
+                annotationSlots(document).size() == 1,
+            "a new angle branches from the restored drawing");
+}
+
 void transformExteriorContextOnce() {
     auto original = source();
     QImage donor(64, 48, QImage::Format_ARGB32);
@@ -1453,6 +1793,42 @@ void transformExteriorContextOnce() {
     }
     require(document.undo() && document.baseImageSources().first().image == donor,
             "undo restores the native exterior pixels");
+}
+
+void rasterizationResetsSamplingWhenPixelsAreShared() {
+    auto input = source();
+    restrictImageEditingSource(input, input.canvasRect.adjusted(4, 0, 0, 0));
+    for (const auto operation : {Transform::RotateClockwise, Transform::FlipHorizontal}) {
+        ImageEditingDocument document;
+        require(document.load(input), "load a cropped image with exterior sampling pixels");
+        transform(document, operation);
+        const auto sources = document.baseImageSources();
+        require(sources.size() == 2, "the oriented image retains one exterior donor");
+        const auto pixels = document.image().cacheKey();
+        require(document.applyEdit(ImageEditingDocument::prepareEdit(
+                    document.rasterizeRequest())) == SnowCanvasImageEditResult::Applied &&
+                    document.image().cacheKey() == pixels,
+                "rasterizing an exact orientation shares the already transformed pixels");
+        const auto checkFlattened = [&] {
+            const auto active = document.baseImageSources();
+            require(active.size() == 1 &&
+                        active.first().image.cacheKey() == document.image().cacheKey() &&
+                        document.snapshot().samplingSources.size() == 1,
+                    "only flattened pixels are available to canvas and export sampling");
+        };
+        checkFlattened();
+        require(document.undo(), "undo rasterization with shared pixels");
+        const auto restored = document.baseImageSources();
+        require(restored.size() == 2 &&
+                    restored.first().image.cacheKey() == sources.first().image.cacheKey() &&
+                    restored.first().coverage == sources.first().coverage,
+                "undo restores the oriented donor and its coverage");
+        require(document.redo(), "redo rasterization with shared pixels");
+        checkFlattened();
+        transform(document, Transform::RotateClockwise);
+        require(document.undo(), "return to the flattened image after another turn");
+        checkFlattened();
+    }
 }
 
 void transformRestrictedMonochromeSource() {
@@ -1614,7 +1990,17 @@ void runImageEditingDocumentTests() {
     orientationsRestoreExactAnnotatedCheckpoints();
     quarterTurnMasksRemainEditable();
     transformsShareHistoryWithDrawingsAndStrips();
+    turnsSnapInTheRequestedDirection();
+    orientationBoundariesAndMirrors();
+    editPlansFollowTheSameAxesInBothDirections();
+    tiltedSnapshotsRetainTheirTransform();
+    oversizedRotationFailsBeforeRendering();
+    tiltedExportReservesPeakAndRetainsOnlyOutput();
+    rasterizedHistoryOwnsItsPixels();
+    rasterizeTiltedGrayscale();
+    rasterizeTiltedComposition();
     transformExteriorContextOnce();
+    rasterizationResetsSamplingWhenPixelsAreShared();
     transformRestrictedMonochromeSource();
     stripEditsMoveWholeAnnotations();
     expansionKeepsNativePixelsAndRejectsStaleWork();

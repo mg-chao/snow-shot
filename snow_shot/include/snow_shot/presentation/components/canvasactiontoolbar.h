@@ -27,9 +27,10 @@ class CanvasActionToolbar final : public QWidget {
                 this, [this] { update(); });
     }
 
-    adqt::widgets::AdButton* addAction(const adqt::icons::IconRef& icon, const char* name) {
+    template <typename Button = adqt::widgets::AdButton>
+    Button* addAction(const adqt::icons::IconRef& icon, const char* name) {
         using adqt::widgets::AdButton;
-        auto* button = new AdButton(this);
+        auto* button = new Button(this);
         button->setObjectName(QString::fromLatin1(name));
         button->setIconRef(icon);
         button->setSizeClass(m_metrics.buttonClass);
