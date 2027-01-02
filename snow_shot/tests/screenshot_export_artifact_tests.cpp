@@ -2399,7 +2399,7 @@ void pdfPayloadReusePreservesDestinationMetadata() {
     int completed = 0;
     QByteArray portrait;
     QByteArray landscape;
-    auto save = [&](const QString& name, ScreenshotPdfPageSize page, QByteArray& bytes) {
+    auto save = [&](const QString& name, snow_shot::pdf::PageSettings page, QByteArray& bytes) {
         require(artifact.requestSaveToPath(
                     &receiver, directory.filePath(name), ScreenshotImageFileFormat::Pdf, {},
                     [&bytes, &completed](ScreenshotExportTaskResult result) {
@@ -2412,8 +2412,11 @@ void pdfPayloadReusePreservesDestinationMetadata() {
                     ScreenshotPdfOptions{page}),
                 "PDF reuse request rejected");
     };
-    save(QStringLiteral("portrait"), ScreenshotPdfPageSize::PortraitA4, portrait);
-    save(QStringLiteral("landscape"), ScreenshotPdfPageSize::LandscapeA4, landscape);
+    save(QStringLiteral("portrait"), snow_shot::pdf::PageSettings{}, portrait);
+    save(QStringLiteral("landscape"),
+         snow_shot::pdf::PageSettings{snow_shot::pdf::PaperSize::A4,
+                                      snow_shot::pdf::Orientation::Landscape},
+         landscape);
     processUntil([&] { return completed == 2; });
     require(encodings == 1 && portrait != landscape &&
                 portrait.contains("0070006f007200740072006100690074") &&
@@ -4324,7 +4327,8 @@ void quickSaveUsesOnlyConfiguredOutput() {
                 settings.setLastManualSaveFormat(QStringLiteral("jpeg")) &&
                 settings.setCompressionLevel(QStringLiteral("high")) && settings.setImageQuality(0),
             "quick save settings setup failed");
-    require(settings.setPdfPageSize(QStringLiteral("a4_landscape")),
+    require(settings.setPdfPageSize(QStringLiteral("a4")) &&
+                settings.setPdfOrientation(QStringLiteral("landscape")),
             "PDF page setting must persist");
     QObject receiver;
     const QImage image = testImage();

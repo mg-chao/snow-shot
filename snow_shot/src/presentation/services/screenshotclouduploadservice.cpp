@@ -319,8 +319,7 @@ ScreenshotCloudUploadOptions ScreenshotCloudUploadService::currentOptions() {
     const snow_shot::storage::ScreenshotSettings settings;
     return {ScreenshotImageFileService::formatForKey(settings.imageFormat()),
             snow_shot::presentation::screenshotEncodingOptions(settings),
-            ScreenshotPdfOptions{screenshot_pdf::pageSizeForKey(settings.pdfPageSize())},
-            settings.autoSaveFilenameFormat()};
+            ScreenshotPdfOptions{settings.pdfPage()}, settings.autoSaveFilenameFormat()};
 }
 std::optional<snow_shot::CloudUploadConfiguration> ScreenshotCloudUploadService::configuration() {
     const auto settings = snow_shot::storage::CloudUploadConfigurationSettings().settings();

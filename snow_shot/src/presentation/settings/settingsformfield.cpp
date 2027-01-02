@@ -133,6 +133,12 @@ struct SettingsFormField::Impl {
             [&](const auto& payload) {
                 using Payload = std::decay_t<decltype(payload)>;
                 if constexpr (std::is_same_v<Payload, SettingsSelectDefinition>) {
+                    if (payload.control == SettingsSelectDefinition::Control::Segmented) {
+                        const auto handle = fields::segmented(metadata, {}, options);
+                        field = handle.field;
+                        editor = handle.editor;
+                        return;
+                    }
                     metadata.dangerAfterFirstSentence =
                         payload.binding == SettingsSelectBinding::ScreenshotHiDpiImageScaling;
                     metadata.placeholder = payload.placeholder;

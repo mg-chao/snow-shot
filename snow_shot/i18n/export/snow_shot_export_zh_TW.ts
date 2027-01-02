@@ -96,6 +96,105 @@
         </message>
     </context>
     <context>
+        <name>PdfPageEditor</name>
+        <message>
+            <source>A3</source>
+            <translation>A3</translation>
+        </message>
+        <message>
+            <source>A4</source>
+            <translation>A4</translation>
+        </message>
+        <message>
+            <source>A5</source>
+            <translation>A5</translation>
+        </message>
+        <message>
+            <source>B5</source>
+            <translation>B5</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>自訂</translation>
+        </message>
+        <message>
+            <source>Custom paper height</source>
+            <translation>自訂紙張高度</translation>
+        </message>
+        <message>
+            <source>Custom paper width</source>
+            <translation>自訂紙張寬度</translation>
+        </message>
+        <message>
+            <source>Enter a nonnegative page margin</source>
+            <translation>請輸入非負的頁邊距</translation>
+        </message>
+        <message>
+            <source>Enter a positive paper dimension</source>
+            <translation>請輸入正數的紙張尺寸</translation>
+        </message>
+        <message>
+            <source>Height</source>
+            <translation>高度</translation>
+        </message>
+        <message>
+            <source>Image size</source>
+            <translation>影像大小</translation>
+        </message>
+        <message>
+            <source>Landscape</source>
+            <translation>橫向</translation>
+        </message>
+        <message>
+            <source>Legal</source>
+            <translation>Legal</translation>
+        </message>
+        <message>
+            <source>Letter</source>
+            <translation>Letter</translation>
+        </message>
+        <message>
+            <source>Page margin</source>
+            <translation>頁邊距</translation>
+        </message>
+        <message>
+            <source>Paper orientation</source>
+            <translation>紙張方向</translation>
+        </message>
+        <message>
+            <source>Paper size</source>
+            <translation>紙張大小</translation>
+        </message>
+        <message>
+            <source>Portrait</source>
+            <translation>直向</translation>
+        </message>
+        <message>
+            <source>Select a paper orientation</source>
+            <translation>請選擇紙張方向</translation>
+        </message>
+        <message>
+            <source>Select a paper size</source>
+            <translation>請選擇紙張大小</translation>
+        </message>
+        <message>
+            <source>The margins must leave a usable content area</source>
+            <translation>頁邊距必須保留可用的內容區域</translation>
+        </message>
+        <message>
+            <source>The paper dimension exceeds the PDF size limit</source>
+            <translation>紙張尺寸超過了 PDF 大小限制</translation>
+        </message>
+        <message>
+            <source>Width</source>
+            <translation>寬度</translation>
+        </message>
+        <message>
+            <source>mm</source>
+            <translation>毫米</translation>
+        </message>
+    </context>
+    <context>
         <name>ScreenshotAirDropService</name>
         <message>
             <source>AirDrop is unavailable on this Mac</source>
@@ -494,6 +593,10 @@
             <translation>取消</translation>
         </message>
         <message>
+            <source>Check the PDF page dimensions and margins</source>
+            <translation>請檢查 PDF 頁面尺寸和頁邊距</translation>
+        </message>
+        <message>
             <source>Compression level</source>
             <translation>壓縮等級</translation>
         </message>
@@ -544,6 +647,10 @@
         <message>
             <source>Image format</source>
             <translation>影像格式</translation>
+        </message>
+        <message>
+            <source>Image size</source>
+            <translation>影像大小</translation>
         </message>
         <message>
             <source>JPEG</source>
@@ -737,12 +844,24 @@
     <context>
         <name>ScreenshotSavePreviewCanvas</name>
         <message>
+            <source>Compare with original</source>
+            <translation>與原圖比較</translation>
+        </message>
+        <message>
             <source>Export comparison preview</source>
             <translation>匯出比較預覽</translation>
         </message>
         <message>
             <source>Fit image to window</source>
             <translation>符合視窗大小</translation>
+        </message>
+        <message>
+            <source>Fit page to window</source>
+            <translation>頁面符合視窗大小</translation>
+        </message>
+        <message>
+            <source>PDF page preview</source>
+            <translation>PDF 頁面預覽</translation>
         </message>
         <message>
             <source>View at actual size (100%)</source>

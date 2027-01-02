@@ -2026,11 +2026,11 @@ struct ImageStitchingEditorWidget::Impl {
         const bool templateMode =
             settings.stitchingMethod == ImageStitchingPdfStitchingMethod::TemplateBased;
         QSize pixels(1, 1);
-        if (!templateMode && settings.paperSize == ImageStitchingPdfPaperSize::ImageSize) {
+        if (!templateMode && settings.activePage().paperSize == pdf::PaperSize::ImageSize) {
             const auto selected = document->indexOf(document->selectedId());
             pixels = selected < 0 ? QSize{} : transformedSize(document->items()[selected]);
         }
-        const auto page = calculateImageStitchingPdfPageLayout(pixels, settings);
+        const auto page = settings.activePage().layout(pixels);
         const auto composed =
             templateMode ? calculateImageStitchingPdfComposedPage(document->items(), settings, 0)
                          : ImageStitchingPdfComposedPage{};

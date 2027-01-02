@@ -276,6 +276,39 @@ void selectorFormBindingPublishesOneChange() {
             "changing the first value in multiple mode triggers one form notification");
 }
 
+void segmentedChoicesPreserveValues() {
+    adqt::widgets::AdForm form;
+    fields::Options options;
+    options.form = &form;
+    options.commitPolicy = fields::CommitPolicy::OnFinish;
+    const auto choice =
+        fields::segmented(metadata("direction"),
+                          {{QStringLiteral("a"), {"FormFieldsTests", "First"}},
+                           {QStringLiteral("b"), {"FormFieldsTests", "Second"}},
+                           {QStringLiteral("c"), {"FormFieldsTests", "Disabled"}, {}, false}},
+                          options);
+    int edits = 0;
+    int commits = 0;
+    QObject::connect(choice.field, &fields::FormField::valueEdited, &form, [&] { ++edits; });
+    QObject::connect(choice.field, &fields::FormField::valueCommitted, &form, [&] { ++commits; });
+    choice.field->syncValue(QStringLiteral("b"));
+    choice.editor->setCurrentValue(QStringLiteral("c"));
+    require(choice.field->value() == QStringLiteral("b") && edits == 0 && commits == 0,
+            "synchronization and disabled options must not edit the segmented value");
+
+    Translator translator;
+    require(QCoreApplication::installTranslator(&translator), "install segmented field translator");
+    choice.field->retranslateUi();
+    require(choice.editor->optionLabel(1) == QStringLiteral("Translated: Second") &&
+                choice.editor->currentValue() == QStringLiteral("b") && edits == 0 && commits == 0,
+            "segmented labels translate without changing the selected key");
+    QCoreApplication::removeTranslator(&translator);
+    choice.editor->setCurrentValue(QStringLiteral("a"));
+    require(form.value(QStringLiteral("direction")) == QStringLiteral("a") && edits == 1 &&
+                commits == 1,
+            "changing the segmented selection edits and commits exactly once");
+}
+
 void constructionKeepsItemsInTheirOwner() {
     class ItemShowObserver final : public QObject {
       public:
@@ -1147,6 +1180,7 @@ int main(int argc, char** argv) {
     typingPreservesInputAccessories();
     formValueSignalsRemainAvailable();
     selectorFormBindingPublishesOneChange();
+    segmentedChoicesPreserveValues();
     constructionKeepsItemsInTheirOwner();
     presentationsAndFeedback();
     settingsRowsKeepNaturalHeight();

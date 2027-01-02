@@ -101,32 +101,19 @@ class ImageStitchingSettingsStore final {
         if (templateIndex >= 0)
             result.templateType = static_cast<ImageStitchingPdfTemplateType>(templateIndex);
         result.imageSpacingMm = value(QStringLiteral("image_spacing_mm")).toDouble(5);
-        const QString paper = value(QStringLiteral("paper_size")).toString();
-        if (paper == QStringLiteral("a3"))
-            result.paperSize = ImageStitchingPdfPaperSize::A3;
-        else if (paper == QStringLiteral("a5"))
-            result.paperSize = ImageStitchingPdfPaperSize::A5;
-        else if (paper == QStringLiteral("b5"))
-            result.paperSize = ImageStitchingPdfPaperSize::B5;
-        else if (paper == QStringLiteral("letter"))
-            result.paperSize = ImageStitchingPdfPaperSize::Letter;
-        else if (paper == QStringLiteral("legal"))
-            result.paperSize = ImageStitchingPdfPaperSize::Legal;
-        else if (paper == QStringLiteral("custom"))
-            result.paperSize = ImageStitchingPdfPaperSize::Custom;
-        else if (paper == QStringLiteral("image_size"))
-            result.paperSize = ImageStitchingPdfPaperSize::ImageSize;
-        result.orientation =
-            value(QStringLiteral("orientation")).toString() == QStringLiteral("landscape")
-                ? ImageStitchingPdfOrientation::Landscape
-                : ImageStitchingPdfOrientation::Portrait;
-        result.customWidthMm = value(QStringLiteral("custom_width_mm")).toDouble(210);
-        result.customHeightMm = value(QStringLiteral("custom_height_mm")).toDouble(297);
-        result.marginTopMm = value(QStringLiteral("margin_top_mm")).toDouble(10);
-        // The single margin control uses the previous top-margin preference on every side.
-        result.marginBottomMm = result.marginTopMm;
-        result.marginLeftMm = result.marginTopMm;
-        result.marginRightMm = result.marginTopMm;
+        result.page.paperSize = pdf::paperForKey(value(QStringLiteral("paper_size")).toString())
+                                    .value_or(pdf::PaperSize::A4);
+        result.templatePaperSize =
+            pdf::paperForKey(value(QStringLiteral("template_paper_size")).toString())
+                .value_or(pdf::PaperSize::A4);
+        result.page.orientation =
+            pdf::orientationForKey(value(QStringLiteral("orientation")).toString())
+                .value_or(pdf::Orientation::Portrait);
+        result.page.customMillimeters = {value(QStringLiteral("custom_width_mm")).toDouble(210),
+                                         value(QStringLiteral("custom_height_mm")).toDouble(297)};
+        // A single margin field uses the previous top margin for all sides.
+        result.page.margins =
+            pdf::uniformMargins(value(QStringLiteral("margin_top_mm")).toDouble(10));
         result.exportMode =
             value(QStringLiteral("export_mode")).toString() == QStringLiteral("per_page")
                 ? ImageStitchingPdfExportMode::PerPage
@@ -171,9 +158,9 @@ class ImageStitchingSettingsStore final {
     pdfFieldValues(const QString& field, const ImageStitchingPdfSettings& settings) {
         QMap<QString, QJsonValue> values;
         if (field == QStringLiteral("margin_mm")) {
-            const double margin = settings.marginTopMm;
-            if (settings.marginBottomMm != margin || settings.marginLeftMm != margin ||
-                settings.marginRightMm != margin)
+            const double margin = settings.page.margins.top();
+            if (settings.page.margins.bottom() != margin ||
+                settings.page.margins.left() != margin || settings.page.margins.right() != margin)
                 return {};
             for (const auto* key :
                  {"margin_top_mm", "margin_bottom_mm", "margin_left_mm", "margin_right_mm"})
@@ -200,38 +187,23 @@ class ImageStitchingSettingsStore final {
                 value = templates.at(index);
             } else if (field == QStringLiteral("image_spacing_mm"))
                 value = settings.imageSpacingMm;
-            else if (field == QStringLiteral("paper_size")) {
-                switch (settings.paperSize) {
-                case ImageStitchingPdfPaperSize::A3:
-                    value = QStringLiteral("a3");
-                    break;
-                case ImageStitchingPdfPaperSize::A4:
-                    value = QStringLiteral("a4");
-                    break;
-                case ImageStitchingPdfPaperSize::A5:
-                    value = QStringLiteral("a5");
-                    break;
-                case ImageStitchingPdfPaperSize::B5:
-                    value = QStringLiteral("b5");
-                    break;
-                case ImageStitchingPdfPaperSize::Letter:
-                    value = QStringLiteral("letter");
-                    break;
-                case ImageStitchingPdfPaperSize::Legal:
-                    value = QStringLiteral("legal");
-                    break;
-                case ImageStitchingPdfPaperSize::Custom:
-                    value = QStringLiteral("custom");
-                    break;
-                case ImageStitchingPdfPaperSize::ImageSize:
-                    value = QStringLiteral("image_size");
-                    break;
-                }
-            } else if (field == QStringLiteral("orientation")) {
-                if (settings.orientation != ImageStitchingPdfOrientation::Portrait &&
-                    settings.orientation != ImageStitchingPdfOrientation::Landscape)
+            else if (field == QStringLiteral("paper_size"))
+                value = pdf::paperKey(settings.page.paperSize);
+            else if (field == QStringLiteral("template_paper_size"))
+                value = pdf::paperKey(settings.templatePaperSize);
+            else if (field == QStringLiteral("custom_size")) {
+                if (!pdf::validDimension(settings.page.customMillimeters.width()) ||
+                    !pdf::validDimension(settings.page.customMillimeters.height()))
                     return {};
-                value = settings.orientation == ImageStitchingPdfOrientation::Portrait
+                return {{QStringLiteral("collage/pdf_custom_width_mm"),
+                         settings.page.customMillimeters.width()},
+                        {QStringLiteral("collage/pdf_custom_height_mm"),
+                         settings.page.customMillimeters.height()}};
+            } else if (field == QStringLiteral("orientation")) {
+                if (settings.page.orientation != pdf::Orientation::Portrait &&
+                    settings.page.orientation != pdf::Orientation::Landscape)
+                    return {};
+                value = settings.page.orientation == pdf::Orientation::Portrait
                             ? QStringLiteral("portrait")
                             : QStringLiteral("landscape");
             } else if (field == QStringLiteral("export_mode")) {
@@ -244,17 +216,17 @@ class ImageStitchingSettingsStore final {
             } else if (field == QStringLiteral("image_quality"))
                 value = settings.imageQuality;
             else if (field == QStringLiteral("custom_width_mm"))
-                value = settings.customWidthMm;
+                value = settings.page.customMillimeters.width();
             else if (field == QStringLiteral("custom_height_mm"))
-                value = settings.customHeightMm;
+                value = settings.page.customMillimeters.height();
             else if (field == QStringLiteral("margin_top_mm"))
-                value = settings.marginTopMm;
+                value = settings.page.margins.top();
             else if (field == QStringLiteral("margin_bottom_mm"))
-                value = settings.marginBottomMm;
+                value = settings.page.margins.bottom();
             else if (field == QStringLiteral("margin_left_mm"))
-                value = settings.marginLeftMm;
+                value = settings.page.margins.left();
             else if (field == QStringLiteral("margin_right_mm"))
-                value = settings.marginRightMm;
+                value = settings.page.margins.right();
             else
                 return {};
             values.insert(QStringLiteral("collage/pdf_") + field, value);

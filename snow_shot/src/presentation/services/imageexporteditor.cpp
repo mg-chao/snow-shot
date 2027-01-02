@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "snow_shot/presentation/components/pdfpageeditor.h"
 #include "imageexporteditor_p.h"
 #include "snow_shot/presentation/components/aspectratiolockbutton.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
@@ -60,11 +61,6 @@ bool formatSupportsLossless(Format format) {
 bool samePreviewPixels(ScreenshotSaveExportOptions left, ScreenshotSaveExportOptions right) {
     if ((left.format == Format::Png || left.format == Format::Tiff) && left.format == right.format)
         left.compressionLevel = right.compressionLevel;
-    if (left.format == Format::Pdf && right.format == Format::Pdf) {
-        // The paper is drawn by the preview canvas; title and page layout never alter the tiles.
-        left.pdfPageSize = right.pdfPageSize;
-        left.pdfTitle = right.pdfTitle;
-    }
     return left == right;
 }
 
@@ -131,9 +127,19 @@ void ImageExportEditor::initializeControls() {
     m_format->setObjectName(QStringLiteral("saveFormatSelect"));
     addField("Image format", m_format, "format");
 
+    if (m_includePdf) {
+        m_pdfPage = new PdfPageEditor(m_form);
+        m_pdfPage->setPage(m_state.pdfPage);
+        m_pdfItem = m_form->addField({}, m_pdfPage, QStringLiteral("pdf-page"));
+        m_pdfItem->setNoStyle(true);
+        connect(m_pdfPage, &PdfPageEditor::pageEdited, this, [this] {
+            m_state.pdfPage = m_pdfPage->page();
+            changed();
+        });
+    }
     auto* dimensions = new QWidget(m_form);
     dimensions->setObjectName(QStringLiteral("saveDimensionsForm"));
-    dimensions->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    dimensions->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto* dimensionsLayout = new QVBoxLayout(dimensions);
     dimensionsLayout->setContentsMargins(0, 0, 0, 0);
     dimensionsLayout->setSpacing(8);
@@ -141,6 +147,9 @@ void ImageExportEditor::initializeControls() {
     header->setSpacing(8);
     m_sizeLabel = new QLabel(dimensions);
     m_sizeLabel->setObjectName(QStringLiteral("saveSizeLabel"));
+    // Measure the label in the space left by the unit selector so a wrapped label
+    // grows this row instead of pushing the next one away.
+    m_sizeLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_sizeLabel->setWordWrap(true);
     header->addWidget(m_sizeLabel, 1);
     m_sizeUnit = new AdSegmented(dimensions);
@@ -164,7 +173,8 @@ void ImageExportEditor::initializeControls() {
     inputs->addWidget(m_lock, 0, Qt::AlignVCenter);
     inputs->addWidget(m_height, 1);
     dimensionsLayout->addLayout(inputs);
-    m_form->addField({}, dimensions, QStringLiteral("dimensions"));
+    m_form->addField({}, dimensions, QStringLiteral("dimensions"))
+        ->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 
     m_quality = new AdSlider(m_form);
     m_quality->setTracking(false);
@@ -404,6 +414,16 @@ void ImageExportEditor::updateOutputDescription() {
         m_outputDescription->clear();
         return;
     }
+    auto bytes = m_encoded->fileBytes;
+    if (m_encoded->pdf) {
+        const auto pdf = ScreenshotPdfOptions{m_state.pdfPage}.forFile(m_state.outputPath());
+        const auto measured = screenshot_pdf::measure(m_encoded->pdf, pdf, nullptr);
+        if (!measured) {
+            m_outputDescription->clear();
+            return;
+        }
+        bytes = *measured;
+    }
     const QSize size = m_encoded->options.size;
     QString scale = QString::number(100.0 * size.width() / m_state.sourceSize.width(), 'f', 2);
     while (scale.endsWith(QLatin1Char('0')))
@@ -414,7 +434,7 @@ void ImageExportEditor::updateOutputDescription() {
                                      .arg(size.width())
                                      .arg(size.height())
                                      .arg(scale)
-                                     .arg(formattedOutputBytes(m_encoded->fileBytes)));
+                                     .arg(formattedOutputBytes(bytes)));
 }
 
 void ImageExportEditor::commitDimensionEdit() {
@@ -470,6 +490,11 @@ void ImageExportEditor::dimensionChanged(bool width, double value) {
 }
 
 void ImageExportEditor::updateControls() {
+    if (m_pdfPage) {
+        const bool pdf = m_state.output.format == Format::Pdf;
+        m_pdfItem->setItemHidden(!pdf);
+        m_sizeLabel->setText(pdf ? tr("Image size") : tr("Size"));
+    }
     m_qualityItem->setItemHidden(
         !ScreenshotImageFileService::supportsQuality(m_state.output.format));
     m_compressionItem->setItemHidden(
@@ -482,7 +507,6 @@ void ImageExportEditor::updateControls() {
 }
 
 void ImageExportEditor::changed() {
-    m_state.output.pdfTitle = QFileInfo(m_state.outputPath()).completeBaseName();
     updateControls();
     if (m_phase != Phase::Editing || !m_source.rows.isValid())
         return;
@@ -495,15 +519,19 @@ void ImageExportEditor::changed() {
         m_previewPanel->setCurrentWidget(m_deferredSave ? static_cast<QWidget*>(m_previewDisabled)
                                                         : m_preview);
     if (!m_deferredSave) {
-        m_preview->setPdfLayout(
-            m_state.output.format == Format::Pdf
-                ? screenshot_pdf::layout(m_state.output.size, m_state.output.pdfPageSize)
-                : screenshot_pdf::Layout{});
+        // Keep the last valid paper (and the user's zoom/comparison) while editing a number.
+        if (m_state.output.format != Format::Pdf)
+            m_preview->setPdfLayout({});
+        else if (const auto layout = m_state.pdfPage.layout(m_state.output.size); layout.isValid())
+            m_preview->setPdfLayout(layout);
     }
     validateFields();
     const auto options = plan && !m_deferredSave ? std::make_optional(plan->options) : std::nullopt;
-    if (options && options == m_requestedOptions)
+    if (options && options == m_requestedOptions) {
+        if (options->format == Format::Pdf)
+            updateOutputDescription();
         return;
+    }
     m_requestedOptions = options;
     m_renderTimer.stop();
     m_outputDescription->clear();
@@ -583,15 +611,15 @@ void ImageExportEditor::renderPrepared(quint64 generation,
     auto encoded = std::make_shared<std::shared_ptr<pipeline::Encoded>>();
     m_job = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Foreground,
-        [source = m_source, options, prepared, cachedPdf = m_encoded ? m_encoded->pdf : nullptr,
-         encoded, png](const ScreenshotExportCancellation& cancellation) {
+        [source = m_source, options, prepared, encoded,
+         png](const ScreenshotExportCancellation& cancellation) {
             ScreenshotExportTaskResult result;
             auto pixels = prepared;
             if (!pixels)
                 pixels = pipeline::preparePixels(source, options.size, cancellation, &result.error);
             if (pixels)
-                *encoded = pipeline::render(std::move(pixels), options, cancellation, &result.error,
-                                            cachedPdf, png);
+                *encoded =
+                    pipeline::render(std::move(pixels), options, cancellation, &result.error, png);
             if (!*encoded)
                 result.failureStage = ScreenshotExportFailureStage::Render;
             return result;
@@ -612,7 +640,6 @@ void ImageExportEditor::renderPrepared(quint64 generation,
                 return;
             }
             m_encoded = *encoded;
-            updateOutputDescription();
             setProperty("encodedGeneration", QVariant::fromValue(generation));
             if (generation == m_generation)
                 startRender();

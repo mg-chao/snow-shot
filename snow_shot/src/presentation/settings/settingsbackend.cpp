@@ -526,6 +526,8 @@ QString BuiltInSettingsBackend::selectOptionsError(SettingsSelectBinding binding
 }
 
 bool BuiltInSettingsBackend::selectEnabled(SettingsSelectBinding binding) const {
+    if (binding == SettingsSelectBinding::ScreenshotPdfOrientation)
+        return storage::ScreenshotSettings().pdfPageSize() != u"image_size";
     if (binding == SettingsSelectBinding::HistoryCompressionLevel)
         return storage::ApplicationStorage::instance().captureHistoryPolicy().mode !=
                storage::CaptureHistoryMode::ResultsOnly;
@@ -728,6 +730,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::RecordingSettings().exportEncodingPreset();
     case SettingsSelectBinding::ScreenshotPdfPageSize:
         return storage::ScreenshotSettings().pdfPageSize();
+    case SettingsSelectBinding::ScreenshotPdfOrientation:
+        return storage::ScreenshotSettings().pdfOrientation();
     case SettingsSelectBinding::ScreenshotImageFormat:
         return storage::ScreenshotSettings().imageFormat();
     case SettingsSelectBinding::ScreenshotCompressionLevel:
@@ -1019,6 +1023,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::RecordingSettings().setExportEncodingPreset(value.toString());
     case SettingsSelectBinding::ScreenshotPdfPageSize:
         return storage::ScreenshotSettings().setPdfPageSize(value.toString());
+    case SettingsSelectBinding::ScreenshotPdfOrientation:
+        return storage::ScreenshotSettings().setPdfOrientation(value.toString());
     case SettingsSelectBinding::ScreenshotImageFormat:
         return storage::ScreenshotSettings().setImageFormat(value.toString());
     case SettingsSelectBinding::ScreenshotCompressionLevel:

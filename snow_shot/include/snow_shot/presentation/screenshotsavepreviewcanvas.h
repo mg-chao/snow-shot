@@ -1,6 +1,6 @@
 #pragma once
 
-#include "snow_shot/presentation/screenshotpdfexport.h"
+#include "snow_shot/pdfpage.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include <QImage>
 #include <QWidget>
@@ -9,6 +9,9 @@
 class CanvasStatusReadout;
 namespace adqt::widgets {
 class AdButton;
+}
+namespace snow_shot::presentation::components {
+class CanvasActionToolbar;
 }
 
 class ScreenshotSavePreviewCanvas final : public QWidget {
@@ -26,8 +29,8 @@ class ScreenshotSavePreviewCanvas final : public QWidget {
     [[nodiscard]] QRect outputDetailRegion() const {
         return m_outputDetail.region;
     }
-    void setPdfLayout(screenshot_pdf::Layout layout);
-    [[nodiscard]] screenshot_pdf::Layout pdfLayout() const {
+    void setPdfLayout(snow_shot::pdf::PageLayout layout);
+    [[nodiscard]] snow_shot::pdf::PageLayout pdfLayout() const {
         return m_pdfLayout;
     }
     [[nodiscard]] const QImage& outputImage() const {
@@ -65,14 +68,20 @@ class ScreenshotSavePreviewCanvas final : public QWidget {
     };
     void scheduleDetails();
     void requestDetails();
+    [[nodiscard]] bool comparing() const;
+    [[nodiscard]] QRectF previewViewport() const;
+    [[nodiscard]] qreal pageScale() const;
+    [[nodiscard]] qreal fitZoom() const;
+    [[nodiscard]] QRectF pageBounds() const;
     [[nodiscard]] QRectF imageBounds() const;
-    [[nodiscard]] QRect detailRequest(const QImage& preview, QSize pixels,
+    [[nodiscard]] QRectF sourceBounds() const;
+    [[nodiscard]] QRect detailRequest(const QRectF& bounds, const QImage& preview, QSize pixels,
                                       const DetailRenderer& renderer, const Detail& detail) const;
     void retranslate();
     void updateReadout(bool showOnChange = false);
     void zoomAt(double value, QPointF position);
     [[nodiscard]] bool splitHandleContains(QPointF position) const;
-    screenshot_pdf::Layout m_pdfLayout;
+    snow_shot::pdf::PageLayout m_pdfLayout;
     QImage m_original;
     QImage m_output;
     QSize m_sourcePixels;
@@ -93,6 +102,8 @@ class ScreenshotSavePreviewCanvas final : public QWidget {
     bool m_splitDragging = false;
     bool m_splitHovered = false;
     bool m_fit = true;
+    snow_shot::presentation::components::CanvasActionToolbar* m_toolbar = nullptr;
+    adqt::widgets::AdButton* m_compareButton = nullptr;
     adqt::widgets::AdButton* m_fitButton = nullptr;
     adqt::widgets::AdButton* m_actualSizeButton = nullptr;
     CanvasStatusReadout* m_readout = nullptr;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/collagedocument.h"
+#include "snow_shot/presentation/pdfpaperlabels.h"
 
 #include "collageautomaticlayout_p.h"
 #include "collageresourcebudget_p.h"
@@ -424,69 +425,14 @@ struct PreparedRows final {
 } // namespace
 
 bool operator==(const ImageStitchingPdfSettings& first, const ImageStitchingPdfSettings& second) {
-    const auto equalNumber = [](qreal a, qreal b) {
-        return a == b || (std::isnan(a) && std::isnan(b));
-    };
     return first.stitchingMethod == second.stitchingMethod &&
            first.templateType == second.templateType &&
-           equalNumber(first.imageSpacingMm, second.imageSpacingMm) &&
-           first.paperSize == second.paperSize && first.orientation == second.orientation &&
-           first.exportMode == second.exportMode && first.imageQuality == second.imageQuality &&
-           equalNumber(first.customWidthMm, second.customWidthMm) &&
-           equalNumber(first.customHeightMm, second.customHeightMm) &&
-           equalNumber(first.marginTopMm, second.marginTopMm) &&
-           equalNumber(first.marginBottomMm, second.marginBottomMm) &&
-           equalNumber(first.marginLeftMm, second.marginLeftMm) &&
-           equalNumber(first.marginRightMm, second.marginRightMm);
+           pdf::sameNumber(first.imageSpacingMm, second.imageSpacingMm) &&
+           first.page == second.page && first.templatePaperSize == second.templatePaperSize &&
+           first.exportMode == second.exportMode && first.imageQuality == second.imageQuality;
 }
 
 namespace {
-constexpr qreal maximumPdfDimensionMm = 381'000'000;
-
-QSizeF pdfPaperMillimeters(const ImageStitchingPdfSettings& settings) {
-    QSizeF page;
-    switch (settings.paperSize) {
-    case ImageStitchingPdfPaperSize::A3:
-        page = {297, 420};
-        break;
-    case ImageStitchingPdfPaperSize::A4:
-        page = {210, 297};
-        break;
-    case ImageStitchingPdfPaperSize::A5:
-        page = {148, 210};
-        break;
-    case ImageStitchingPdfPaperSize::B5:
-        page = {176, 250};
-        break;
-    case ImageStitchingPdfPaperSize::Letter:
-        page = {215.9, 279.4};
-        break;
-    case ImageStitchingPdfPaperSize::Legal:
-        page = {215.9, 355.6};
-        break;
-    case ImageStitchingPdfPaperSize::Custom:
-        page = {settings.customWidthMm, settings.customHeightMm};
-        break;
-    case ImageStitchingPdfPaperSize::ImageSize:
-        if (settings.stitchingMethod != ImageStitchingPdfStitchingMethod::TemplateBased)
-            return {};
-        page = {210, 297};
-        break;
-    default:
-        return {};
-    }
-    if (settings.orientation == ImageStitchingPdfOrientation::Landscape)
-        page.transpose();
-    return page;
-}
-
-QRectF pdfContentMillimeters(const ImageStitchingPdfSettings& settings) {
-    const QSizeF page = pdfPaperMillimeters(settings);
-    return {settings.marginLeftMm, settings.marginTopMm,
-            page.width() - settings.marginLeftMm - settings.marginRightMm,
-            page.height() - settings.marginTopMm - settings.marginBottomMm};
-}
-
 QVector<QRectF> pdfTemplateCells(const ImageStitchingPdfSettings& settings) {
     QVector<int> rows;
     switch (settings.templateType) {
@@ -518,8 +464,9 @@ QVector<QRectF> pdfTemplateCells(const ImageStitchingPdfSettings& settings) {
     default:
         return {};
     }
-    const QRectF content = pdfContentMillimeters(settings);
-    const bool landscape = settings.orientation == ImageStitchingPdfOrientation::Landscape;
+    const auto page = settings.activePage();
+    const QRectF content = page.content();
+    const bool landscape = page.paperOrientation() == pdf::Orientation::Landscape;
     const QSizeF portrait = landscape ? QSizeF(content.height(), content.width()) : content.size();
     const qreal gap = settings.imageSpacingMm;
     const qreal columns = static_cast<qreal>(rows.size());
@@ -539,7 +486,7 @@ QVector<QRectF> pdfTemplateCells(const ImageStitchingPdfSettings& settings) {
             cell.translate(content.topLeft());
             if (settings.templateType == ImageStitchingPdfTemplateType::IdCard) {
                 constexpr qreal cardRatio = 85.60 / 53.98;
-                const QSizeF paper = pdfPaperMillimeters(settings);
+                const QSizeF paper = page.dimensions();
                 const qreal cardWidth =
                     std::min({qreal{0.41} * std::min(paper.width(), paper.height()), cell.width(),
                               cell.height() * cardRatio});
@@ -572,16 +519,10 @@ bool validPlacement(const ImageStitchingPdfPlacement& placement) {
             (std::isfinite(*placement.millimetersPerPixel) && *placement.millimetersPerPixel > 0));
 }
 
-bool pdfGeometryChanged(const ImageStitchingPdfSettings& previous,
-                        const ImageStitchingPdfSettings& next) {
-    return previous.templateType != next.templateType || previous.paperSize != next.paperSize ||
-           previous.orientation != next.orientation ||
-           pdfPaperMillimeters(previous) != pdfPaperMillimeters(next) ||
-           previous.marginTopMm != next.marginTopMm ||
-           previous.marginBottomMm != next.marginBottomMm ||
-           previous.marginLeftMm != next.marginLeftMm ||
-           previous.marginRightMm != next.marginRightMm ||
-           previous.imageSpacingMm != next.imageSpacingMm;
+bool templateGeometryChanged(const ImageStitchingPdfSettings& previous,
+                             const ImageStitchingPdfSettings& next) {
+    return previous.activePage().dimensions() != next.activePage().dimensions() ||
+           pdfTemplateCells(previous) != pdfTemplateCells(next);
 }
 } // namespace
 
@@ -623,22 +564,6 @@ qsizetype imageStitchingPdfPageCount(qsizetype itemCount,
 QMap<QString, QString>
 validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings) {
     QMap<QString, QString> errors;
-    const auto positiveDimension = [&](const QString& key, qreal value) {
-        if (!std::isfinite(value) || value <= 0)
-            errors.insert(key, QCoreApplication::translate("ImageStitchingDocument",
-                                                           "Enter a positive paper dimension"));
-        // PDF 1.7 permits at most 14400 default user-space units and a UserUnit of 75000.
-        // Reject unrepresentable physical paper before converting millimeters to points.
-        else if (value > maximumPdfDimensionMm)
-            errors.insert(
-                key, QCoreApplication::translate("ImageStitchingDocument",
-                                                 "The paper dimension exceeds the PDF size limit"));
-    };
-    const auto nonnegativeMargin = [&](const QString& key, qreal value) {
-        if (!std::isfinite(value) || value < 0)
-            errors.insert(key, QCoreApplication::translate("ImageStitchingDocument",
-                                                           "Enter a nonnegative page margin"));
-    };
     if (settings.stitchingMethod != ImageStitchingPdfStitchingMethod::PageBased &&
         settings.stitchingMethod != ImageStitchingPdfStitchingMethod::TemplateBased)
         errors.insert(
@@ -647,22 +572,12 @@ validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings) {
     if (imageStitchingPdfTemplateCapacity(settings.templateType) == 0)
         errors.insert(QStringLiteral("template_type"),
                       QCoreApplication::translate("ImageStitchingDocument", "Select a template"));
-    const bool templateBased =
-        settings.stitchingMethod == ImageStitchingPdfStitchingMethod::TemplateBased;
+    const bool templateBased = settings.templateBased();
     if (templateBased && (!std::isfinite(settings.imageSpacingMm) || settings.imageSpacingMm < 0))
         errors.insert(QStringLiteral("image_spacing_mm"),
                       QCoreApplication::translate("ImageStitchingDocument",
                                                   "Enter a nonnegative image spacing"));
-    if (settings.paperSize < ImageStitchingPdfPaperSize::A3 ||
-        settings.paperSize > ImageStitchingPdfPaperSize::ImageSize)
-        errors.insert(QStringLiteral("paper_size"),
-                      QCoreApplication::translate("ImageStitchingDocument", "Select a paper size"));
-    if ((settings.paperSize != ImageStitchingPdfPaperSize::ImageSize || templateBased) &&
-        settings.orientation != ImageStitchingPdfOrientation::Portrait &&
-        settings.orientation != ImageStitchingPdfOrientation::Landscape)
-        errors.insert(
-            QStringLiteral("orientation"),
-            QCoreApplication::translate("ImageStitchingDocument", "Select a paper orientation"));
+    errors.insert(pdfPageErrors(settings.activePage(), !templateBased));
     if (settings.exportMode != ImageStitchingPdfExportMode::Combined &&
         settings.exportMode != ImageStitchingPdfExportMode::PerPage)
         errors.insert(
@@ -672,34 +587,6 @@ validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings) {
         errors.insert(QStringLiteral("image_quality"),
                       QCoreApplication::translate("ImageStitchingDocument",
                                                   "Enter an image quality from 0% to 100%"));
-    if (settings.paperSize == ImageStitchingPdfPaperSize::ImageSize && !templateBased)
-        return errors;
-    if (settings.paperSize == ImageStitchingPdfPaperSize::Custom) {
-        positiveDimension(QStringLiteral("custom_width_mm"), settings.customWidthMm);
-        positiveDimension(QStringLiteral("custom_height_mm"), settings.customHeightMm);
-    }
-    nonnegativeMargin(QStringLiteral("margin_top_mm"), settings.marginTopMm);
-    nonnegativeMargin(QStringLiteral("margin_bottom_mm"), settings.marginBottomMm);
-    nonnegativeMargin(QStringLiteral("margin_left_mm"), settings.marginLeftMm);
-    nonnegativeMargin(QStringLiteral("margin_right_mm"), settings.marginRightMm);
-    const QSizeF page = pdfPaperMillimeters(settings);
-    const auto usableDimension = [&](qreal dimension, qreal before, qreal after,
-                                     const QString& beforeKey, const QString& afterKey) {
-        if (!std::isfinite(dimension) || dimension <= 0 || errors.contains(beforeKey) ||
-            errors.contains(afterKey))
-            return;
-        const qreal remaining = dimension - before - after;
-        if (std::isfinite(remaining) && remaining > 0)
-            return;
-        const QString message = QCoreApplication::translate(
-            "ImageStitchingDocument", "The margins must leave a usable content area");
-        errors.insert(beforeKey, message);
-        errors.insert(afterKey, message);
-    };
-    usableDimension(page.width(), settings.marginLeftMm, settings.marginRightMm,
-                    QStringLiteral("margin_left_mm"), QStringLiteral("margin_right_mm"));
-    usableDimension(page.height(), settings.marginTopMm, settings.marginBottomMm,
-                    QStringLiteral("margin_top_mm"), QStringLiteral("margin_bottom_mm"));
     if (templateBased && errors.isEmpty()) {
         const auto cells = pdfTemplateCells(settings);
         if (cells.isEmpty() || std::any_of(cells.cbegin(), cells.cend(), [](const QRectF& cell) {
@@ -711,53 +598,6 @@ validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings) {
                                             "The image spacing must leave usable template cells"));
     }
     return errors;
-}
-
-ImageStitchingPdfPageLayout
-calculateImageStitchingPdfPageLayout(QSize transformedPixels,
-                                     const ImageStitchingPdfSettings& settings) {
-    ImageStitchingPdfPageLayout layout;
-    layout.fieldErrors = validateImageStitchingPdfSettings(settings);
-    if (!layout.fieldErrors.isEmpty()) {
-        layout.error = QCoreApplication::translate("ImageStitchingDocument",
-                                                   "The PDF page settings are invalid");
-        return layout;
-    }
-    if (transformedPixels.isEmpty()) {
-        layout.error = preparationError();
-        return layout;
-    }
-    if (settings.paperSize == ImageStitchingPdfPaperSize::ImageSize &&
-        settings.stitchingMethod == ImageStitchingPdfStitchingMethod::PageBased) {
-        layout.pageMillimeters = QSizeF(transformedPixels) * (25.4 / 96.0);
-        if (layout.pageMillimeters.width() > maximumPdfDimensionMm ||
-            layout.pageMillimeters.height() > maximumPdfDimensionMm) {
-            layout.error = QCoreApplication::translate(
-                "ImageStitchingDocument", "The paper dimension exceeds the PDF size limit");
-            return layout;
-        }
-        layout.contentMillimeters = QRectF(QPointF(0, 0), layout.pageMillimeters);
-        layout.imageMillimeters = layout.contentMillimeters;
-        return layout;
-    }
-    layout.pageMillimeters = pdfPaperMillimeters(settings);
-    layout.contentMillimeters = {
-        settings.marginLeftMm, settings.marginTopMm,
-        layout.pageMillimeters.width() - settings.marginLeftMm - settings.marginRightMm,
-        layout.pageMillimeters.height() - settings.marginTopMm - settings.marginBottomMm};
-    const qreal scale = std::min(layout.contentMillimeters.width() / transformedPixels.width(),
-                                 layout.contentMillimeters.height() / transformedPixels.height());
-    const QSizeF fitted(transformedPixels.width() * scale, transformedPixels.height() * scale);
-    layout.imageMillimeters = {layout.contentMillimeters.left() +
-                                   (layout.contentMillimeters.width() - fitted.width()) / 2,
-                               layout.contentMillimeters.top() +
-                                   (layout.contentMillimeters.height() - fitted.height()) / 2,
-                               fitted.width(), fitted.height()};
-    if (layout.imageMillimeters.isEmpty() || !std::isfinite(fitted.width()) ||
-        !std::isfinite(fitted.height()))
-        layout.error = QCoreApplication::translate("ImageStitchingDocument",
-                                                   "The PDF page settings are invalid");
-    return layout;
 }
 
 ImageStitchingPdfComposedPage
@@ -775,7 +615,7 @@ calculateImageStitchingPdfComposedPage(const QVector<ImageStitchingItem>& items,
         return invalid();
     if (settings.stitchingMethod == ImageStitchingPdfStitchingMethod::PageBased) {
         const auto& item = items[pageIndex];
-        const auto layout = calculateImageStitchingPdfPageLayout(transformedSize(item), settings);
+        const auto layout = settings.activePage().layout(transformedSize(item));
         if (!layout.isValid())
             return invalid();
         page.pageMillimeters = layout.pageMillimeters;
@@ -783,8 +623,8 @@ calculateImageStitchingPdfComposedPage(const QVector<ImageStitchingItem>& items,
         page.cells.append({item.id, pageIndex, layout.contentMillimeters, layout.imageMillimeters});
         return page;
     }
-    page.pageMillimeters = pdfPaperMillimeters(settings);
-    page.contentMillimeters = pdfContentMillimeters(settings);
+    page.pageMillimeters = settings.activePage().dimensions();
+    page.contentMillimeters = settings.activePage().content();
     const auto cells = pdfTemplateCells(settings);
     const qsizetype first = pageIndex * cells.size();
     page.cells.reserve(cells.size());
@@ -948,6 +788,7 @@ struct ImageStitchingDocument::Impl final {
     ImageStitchingOutputType outputType = ImageStitchingOutputType::StaticImage;
     ImageStitchingPdfSettings pdfSettings;
     ImageStitchingPdfSettings lastValidPdfSettings;
+    std::optional<ImageStitchingPdfSettings> lastTemplateSettings;
     quint64 contentRevision = 0;
     quint64 selected = 0;
     quint64 nextId = 1;
@@ -1137,9 +978,13 @@ void ImageStitchingDocument::setPdfSettings(const ImageStitchingPdfSettings& set
         return;
     m_impl->pdfSettings = settings;
     if (validateImageStitchingPdfSettings(settings).isEmpty()) {
-        if (pdfGeometryChanged(m_impl->lastValidPdfSettings, settings))
-            for (auto& item : m_impl->items)
-                item.pdfPlacement = {};
+        if (settings.stitchingMethod == ImageStitchingPdfStitchingMethod::TemplateBased) {
+            if (m_impl->lastTemplateSettings &&
+                templateGeometryChanged(*m_impl->lastTemplateSettings, settings))
+                for (auto& item : m_impl->items)
+                    item.pdfPlacement = {};
+            m_impl->lastTemplateSettings = settings;
+        }
         m_impl->lastValidPdfSettings = settings;
     }
     emit changed();

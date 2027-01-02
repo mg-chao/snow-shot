@@ -54,7 +54,7 @@ ScreenshotExportTaskResult writeImage(const QImage& image, const QString& path,
                                       const ScreenshotExportCancellation& cancel) {
     auto pdf = options.pdf;
     if (options.format == ScreenshotImageFileFormat::Pdf)
-        pdf.title = QFileInfo(fileName).completeBaseName();
+        pdf = pdf.forFile(fileName);
     auto saved = ScreenshotImageFileService::write(
         image, path, options.format, pdf, [&] { return cancel.isCancellationRequested(); },
         options.encoding);

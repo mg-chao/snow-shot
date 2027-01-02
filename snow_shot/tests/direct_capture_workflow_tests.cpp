@@ -345,7 +345,8 @@ void queuedRequestsRetainTargetsAndOutputSettings() {
     request.copy.format = ScreenshotImageFileFormat::Pdf;
     request.copy.encoding.quality = 42;
     request.copy.encoding.compressionLevel = ScreenshotCompressionLevel::High;
-    request.copy.pdf.pageSize = ScreenshotPdfPageSize::LandscapeA4;
+    request.copy.pdf.page = snow_shot::pdf::PageSettings{snow_shot::pdf::PaperSize::A4,
+                                                         snow_shot::pdf::Orientation::Landscape};
     request.copy.filenameFormat = QStringLiteral("original-filename");
     f.workflow.enqueue({});
     for (int i = 0; i < 12; ++i) {
@@ -366,8 +367,9 @@ void queuedRequestsRetainTargetsAndOutputSettings() {
                     queued.copy.format == ScreenshotImageFileFormat::Pdf &&
                     queued.copy.encoding.quality == 42 &&
                     queued.copy.encoding.compressionLevel == ScreenshotCompressionLevel::High &&
-                    queued.copy.pdf.pageSize == ScreenshotPdfPageSize::LandscapeA4 &&
-                    queued.copy.pdf.quality == 100 &&
+                    queued.copy.pdf.page ==
+                        snow_shot::pdf::PageSettings{snow_shot::pdf::PaperSize::A4,
+                                                     snow_shot::pdf::Orientation::Landscape} &&
                     queued.copy.filenameFormat == QStringLiteral("original-filename"),
                 "queued target or settings changed after invocation");
         f.acquired(frame());

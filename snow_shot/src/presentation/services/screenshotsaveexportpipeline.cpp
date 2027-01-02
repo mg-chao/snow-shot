@@ -638,15 +638,14 @@ Source prepare(const ScreenshotImageRowSource& rows,
     return {std::move(retainedRows), preview, alpha};
 }
 ScreenshotSaveExportOptions normalizedOptions(ScreenshotSaveExportOptions options) {
-    options.quality = ScreenshotImageFileService::supportsQuality(options.format)
-                          ? qBound(0, options.quality, 100)
-                          : 100;
+    if (options.format == ScreenshotImageFileFormat::Pdf)
+        options.quality = screenshot_pdf::effectiveQuality(options.quality);
+    else
+        options.quality = ScreenshotImageFileService::supportsQuality(options.format)
+                              ? qBound(0, options.quality, 100)
+                              : 100;
     if (!ScreenshotImageFileService::supportsCompressionLevel(options.format))
         options.compressionLevel = ScreenshotCompressionLevel::Low;
-    if (options.format != ScreenshotImageFileFormat::Pdf) {
-        options.pdfPageSize = ScreenshotPdfPageSize::PortraitA4;
-        options.pdfTitle.clear();
-    }
     return options;
 }
 
@@ -746,7 +745,6 @@ std::shared_ptr<PreparedPixels> preparePixels(const Source& source, QSize size,
 std::shared_ptr<Encoded> render(std::shared_ptr<PreparedPixels> pixels,
                                 const ScreenshotSaveExportOptions& options,
                                 const ScreenshotExportCancellation& cancellation, QString* error,
-                                std::shared_ptr<screenshot_pdf::Payload> cachedPdf,
                                 snow_shot::storage::PreparedPngImage cachedPng) {
     if (!pixels || !pixels->rows.isValid() || pixels->size != options.size ||
         cancellation.isCancellationRequested()) {
@@ -757,13 +755,26 @@ std::shared_ptr<Encoded> render(std::shared_ptr<PreparedPixels> pixels,
         return {};
     }
     auto result = std::make_shared<Encoded>();
-    if (!result->directory.isValid()) {
-        *error = result->directory.errorString();
-        return {};
-    }
     result->options = normalizedOptions(options);
     result->pixels = std::move(pixels);
-    result->path = result->directory.filePath(
+    const auto rows = withCancellation(result->pixels->rows, cancellation);
+    if (options.format == ScreenshotImageFileFormat::Pdf) {
+        result->pdf = screenshot_pdf::prepare(rows, result->options.quality, error,
+                                              result->pixels->alphaContent ==
+                                                  snow::image::AlphaContent::opaque);
+        if (!result->pdf)
+            return {};
+        result->codecResult.roundTrip = result->options.quality == 100
+                                            ? snow::image::PixelRoundTrip::exact
+                                            : snow::image::PixelRoundTrip::codec_artifact;
+        return result;
+    }
+    result->directory.emplace(snow_shot::storage::temporaryTemplate(QStringLiteral("export")));
+    if (!result->directory->isValid()) {
+        *error = result->directory->errorString();
+        return {};
+    }
+    result->path = result->directory->filePath(
         QStringLiteral("export.") + ScreenshotImageFileService::extension(options.format));
     QFile output(result->path);
     if (!output.open(QIODevice::WriteOnly)) {
@@ -779,32 +790,6 @@ std::shared_ptr<Encoded> render(std::shared_ptr<PreparedPixels> pixels,
         result->fileBytes = output.size();
         result->codecResult.roundTrip = snow::image::PixelRoundTrip::exact;
         return cancellation.isCancellationRequested() ? nullptr : result;
-    }
-    ScreenshotImageRowSource rows = withCancellation(result->pixels->rows, cancellation);
-    if (options.format == ScreenshotImageFileFormat::Pdf) {
-        if (cachedPdf && cachedPdf->size == options.size &&
-            cachedPdf->quality == result->options.quality)
-            result->pdf = std::move(cachedPdf);
-        else
-            result->pdf = screenshot_pdf::prepare(rows, result->options.quality, error,
-                                                  result->pixels->alphaContent ==
-                                                      snow::image::AlphaContent::opaque);
-        if (!result->pdf ||
-            !screenshot_pdf::write(
-                *result->pdf, &output,
-                ScreenshotPdfOptions{options.pdfPageSize, result->options.quality, options.pdfTitle,
-                                     QDateTime::currentDateTimeUtc()},
-                error, [&cancellation] { return cancellation.isCancellationRequested(); }))
-            return {};
-        if (!output.flush()) {
-            *error = output.errorString();
-            return {};
-        }
-        result->fileBytes = output.size();
-        result->codecResult.roundTrip = result->options.quality == 100
-                                            ? snow::image::PixelRoundTrip::exact
-                                            : snow::image::PixelRoundTrip::codec_artifact;
-        return result;
     }
     snow::image::EncodeOptions encodeOptions = ScreenshotImageFileService::encodeOptions(
         result->options.format,
@@ -832,16 +817,15 @@ std::shared_ptr<Encoded> render(const Source& source, const ScreenshotSaveExport
     return pixels ? render(std::move(pixels), options, cancellation, error) : nullptr;
 }
 
-ScreenshotImageFileSaveResult write(const PreparedPixels& pixels,
-                                    const ScreenshotSaveExportOptions& options,
-                                    const Encoded* previewEncoding, const QString& path,
-                                    const ScreenshotExportCancellation& cancellation,
-                                    bool retainFile) {
+ScreenshotImageFileSaveResult
+write(const PreparedPixels& pixels, const ScreenshotSaveExportOptions& options,
+      const Encoded* previewEncoding, const QString& path, const ScreenshotPdfOptions& pdf,
+      const ScreenshotExportCancellation& cancellation, bool retainFile) {
     const auto cancelled = [&cancellation] { return cancellation.isCancellationRequested(); };
-    const ScreenshotPdfOptions pdf{options.pdfPageSize, options.quality};
-    if (previewEncoding && previewEncoding->options == options) {
+    if (previewEncoding && previewEncoding->pixels.get() == &pixels &&
+        previewEncoding->options == normalizedOptions(options)) {
         if (previewEncoding->pdf)
-            return ScreenshotImageFileService::writePdf(*previewEncoding->pdf, path, pdf, cancelled,
+            return ScreenshotImageFileService::writePdf(previewEncoding->pdf, path, pdf, cancelled,
                                                         retainFile);
         return ScreenshotImageFileService::writeEncodedFile(previewEncoding->path, path,
                                                             options.format, cancelled, retainFile);

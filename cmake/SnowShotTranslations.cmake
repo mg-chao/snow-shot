@@ -104,6 +104,7 @@ function(snow_shot_add_translations target)
             snow_shot_storage
             snow_shot_shortcuts
             snow_shot_export_files
+            snow_shot_pdf_page_editor
             snow_shot_collage_core
             snow_shot_collage
             snow_shot_image_split_core

@@ -3,6 +3,7 @@
 #define SNOW_SHOT_PRESENTATION_COLLAGEDOCUMENT_H
 
 #include "snow_shot/presentation/screenshotimagerowsource.h"
+#include "snow_shot/pdfpage.h"
 
 #include <QColor>
 #include <QImage>
@@ -29,8 +30,6 @@ enum class ImageStitchingLayoutStyle { Grid, Masonry };
 enum class ImageStitchingLayoutDirection { Vertical, Horizontal };
 enum class ImageStitchingSizing { Original, Uniform };
 enum class ImageStitchingOutputType { StaticImage, PdfDocument };
-enum class ImageStitchingPdfPaperSize { A3, A4, A5, B5, Letter, Legal, Custom, ImageSize };
-enum class ImageStitchingPdfOrientation { Portrait, Landscape };
 enum class ImageStitchingPdfExportMode { Combined, PerPage };
 enum class ImageStitchingPdfStitchingMethod { PageBased, TemplateBased };
 enum class ImageStitchingPdfTemplateType {
@@ -49,33 +48,31 @@ struct ImageStitchingPdfSettings final {
     ImageStitchingPdfStitchingMethod stitchingMethod = ImageStitchingPdfStitchingMethod::PageBased;
     ImageStitchingPdfTemplateType templateType = ImageStitchingPdfTemplateType::TwoImages;
     qreal imageSpacingMm = 5;
-    ImageStitchingPdfPaperSize paperSize = ImageStitchingPdfPaperSize::A4;
-    ImageStitchingPdfOrientation orientation = ImageStitchingPdfOrientation::Portrait;
-    qreal customWidthMm = 210;
-    qreal customHeightMm = 297;
-    qreal marginTopMm = 10;
-    qreal marginBottomMm = 10;
-    qreal marginLeftMm = 10;
-    qreal marginRightMm = 10;
+    pdf::PageSettings page{.margins = pdf::uniformMargins(10)};
+    pdf::PaperSize templatePaperSize = pdf::PaperSize::A4;
     ImageStitchingPdfExportMode exportMode = ImageStitchingPdfExportMode::Combined;
     int imageQuality = 100;
 
+    [[nodiscard]] bool templateBased() const {
+        return stitchingMethod == ImageStitchingPdfStitchingMethod::TemplateBased;
+    }
+    // The two modes remember their own paper selection and share the other page fields.
+    [[nodiscard]] pdf::PageSettings activePage() const {
+        auto result = page;
+        if (templateBased())
+            result.paperSize = templatePaperSize;
+        return result;
+    }
+    void setActivePage(pdf::PageSettings value) {
+        if (templateBased()) {
+            templatePaperSize = value.paperSize;
+            value.paperSize = page.paperSize;
+        }
+        page = value;
+    }
+
     // Treat two NaNs as the same incomplete field so UI refreshes do not emit repeatedly.
     friend bool operator==(const ImageStitchingPdfSettings&, const ImageStitchingPdfSettings&);
-};
-
-struct ImageStitchingPdfPageLayout final {
-    QSizeF pageMillimeters;
-    QRectF contentMillimeters;
-    QRectF imageMillimeters;
-    QString error;
-    QMap<QString, QString> fieldErrors;
-
-    [[nodiscard]] bool isValid() const {
-        return pageMillimeters.isValid() && !pageMillimeters.isEmpty() &&
-               !contentMillimeters.isEmpty() && !imageMillimeters.isEmpty() && error.isEmpty() &&
-               fieldErrors.isEmpty();
-    }
 };
 
 // Validation keys match ImageStitchingSettingsStore's PDF field names. Geometry is top-left based,
@@ -83,10 +80,6 @@ struct ImageStitchingPdfPageLayout final {
 // pixels at 96 DPI with no margins or paper-orientation adjustment.
 [[nodiscard]] QMap<QString, QString>
 validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings);
-[[nodiscard]] ImageStitchingPdfPageLayout
-calculateImageStitchingPdfPageLayout(QSize transformedPixels,
-                                     const ImageStitchingPdfSettings& settings);
-
 struct ImageStitchingCustomLayout final {
     ImageStitchingLayoutStyle style = ImageStitchingLayoutStyle::Grid;
     ImageStitchingLayoutDirection direction = ImageStitchingLayoutDirection::Vertical;

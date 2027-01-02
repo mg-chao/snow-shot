@@ -106,7 +106,9 @@ class SaveContent final : public ImageExportEditor {
         m_directory->browseButton()->setObjectName(QStringLiteral("saveDirectoryBrowseButton"));
         m_directory->setText(m_state.directory);
         directoryLayout->addWidget(m_directory);
-        addField("Save path", directory, "directory");
+        // Wrapped shortcut buttons need the full height calculated for the panel width.
+        addField("Save path", directory, "directory")
+            ->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         connect(m_directory, &DirectoryPathInput::browseRequested, this, [this] {
             const QString path = QFileDialog::getExistingDirectory(
                 window(), tr("Select save directory"), m_directory->text());
@@ -144,6 +146,10 @@ class SaveContent final : public ImageExportEditor {
         m_error->setObjectName(QStringLiteral("saveErrorLabel"));
         m_error->setWordWrap(true);
         m_form->addField({}, m_error)->setNoStyle(true);
+        // AdForm rebuilds its layout when adding fields. Put any spare height after the
+        // last row without limiting wrapped fields to their single-line size hints.
+        if (auto* layout = qobject_cast<QVBoxLayout*>(m_form->layout()))
+            layout->addStretch();
         m_error->hide();
         connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
                 this, [this] { showError(m_error->text()); });
@@ -302,10 +308,12 @@ class SaveContent final : public ImageExportEditor {
             ->setWarningMessages(existingFile
                                      ? QStringList{tr("A file with this name already exists")}
                                      : QStringList{});
-        m_width->setStatus(imageError.isEmpty() ? AdInputNumber::Status::None
-                                                : AdInputNumber::Status::Error);
-        m_height->setStatus(imageError.isEmpty() ? AdInputNumber::Status::None
-                                                 : AdInputNumber::Status::Error);
+        const bool pixelsValid = imageError.isEmpty() || (m_state.output.format == Format::Pdf &&
+                                                          !m_state.pdfPage.isValid());
+        m_width->setStatus(pixelsValid ? AdInputNumber::Status::None
+                                       : AdInputNumber::Status::Error);
+        m_height->setStatus(pixelsValid ? AdInputNumber::Status::None
+                                        : AdInputNumber::Status::Error);
         m_modal->acceptButton()->setEnabled(m_phase == Phase::Editing && m_source.rows.isValid() &&
                                             error.isEmpty());
     }
@@ -580,8 +588,9 @@ class SaveContent final : public ImageExportEditor {
         m_saveJob = ScreenshotExportCoordinator::shared().submit(
             this, ScreenshotExportCoordinator::Priority::Foreground,
             [encoded, source = encoded ? pipeline::Source{} : m_source, options, output,
-             retainFile = m_retainFile, keepPixels = m_showSaveResult && !m_fileOnly](
-                const ScreenshotExportCancellation& cancellation) {
+             pdf = ScreenshotPdfOptions{m_state.pdfPage}, retainFile = m_retainFile,
+             keepPixels = m_showSaveResult &&
+                          !m_fileOnly](const ScreenshotExportCancellation& cancellation) {
                 ScreenshotExportTaskResult result;
                 auto pixels = encoded ? encoded->pixels
                                       : pipeline::preparePixels(source, options.size, cancellation,
@@ -590,7 +599,7 @@ class SaveContent final : public ImageExportEditor {
                     result.failureStage = ScreenshotExportFailureStage::Render;
                     return result;
                 }
-                auto saved = pipeline::write(*pixels, options, encoded.get(), output->path,
+                auto saved = pipeline::write(*pixels, options, encoded.get(), output->path, pdf,
                                              cancellation, retainFile);
                 if (!saved.succeeded())
                     result.failureStage = ScreenshotExportFailureStage::File;
@@ -709,7 +718,7 @@ ScreenshotSaveDialogState::initial(QSize size, const QDateTime& timestamp,
             {}, settings.imageSaveDirectory(), timestamp, names);
     result.filename = ScreenshotImageFileService::suggestedBaseName(
         settings.manualSaveFilenameFormat(), timestamp, names);
-    result.output.pdfPageSize = screenshot_pdf::pageSizeForKey(settings.pdfPageSize());
+    result.pdfPage = settings.pdfPage();
     result.sourceSize = size;
     result.output.size = size;
     result.output.format =
@@ -758,6 +767,9 @@ QString ScreenshotSaveDialogState::validationError() const {
     return imageValidationError();
 }
 QString ScreenshotSaveDialogState::imageValidationError() const {
+    if (output.format == ScreenshotImageFileFormat::Pdf && !pdfPage.isValid())
+        return QCoreApplication::translate("ScreenshotSaveAsFileDialog",
+                                           "Check the PDF page dimensions and margins");
     return pipeline::preflight(sourceSize, output)
                ? QString{}
                : ScreenshotImageFileService::unsupportedSizeError();

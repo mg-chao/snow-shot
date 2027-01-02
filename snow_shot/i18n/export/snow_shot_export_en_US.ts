@@ -96,6 +96,105 @@
         </message>
     </context>
     <context>
+        <name>PdfPageEditor</name>
+        <message>
+            <source>A3</source>
+            <translation>A3</translation>
+        </message>
+        <message>
+            <source>A4</source>
+            <translation>A4</translation>
+        </message>
+        <message>
+            <source>A5</source>
+            <translation>A5</translation>
+        </message>
+        <message>
+            <source>B5</source>
+            <translation>B5</translation>
+        </message>
+        <message>
+            <source>Custom</source>
+            <translation>Custom</translation>
+        </message>
+        <message>
+            <source>Custom paper height</source>
+            <translation>Custom paper height</translation>
+        </message>
+        <message>
+            <source>Custom paper width</source>
+            <translation>Custom paper width</translation>
+        </message>
+        <message>
+            <source>Enter a nonnegative page margin</source>
+            <translation>Enter a nonnegative page margin</translation>
+        </message>
+        <message>
+            <source>Enter a positive paper dimension</source>
+            <translation>Enter a positive paper dimension</translation>
+        </message>
+        <message>
+            <source>Height</source>
+            <translation>Height</translation>
+        </message>
+        <message>
+            <source>Image size</source>
+            <translation>Image size</translation>
+        </message>
+        <message>
+            <source>Landscape</source>
+            <translation>Landscape</translation>
+        </message>
+        <message>
+            <source>Legal</source>
+            <translation>Legal</translation>
+        </message>
+        <message>
+            <source>Letter</source>
+            <translation>Letter</translation>
+        </message>
+        <message>
+            <source>Page margin</source>
+            <translation>Page margin</translation>
+        </message>
+        <message>
+            <source>Paper orientation</source>
+            <translation>Paper orientation</translation>
+        </message>
+        <message>
+            <source>Paper size</source>
+            <translation>Paper size</translation>
+        </message>
+        <message>
+            <source>Portrait</source>
+            <translation>Portrait</translation>
+        </message>
+        <message>
+            <source>Select a paper orientation</source>
+            <translation>Select a paper orientation</translation>
+        </message>
+        <message>
+            <source>Select a paper size</source>
+            <translation>Select a paper size</translation>
+        </message>
+        <message>
+            <source>The margins must leave a usable content area</source>
+            <translation>The margins must leave a usable content area</translation>
+        </message>
+        <message>
+            <source>The paper dimension exceeds the PDF size limit</source>
+            <translation>The paper dimension exceeds the PDF size limit</translation>
+        </message>
+        <message>
+            <source>Width</source>
+            <translation>Width</translation>
+        </message>
+        <message>
+            <source>mm</source>
+            <translation>mm</translation>
+        </message>
+    </context>
+    <context>
         <name>ScreenshotAirDropService</name>
         <message>
             <source>AirDrop is unavailable on this Mac</source>
@@ -494,6 +593,10 @@
             <translation>Cancel</translation>
         </message>
         <message>
+            <source>Check the PDF page dimensions and margins</source>
+            <translation>Check the PDF page dimensions and margins</translation>
+        </message>
+        <message>
             <source>Compression level</source>
             <translation>Compression level</translation>
         </message>
@@ -544,6 +647,10 @@
         <message>
             <source>Image format</source>
             <translation>Image format</translation>
+        </message>
+        <message>
+            <source>Image size</source>
+            <translation>Image size</translation>
         </message>
         <message>
             <source>JPEG</source>
@@ -737,12 +844,24 @@
     <context>
         <name>ScreenshotSavePreviewCanvas</name>
         <message>
+            <source>Compare with original</source>
+            <translation>Compare with original</translation>
+        </message>
+        <message>
             <source>Export comparison preview</source>
             <translation>Export comparison preview</translation>
         </message>
         <message>
             <source>Fit image to window</source>
             <translation>Fit image to window</translation>
+        </message>
+        <message>
+            <source>Fit page to window</source>
+            <translation>Fit page to window</translation>
+        </message>
+        <message>
+            <source>PDF page preview</source>
+            <translation>PDF page preview</translation>
         </message>
         <message>
             <source>View at actual size (100%)</source>

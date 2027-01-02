@@ -2,12 +2,12 @@
 #include "snow_shot/presentation/components/collagepdfsettingswidget.h"
 
 #include "snow_shot/presentation/collagedocument.h"
+#include "snow_shot/presentation/components/pdfpageeditor.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/form.h"
 #include "widgets/input.h"
 #include "widgets/segmented.h"
-#include "widgets/select.h"
 #include "widgets/slider.h"
 
 #include <QCoreApplication>
@@ -20,7 +20,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 
 namespace snow_shot::presentation::components {
 namespace {
@@ -29,7 +28,6 @@ using adqt::widgets::AdForm;
 using adqt::widgets::AdFormItem;
 using adqt::widgets::AdLineEdit;
 using adqt::widgets::AdSegmented;
-using adqt::widgets::AdSelect;
 using adqt::widgets::AdSlider;
 
 QString text(const char* source) {
@@ -51,48 +49,11 @@ QString text(const char* source) {
     QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Eight images"),
     QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Nine images"),
     QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Image spacing"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Paper size"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Paper orientation"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Custom paper"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Page margin"),
     QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Export mode"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "A3"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "A4"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "A5"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "B5"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Letter"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Legal"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Custom"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Image size"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Portrait"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Landscape"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Width"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Height"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Custom paper width"),
-    QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Custom paper height"),
     QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Combined export"),
     QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "Per-page export"),
     QT_TRANSLATE_NOOP("ImageStitchingPdfSettingsWidget", "mm"),
 };
-
-struct NumberField final {
-    const char* key;
-    const char* name;
-    const char* label;
-    const char* accessibleName;
-    double ImageStitchingPdfSettings::* member;
-    AdFormItem* field = nullptr;
-    AdLineEdit* input = nullptr;
-};
-
-double inputValue(const AdLineEdit* input) {
-    bool ok = false;
-    const QString entered = input->text().trimmed();
-    double value = input->locale().toDouble(entered, &ok);
-    if (!ok)
-        value = QLocale::c().toDouble(entered, &ok);
-    return ok && std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
-}
 
 class TemplateButton final : public AdButton {
   public:
@@ -215,26 +176,12 @@ struct ImageStitchingPdfSettingsWidget::Impl final {
     AdFormItem* templateField;
     std::array<TemplateButton*, 9> templates{};
     AdFormItem* spacingField;
-    QGridLayout* spacingLayout;
-    AdSelect* paper;
-    AdSegmented* orientation;
+    AdLineEdit* spacing;
+    PdfPageEditor* page;
     AdSegmented* exportMode;
     AdSlider* imageQuality;
-    AdFormItem* paperField;
-    AdFormItem* orientationField;
-    AdFormItem* customField;
     AdFormItem* exportField;
     AdFormItem* imageQualityField;
-    std::array<NumberField, 4> numbers{{
-        {"custom_width_mm", "collagePdfCustomWidth", "Width", "Custom paper width",
-         &ImageStitchingPdfSettings::customWidthMm},
-        {"custom_height_mm", "collagePdfCustomHeight", "Height", "Custom paper height",
-         &ImageStitchingPdfSettings::customHeightMm},
-        {"margin_mm", "collagePdfMargin", "Page margin", "Page margin",
-         &ImageStitchingPdfSettings::marginTopMm},
-        {"image_spacing_mm", "collagePdfImageSpacing", "Image spacing", "Image spacing",
-         &ImageStitchingPdfSettings::imageSpacingMm},
-    }};
     bool syncing = false;
 
     void edit(const QString& field, const std::function<void(ImageStitchingPdfSettings&)>& change) {
@@ -256,19 +203,13 @@ struct ImageStitchingPdfSettingsWidget::Impl final {
         for (std::size_t index = 0; index < templates.size(); ++index)
             templates[index]->setSelected(
                 static_cast<int>(settings.templateType) == static_cast<int>(index),
-                settings.orientation == ImageStitchingPdfOrientation::Landscape);
-        paper->setCurrentValue(static_cast<int>(settings.paperSize));
-        orientation->setCurrentValue(static_cast<int>(settings.orientation));
+                settings.activePage().paperOrientation() == pdf::Orientation::Landscape);
+        page->setPage(settings.activePage(), !templateBased);
         exportMode->setCurrentValue(static_cast<int>(settings.exportMode));
         if (imageQuality->value() != settings.imageQuality)
             imageQuality->setValue(settings.imageQuality);
-        customField->setItemHidden(settings.paperSize != ImageStitchingPdfPaperSize::Custom);
-        const bool imageSize =
-            settings.paperSize == ImageStitchingPdfPaperSize::ImageSize && !templateBased;
-        orientationField->setItemHidden(imageSize);
-        spacingField->setItemHidden(imageSize);
-        numbers[3].field->setItemHidden(!templateBased);
-        spacingLayout->setColumnStretch(1, templateBased ? 1 : 0);
+        spacingField->setItemHidden(!templateBased);
+        PdfPageEditor::setMillimeters(spacing, settings.imageSpacingMm);
         const auto errors = validateImageStitchingPdfSettings(settings);
         const auto showError = [&errors](AdFormItem* field, const QString& key) {
             const auto error = errors.value(key);
@@ -276,42 +217,14 @@ struct ImageStitchingPdfSettingsWidget::Impl final {
                                                      : AdFormItem::ValidateStatus::Error);
             field->setHelpText(error);
         };
-        showError(paperField, QStringLiteral("paper_size"));
         showError(methodField, QStringLiteral("stitching_method"));
         showError(templateField, QStringLiteral("template_type"));
-        showError(orientationField, QStringLiteral("orientation"));
         showError(exportField, QStringLiteral("export_mode"));
         showError(imageQualityField, QStringLiteral("image_quality"));
-        paper->setStatus(errors.contains(QStringLiteral("paper_size")) ? AdSelect::Status::Error
-                                                                       : AdSelect::Status::None);
-        for (auto& number : numbers) {
-            const QSignalBlocker blocker(number.input);
-            const double value = settings.*number.member;
-            const double entered = inputValue(number.input);
-            // Preserve exact user text, including an empty or incomplete numeric draft.
-            if (std::isfinite(value) && (!std::isfinite(entered) || entered != value))
-                number.input->setText(number.input->locale().toString(value, 'g', 12));
-            else if (!std::isfinite(value) && std::isfinite(entered))
-                number.input->clear();
-            QString error = errors.value(QString::fromLatin1(number.key));
-            if (number.member == &ImageStitchingPdfSettings::marginTopMm) {
-                number.field->setItemHidden(imageSize);
-                QStringList marginErrors;
-                for (const auto* key :
-                     {"margin_top_mm", "margin_bottom_mm", "margin_left_mm", "margin_right_mm"}) {
-                    const auto message = errors.value(QString::fromLatin1(key));
-                    if (!message.isEmpty() && !marginErrors.contains(message))
-                        marginErrors.append(message);
-                }
-                error = marginErrors.join(QLatin1Char('\n'));
-            }
-            number.input->setStatus(error.isEmpty() ? AdLineEdit::Status::None
-                                                    : AdLineEdit::Status::Error);
-            number.field->setValidateStatus(error.isEmpty() ? AdFormItem::ValidateStatus::None
-                                                            : AdFormItem::ValidateStatus::Error);
-            number.field->setHelpText(error);
-            number.input->setAccessibleDescription(error);
-        }
+        showError(spacingField, QStringLiteral("image_spacing_mm"));
+        const auto error = errors.value(QStringLiteral("image_spacing_mm"));
+        spacing->setStatus(error.isEmpty() ? AdLineEdit::Status::None : AdLineEdit::Status::Error);
+        spacing->setAccessibleDescription(error);
         syncing = false;
     }
 };
@@ -329,7 +242,7 @@ ImageStitchingPdfSettingsWidget::ImageStitchingPdfSettingsWidget(ImageStitchingD
     d.form->setFormLayout(AdForm::FormLayout::Vertical);
     d.form->setRequiredMark(AdForm::RequiredMark::Hidden);
     d.form->setColon(false);
-    layout->addWidget(d.form);
+    layout->addWidget(d.form, 0, Qt::AlignTop);
     d.method = new AdSegmented(d.form);
     d.method->setObjectName(QStringLiteral("collagePdfStitchingMethod"));
     d.method->setDistribution(AdSegmented::Distribution::Fill);
@@ -361,83 +274,21 @@ ImageStitchingPdfSettingsWidget::ImageStitchingPdfSettingsWidget(ImageStitchingD
     }
     d.templateField = d.form->addField({}, templateButtons, QStringLiteral("template_type"));
     d.templateField->setValidateOnChange(false);
-    d.paper = new AdSelect(d.form);
-    d.paper->setObjectName(QStringLiteral("collagePdfPaperSize"));
-    d.paperField = d.form->addField({}, d.paper, QStringLiteral("paper_size"));
-    d.paperField->setValidateOnChange(false);
-    const auto segmented = [&d](const char* name) {
-        auto* control = new AdSegmented(d.form);
-        control->setObjectName(QString::fromLatin1(name));
-        control->setDistribution(AdSegmented::Distribution::Fill);
-        control->addOption({}, 0);
-        control->addOption({}, 1);
-        return control;
-    };
-    d.orientation = segmented("collagePdfOrientation");
-    d.orientationField = d.form->addField({}, d.orientation, QStringLiteral("orientation"));
-    d.orientationField->setValidateOnChange(false);
-    const auto input = [&d](std::size_t index, QWidget* parent) {
-        auto& number = d.numbers[index];
-        number.input = new AdLineEdit(parent);
-        number.input->setObjectName(QString::fromLatin1(number.name));
-        number.input->setInputMethodHints(Qt::ImhFormattedNumbersOnly);
-        QObject::connect(
-            number.input, &QLineEdit::textChanged, d.owner, [&d, index](const QString&) {
-                auto& edited = d.numbers[index];
-                const double value = inputValue(edited.input);
-                d.edit(QString::fromLatin1(edited.key),
-                       [&edited, value](ImageStitchingPdfSettings& settings) {
-                           settings.*edited.member = value;
-                           if (edited.member == &ImageStitchingPdfSettings::marginTopMm) {
-                               settings.marginBottomMm = value;
-                               settings.marginLeftMm = value;
-                               settings.marginRightMm = value;
-                           }
-                       });
-            });
-        return number.input;
-    };
-    const auto customPaper = [&d, &input] {
-        auto* content = new QWidget(d.form);
-        content->setObjectName(QStringLiteral("collagePdfCustomPaper"));
-        auto* grid = new QGridLayout(content);
-        grid->setContentsMargins(0, 0, 0, 0);
-        grid->setHorizontalSpacing(12);
-        grid->setVerticalSpacing(0);
-        for (int index = 0; index < 2; ++index) {
-            auto& number = d.numbers[static_cast<std::size_t>(index)];
-            number.field = new AdFormItem(content);
-            number.field->setItemLayout(AdFormItem::ItemLayout::Vertical);
-            number.field->setValidateOnChange(false);
-            number.field->setControlWidget(input(static_cast<std::size_t>(index), number.field));
-            grid->addWidget(number.field, 0, index);
-        }
-        grid->setColumnStretch(0, 1);
-        grid->setColumnStretch(1, 1);
-        return content;
-    };
-    d.customField = d.form->addField({}, customPaper(), QStringLiteral("custom"));
-    // The dimension fields already include the row's bottom margin.
-    d.customField->setBottomMargin(0);
-    auto* spacing = new QWidget(d.form);
-    spacing->setObjectName(QStringLiteral("collagePdfPageSpacing"));
-    auto* spacingGrid = new QGridLayout(spacing);
-    d.spacingLayout = spacingGrid;
-    spacingGrid->setContentsMargins(0, 0, 0, 0);
-    spacingGrid->setHorizontalSpacing(12);
-    spacingGrid->setVerticalSpacing(0);
-    for (std::size_t index = 2; index < d.numbers.size(); ++index) {
-        auto& number = d.numbers[index];
-        number.field = new AdFormItem(spacing);
-        number.field->setItemLayout(AdFormItem::ItemLayout::Vertical);
-        number.field->setValidateOnChange(false);
-        number.field->setControlWidget(input(index, number.field));
-        spacingGrid->addWidget(number.field, 0, static_cast<int>(index - 2));
-        spacingGrid->setColumnStretch(static_cast<int>(index - 2), 1);
-    }
-    d.spacingField = d.form->addField({}, spacing, QStringLiteral("page_spacing"));
-    d.spacingField->setNoStyle(true);
-    d.exportMode = segmented("collagePdfExportMode");
+    d.page = new PdfPageEditor(d.form);
+    d.form->addField({}, d.page, QStringLiteral("pdf-page"))->setNoStyle(true);
+    d.spacingField = new AdFormItem(d.page);
+    d.spacingField->setItemLayout(AdFormItem::ItemLayout::Vertical);
+    d.spacingField->setValidateOnChange(false);
+    d.spacing = new AdLineEdit(d.spacingField);
+    d.spacing->setObjectName(QStringLiteral("collagePdfImageSpacing"));
+    d.spacing->setInputMethodHints(Qt::ImhFormattedNumbersOnly);
+    d.spacingField->setControlWidget(d.spacing);
+    d.page->addMarginRowField(d.spacingField);
+    d.exportMode = new AdSegmented(d.form);
+    d.exportMode->setObjectName(QStringLiteral("collagePdfExportMode"));
+    d.exportMode->setDistribution(AdSegmented::Distribution::Fill);
+    d.exportMode->addOption({}, 0);
+    d.exportMode->addOption({}, 1);
     d.exportField = d.form->addField({}, d.exportMode, QStringLiteral("export_mode"));
     d.exportField->setValidateOnChange(false);
     d.imageQuality = new AdSlider(d.form);
@@ -454,14 +305,16 @@ ImageStitchingPdfSettingsWidget::ImageStitchingPdfSettingsWidget(ImageStitchingD
                              static_cast<ImageStitchingPdfStitchingMethod>(value.toInt());
                      });
     });
-    connect(d.paper, &AdSelect::currentValueChanged, this, [this](const QVariant& value) {
-        m_impl->edit(QStringLiteral("paper_size"), [&value](ImageStitchingPdfSettings& settings) {
-            settings.paperSize = static_cast<ImageStitchingPdfPaperSize>(value.toInt());
-        });
+    connect(d.page, &PdfPageEditor::pageEdited, this, [&d](const QString& field) {
+        const bool templatePaper =
+            field == u"paper_size" && d.document->pdfSettings().templateBased();
+        d.edit(
+            templatePaper ? QStringLiteral("template_paper_size") : field,
+            [&d](ImageStitchingPdfSettings& settings) { settings.setActivePage(d.page->page()); });
     });
-    connect(d.orientation, &AdSegmented::currentValueChanged, this, [this](const QVariant& value) {
-        m_impl->edit(QStringLiteral("orientation"), [&value](ImageStitchingPdfSettings& settings) {
-            settings.orientation = static_cast<ImageStitchingPdfOrientation>(value.toInt());
+    connect(d.spacing, &QLineEdit::textChanged, this, [&d] {
+        d.edit(QStringLiteral("image_spacing_mm"), [&d](ImageStitchingPdfSettings& settings) {
+            settings.imageSpacingMm = PdfPageEditor::readMillimeters(d.spacing);
         });
     });
     connect(d.exportMode, &AdSegmented::currentValueChanged, this, [this](const QVariant& value) {
@@ -495,19 +348,9 @@ void ImageStitchingPdfSettingsWidget::retranslateUi() {
         d.templates[index]->setToolTip(text(templates[index]));
         d.templates[index]->setAccessibleName(text(templates[index]));
     }
-    constexpr std::array<const char*, 8> papers{"A3",     "A4",    "A5",     "B5",
-                                                "Letter", "Legal", "Custom", "Image size"};
-    QVector<AdSelect::Option> options;
-    for (std::size_t index = 0; index < papers.size(); ++index)
-        options.append({static_cast<int>(index), text(papers[index])});
-    d.paper->setOptions(options);
-    d.paperField->setLabel(text("Paper size"));
-    d.paper->setAccessibleName(text("Paper size"));
-    d.orientationField->setLabel(text("Paper orientation"));
-    d.orientation->setAccessibleName(text("Paper orientation"));
-    d.orientation->setOptionLabel(0, text("Portrait"));
-    d.orientation->setOptionLabel(1, text("Landscape"));
-    d.customField->setLabel(text("Custom paper"));
+    d.spacingField->setLabel(text("Image spacing"));
+    d.spacing->setAccessibleName(text("Image spacing"));
+    d.spacing->setSuffixText(text("mm"));
     d.exportField->setLabel(text("Export mode"));
     d.exportMode->setAccessibleName(text("Export mode"));
     d.exportMode->setOptionLabel(0, text("Combined export"));
@@ -521,11 +364,6 @@ void ImageStitchingPdfSettingsWidget::retranslateUi() {
     maximumMark.label = QCoreApplication::translate("ScreenshotSaveAsFileDialog", "Lossless");
     d.imageQuality->setMarks(
         {{d.imageQuality->minimum(), minimumMark}, {d.imageQuality->maximum(), maximumMark}});
-    for (auto& number : d.numbers) {
-        number.field->setLabel(text(number.label));
-        number.input->setAccessibleName(text(number.accessibleName));
-        number.input->setSuffixText(text("mm"));
-    }
     d.syncing = false;
     d.refresh();
 }

@@ -281,8 +281,7 @@ void solidCellBordersAtEveryDpi() {
             for (const qreal spacing : {qreal{0}, qreal{5}}) {
                 auto settings = document.pdfSettings();
                 settings.imageSpacingMm = spacing;
-                settings.marginLeftMm = settings.marginTopMm = spacing == 0 ? 0 : 10;
-                settings.marginRightMm = settings.marginBottomMm = spacing == 0 ? 0 : 10;
+                settings.page.margins = snow_shot::pdf::uniformMargins(spacing == 0 ? 0 : 10);
                 document.setPdfSettings(settings);
                 for (const auto& item : document.items())
                     setManualCoverPlacement(document, item.id);
@@ -678,10 +677,10 @@ void automaticContainmentAcrossTemplatesAndLayoutChanges() {
         ImageStitchingPdfTemplateType::NineImages};
     for (const auto type : types) {
         for (const auto orientation :
-             {ImageStitchingPdfOrientation::Portrait, ImageStitchingPdfOrientation::Landscape}) {
+             {snow_shot::pdf::Orientation::Portrait, snow_shot::pdf::Orientation::Landscape}) {
             auto settings = document.pdfSettings();
             settings.templateType = type;
-            settings.orientation = orientation;
+            settings.page.orientation = orientation;
             document.setPdfSettings(settings);
             checkEveryPage();
         }
@@ -690,17 +689,16 @@ void automaticContainmentAcrossTemplatesAndLayoutChanges() {
     const auto first = document.selectedId();
     const std::array<std::function<void(ImageStitchingPdfSettings&)>, 8> changes{
         [](auto& settings) { settings.templateType = ImageStitchingPdfTemplateType::FourImages; },
-        [](auto& settings) { settings.paperSize = ImageStitchingPdfPaperSize::A5; },
-        [](auto& settings) { settings.orientation = ImageStitchingPdfOrientation::Portrait; },
-        [](auto& settings) { settings.marginLeftMm += 3; },
+        [](auto& settings) { settings.templatePaperSize = snow_shot::pdf::PaperSize::A5; },
+        [](auto& settings) { settings.page.orientation = snow_shot::pdf::Orientation::Portrait; },
+        [](auto& settings) { settings.page.margins.setLeft(settings.page.margins.left() + 3); },
         [](auto& settings) { settings.imageSpacingMm += 2; },
-        [](auto& settings) { settings.paperSize = ImageStitchingPdfPaperSize::ImageSize; },
+        [](auto& settings) { settings.templatePaperSize = snow_shot::pdf::PaperSize::A4; },
         [](auto& settings) {
-            settings.paperSize = ImageStitchingPdfPaperSize::Custom;
-            settings.customWidthMm = 240;
-            settings.customHeightMm = 320;
+            settings.templatePaperSize = snow_shot::pdf::PaperSize::Custom;
+            settings.page.customMillimeters = {240, 320};
         },
-        [](auto& settings) { settings.customWidthMm += 20; },
+        [](auto& settings) { settings.page.customMillimeters.rwidth() += 20; },
     };
     for (const auto& change : changes) {
         document.select(first);
@@ -877,7 +875,7 @@ void actionsLanguageAndVisualFixtures() {
     saveFixture(widget, "portrait-five.png");
     auto settings = document.pdfSettings();
     settings.templateType = ImageStitchingPdfTemplateType::IdCard;
-    settings.orientation = ImageStitchingPdfOrientation::Landscape;
+    settings.page.orientation = snow_shot::pdf::Orientation::Landscape;
     document.setPdfSettings(settings);
     pump();
     saveFixture(widget, "landscape-id.png");
@@ -969,7 +967,7 @@ void fullEditorVisualFixtures() {
     ImageStitchingDocument document;
     configure(document, ImageStitchingPdfTemplateType::FiveImages);
     auto settings = document.pdfSettings();
-    settings.paperSize = ImageStitchingPdfPaperSize::ImageSize;
+    settings.page.paperSize = snow_shot::pdf::PaperSize::ImageSize;
     document.setPdfSettings(settings);
     for (int index = 0; index < 7; ++index)
         document.append(image({700 + index * 30, 450}, QColor::fromHsv(index * 45, 140, 210)),
@@ -998,8 +996,8 @@ void invalidDraftKeepsTheLastValidPreviewMethod() {
     require(editor.pdfGrid()->isVisible() && !editor.pdfTemplateWidget()->isVisible(),
             "valid page-based settings must show the existing page grid");
     auto draft = document.pdfSettings();
-    draft.paperSize = ImageStitchingPdfPaperSize::Custom;
-    draft.customWidthMm = 0;
+    draft.page.paperSize = draft.templatePaperSize = snow_shot::pdf::PaperSize::Custom;
+    draft.page.customMillimeters.setWidth(0);
     document.setPdfSettings(draft);
     draft.stitchingMethod = ImageStitchingPdfStitchingMethod::TemplateBased;
     document.setPdfSettings(draft);
@@ -1007,14 +1005,14 @@ void invalidDraftKeepsTheLastValidPreviewMethod() {
     require(!validateImageStitchingPdfSettings(document.pdfSettings()).isEmpty() &&
                 editor.pdfGrid()->isVisible() && !editor.pdfTemplateWidget()->isVisible(),
             "an invalid raw template draft must keep the last valid page-based preview visible");
-    draft.customWidthMm = 210;
+    draft.page.customMillimeters.setWidth(210);
     document.setPdfSettings(draft);
     pump();
     require(
         !editor.pdfGrid()->isVisible() && editor.pdfTemplateWidget()->isVisible() &&
             editor.pdfTemplateWidget()->canvas()->pageIndex() == 1,
         "repairing the draft must switch to template composition and follow the selected input");
-    draft.marginTopMm = 999;
+    draft.page.margins.setTop(999);
     document.setPdfSettings(draft);
     draft.stitchingMethod = ImageStitchingPdfStitchingMethod::PageBased;
     document.setPdfSettings(draft);
@@ -1024,7 +1022,7 @@ void invalidDraftKeepsTheLastValidPreviewMethod() {
                 editor.pdfTemplateWidget()->canvas()->pageIndex() == 1,
             "an invalid raw page-based draft must preserve the last valid template preview and "
             "pagination");
-    draft.marginTopMm = 10;
+    draft.page.margins.setTop(10);
     document.setPdfSettings(draft);
     pump();
     require(editor.pdfGrid()->isVisible() && !editor.pdfTemplateWidget()->isVisible(),

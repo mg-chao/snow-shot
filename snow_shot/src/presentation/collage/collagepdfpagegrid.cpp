@@ -227,7 +227,7 @@ class MemoryImageLoader final : public adqt::widgets::AdImageLoader {
         const auto& item = entry.value();
         if (source.scheme() != QStringLiteral("collage-pdf-thumbnail"))
             return new MemoryImageReply(item.image, item.resourceOwner, parent);
-        const auto layout = calculateImageStitchingPdfPageLayout(transformedSize(item), m_settings);
+        const auto layout = m_settings.activePage().layout(transformedSize(item));
         if (!layout.isValid())
             return new MemoryImageReply({}, {}, parent);
         QSize requested =
@@ -416,7 +416,7 @@ class PdfPageCard final : public QWidget {
         m_pageRevision = pageRevision;
         m_ordinal = row + 1;
         m_label = imageName(item.label);
-        m_pageLayout = calculateImageStitchingPdfPageLayout(transformedSize(item), settings);
+        m_pageLayout = settings.activePage().layout(transformedSize(item));
         setObjectName(QStringLiteral("collagePdfPage_%1").arg(m_id));
         setProperty("collageItemId", QVariant::fromValue(m_id));
         setProperty("pageNumber", m_ordinal);
@@ -596,7 +596,7 @@ class PdfPageCard final : public QWidget {
     quint64 m_pageRevision = 0;
     int m_ordinal = 1;
     QString m_label;
-    ImageStitchingPdfPageLayout m_pageLayout;
+    pdf::PageLayout m_pageLayout;
     QRectF m_paper;
     QRectF m_content;
     QPointF m_press;
@@ -752,8 +752,8 @@ struct ImageStitchingPdfPageGrid::Impl {
         const int anchorOffset = previousTop - cardRect(anchorIndex).top();
         const auto nextSettings = document->lastValidPdfSettings();
         if (settings != nextSettings) {
-            const auto previousPage = calculateImageStitchingPdfPageLayout(QSize(1, 1), settings);
-            const auto nextPage = calculateImageStitchingPdfPageLayout(QSize(1, 1), nextSettings);
+            const auto previousPage = settings.activePage().layout(QSize(1, 1));
+            const auto nextPage = nextSettings.activePage().layout(QSize(1, 1));
             if (previousPage.pageMillimeters != nextPage.pageMillimeters ||
                 previousPage.contentMillimeters != nextPage.contentMillimeters)
                 ++pageRevision;

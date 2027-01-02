@@ -11,13 +11,12 @@
 class QWidget;
 class ScreenshotExportArtifact;
 
+// Only settings that affect encoded pixels or their compression belong in the render key.
 struct ScreenshotSaveExportOptions {
     QSize size;
     ScreenshotImageFileFormat format = ScreenshotImageFileFormat::Png;
     int quality = 100;
     ScreenshotCompressionLevel compressionLevel = ScreenshotCompressionLevel::Medium;
-    ScreenshotPdfPageSize pdfPageSize = ScreenshotPdfPageSize::PortraitA4;
-    QString pdfTitle{};
     friend bool operator==(const ScreenshotSaveExportOptions&,
                            const ScreenshotSaveExportOptions&) = default;
 };
@@ -28,6 +27,7 @@ struct ScreenshotSaveDialogState {
     QString filename;
     QSize sourceSize;
     ScreenshotSaveExportOptions output;
+    snow_shot::pdf::PageSettings pdfPage{};
     bool lockAspectRatio = true;
     [[nodiscard]] static ScreenshotSaveDialogState
     initial(QSize sourceSize, const QDateTime& timestamp = QDateTime::currentDateTime(),

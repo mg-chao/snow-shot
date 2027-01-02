@@ -9,6 +9,7 @@
 #include <QWidget>
 
 class ScreenshotSavePreviewCanvas;
+class PdfPageEditor;
 class QLabel;
 class AspectRatioLockButton;
 class QStackedWidget;
@@ -95,6 +96,8 @@ class ImageExportEditor : public QWidget {
     quint64 m_decodeSerial = 0;
     std::optional<quint64> m_renderGeneration;
     adqt::widgets::AdSelect* m_format = nullptr;
+    PdfPageEditor* m_pdfPage = nullptr;
+    adqt::widgets::AdFormItem* m_pdfItem = nullptr;
     QLabel* m_sizeLabel = nullptr;
     QLabel* m_previewDisabled = nullptr;
     adqt::widgets::AdSegmented* m_sizeUnit = nullptr;

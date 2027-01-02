@@ -1,3 +1,4 @@
+#include "snow_shot/pdfpage.h"
 #include "export_dialog_test_support.h"
 #include "image_form_scroll_test_support.h"
 #include "physical_key_test_support.h"
@@ -36,6 +37,8 @@
 #include "macos_native_input.h"
 #endif
 
+#include <QAbstractAnimation>
+#include <QAbstractButton>
 #include <QApplication>
 #include <QColorSpace>
 #include <QCursor>
@@ -206,6 +209,18 @@ void captureExportTestWindow(adqt::widgets::AdModal* modal, const QString& name)
         return;
     require(QDir().mkpath(directory), "snapshot directory unavailable");
     flush();
+    // A preview can finish before the segmented selection reaches its final position.
+    processUntil([&] {
+        for (auto* control : modal->contentWidget()->findChildren<AdSegmented*>()) {
+            if (!control->isVisible())
+                continue;
+            for (auto* motion :
+                 control->findChildren<QAbstractAnimation*>(Qt::FindDirectChildrenOnly))
+                if (motion->state() == QAbstractAnimation::Running)
+                    return false;
+        }
+        return true;
+    });
     require(modal->contentWidget()->window()->grab().save(
                 QDir(directory).filePath(name + QStringLiteral(".png"))),
             "dialog snapshot could not be written");
@@ -515,6 +530,39 @@ void persistence(const QTemporaryDir& temp) {
     require(adapter.setSavePathShortcuts({}), "shortcut cleanup failed");
 }
 
+void requireSaveFormRowSpacing(QWidget* content) {
+    flush();
+    auto* form = content->findChild<AdForm*>();
+    require(form, "Save As must expose its options form");
+    const auto top = [form](const QWidget* widget) { return widget->mapTo(form, QPoint{}).y(); };
+    const auto gap = [&](const AdFormItem* previous, const AdFormItem* next) {
+        const auto* control = previous->controlWidget();
+        return top(next) - top(control) - control->height();
+    };
+    const auto expected =
+        gap(form->field(QStringLiteral("filename")), form->field(QStringLiteral("format")));
+    require(expected > 0, "Save As must separate adjacent form rows");
+    // The PDF wrapper has no spacing of its own. Measure the visible rows inside it too.
+    auto rows = form->findChildren<AdFormItem*>();
+    rows.removeIf([](const AdFormItem* row) { return row->noStyle() || !row->isVisible(); });
+    std::sort(rows.begin(), rows.end(),
+              [&](const auto* a, const auto* b) { return top(a) < top(b); });
+    for (qsizetype i = 1; i < rows.size(); ++i) {
+        if (top(rows[i - 1]) == top(rows[i])) {
+            require(rows[i - 1]->parentWidget() == rows[i]->parentWidget() &&
+                        !rows[i - 1]->geometry().intersects(rows[i]->geometry()),
+                    "side-by-side dimension fields must share a row without overlapping");
+            continue;
+        }
+        const int actual = gap(rows[i - 1], rows[i]);
+        if (actual != expected)
+            std::cerr << "Save As row " << i << " below " << rows[i - 1]->label().toStdString()
+                      << " has a gap of " << actual << " instead of " << expected << '\n';
+        require(actual == expected,
+                "all visible Save As rows must use the same spacing as file name and format");
+    }
+}
+
 void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
     const storage::ScreenshotSettings settings;
     std::optional<ScreenshotExportTaskResult> cacheResult;
@@ -529,16 +577,39 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
                 .size = source.rows.size, .format = Format::Pdf, .quality = 99};
             const auto first = pipeline::render(pixels, options, cancellation, &error);
             require(first && first->pdf, "PDF pipeline must encode its image payload");
-            options.pdfTitle = QStringLiteral("renamed");
-            options.pdfPageSize = ScreenshotPdfPageSize::LandscapeA4;
-            const auto relaid = pipeline::render(pixels, options, cancellation, &error, first->pdf);
-            require(relaid && relaid->pdf == first->pdf &&
-                        relaid->options.pdfTitle == options.pdfTitle,
-                    "metadata and paper changes must reuse compressed image payloads");
-            const auto decoded = pipeline::decode(*relaid, cancellation, &error);
+            require(first->path.isEmpty() && !first->directory,
+                    "the pipeline must not materialize a preview PDF or allocate its directory");
+            options.quality = 0;
+            const auto lowest = pipeline::render(pixels, options, cancellation, &error);
+            options.quality = 1;
+            require(lowest && lowest->options == pipeline::normalizedOptions(options) &&
+                        lowest->pdf->quality == lowest->options.quality,
+                    "the 0% slider endpoint and minimum JPEG quality share a single encoding key");
+            const auto decoded = pipeline::decode(*first, cancellation, &error);
             require(!decoded.isNull() && decoded.size() == source.rows.size,
                     "PDF previews must decode their embedded image, not pass PDF to the raster "
                     "decoder");
+            // Invalidate the original rows. The only way this save can succeed is by
+            // reusing the immutable tiles after editing both page and title.
+            pixels->rows = {};
+            QTemporaryDir directory;
+            const auto path = directory.filePath(QStringLiteral("renamed.pdf"));
+            ScreenshotPdfOptions pdf;
+            pdf.page.paperSize = snow_shot::pdf::PaperSize::Custom;
+            pdf.page.customMillimeters = {300, 200};
+            pdf.page.margins = snow_shot::pdf::uniformMargins(2.5);
+            const auto bytes = screenshot_pdf::measure(lowest->pdf, pdf.forFile(path), &error);
+            const auto saved =
+                pipeline::write(*pixels, options, lowest.get(), path, pdf, cancellation, false);
+            QFile output(path);
+            require(bytes && saved.succeeded() && output.open(QIODevice::ReadOnly) &&
+                        output.size() == *bytes,
+                    "saving a new layout reuses the 0% tiles and matches the measured size");
+            const auto contents = output.readAll();
+            require(contents.contains("/MediaBox [0 0 850.39370079 566.92913386]") &&
+                        contents.contains("/Title <feff00720065006e0061006d00650064>") &&
+                        contents.contains("/DCTDecode"),
+                    "the final document uses the latest page, title and encoded pixels");
             return ScreenshotExportTaskResult{};
         },
         [&cacheResult](ScreenshotExportTaskResult result) { cacheResult = std::move(result); });
@@ -548,20 +619,29 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     const QString key = QStringLiteral("screenshot/pdf_page_size");
-    require(storage::ConfigurationSchema::defaultValue(key).toString() ==
-                QStringLiteral("a4_portrait"),
-            "PDF paper must default to portrait A4");
-    for (const QString& value : {QStringLiteral("image_size"), QStringLiteral("a4_portrait"),
-                                 QStringLiteral("a4_landscape")})
-        require(backend.applySelectValue(settings::SettingsSelectBinding::ScreenshotPdfPageSize,
-                                         value) &&
-                    settings.pdfPageSize() == value &&
-                    backend.selectValue(settings::SettingsSelectBinding::ScreenshotPdfPageSize)
-                            .toString() == value,
-                "all PDF paper options must round-trip through settings");
-    require(!settings.setPdfPageSize(QStringLiteral("invalid")) &&
-                settings.pdfPageSize() == QStringLiteral("a4_landscape"),
-            "invalid page size must preserve the previous value");
+    using namespace snow_shot::pdf;
+    const auto orientationKey = QStringLiteral("screenshot/pdf_orientation");
+    const auto sizeBinding = settings::SettingsSelectBinding::ScreenshotPdfPageSize;
+    const auto directionBinding = settings::SettingsSelectBinding::ScreenshotPdfOrientation;
+    const PageSettings defaults{PaperSize::A4, Orientation::Portrait};
+    require(settings.pdfPage() == defaults, "PDF defaults use portrait A4");
+    for (const auto& paper : papers) {
+        if (paper.size == PaperSize::Custom)
+            continue;
+        require(backend.applySelectValue(sizeBinding, paper.key.toString()) &&
+                    backend.selectValue(sizeBinding) == paper.key.toString() &&
+                    settings.pdfPage() == PageSettings{paper.size, Orientation::Portrait},
+                "standard paper changes preserve portrait orientation and zero margins");
+    }
+    const auto prior = settings.pdfPage();
+    require(!backend.applySelectValue(sizeBinding, QStringLiteral("custom")) &&
+                !backend.applySelectValue(directionBinding, QStringLiteral("auto")) &&
+                settings.pdfPage() == prior,
+            "custom paper and invalid orientation must leave the defaults unchanged");
+    require(backend.applySelectValue(sizeBinding, QStringLiteral("letter")) &&
+                backend.applySelectValue(directionBinding, QStringLiteral("landscape")) &&
+                settings.pdfPage() == PageSettings{PaperSize::Letter, Orientation::Landscape},
+            "default paper and direction are independent");
     require(
         backend.applySelectValue(settings::SettingsSelectBinding::ScreenshotCompressionLevel,
                                  QStringLiteral("high")) &&
@@ -587,21 +667,22 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
                 settings.compressionLevel() == QStringLiteral("high"),
             "history display compression must validate, reset, and remain independent of output");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotOutput) &&
-                settings.pdfPageSize() == QStringLiteral("a4_portrait") &&
+                settings.pdfPage() == defaults &&
                 settings.compressionLevel() == QStringLiteral("medium") &&
                 settings.imageQuality() == 100,
             "output reset must restore PDF, compression, and quality defaults");
     require(settings.setImageSaveDirectory(temp.path()) &&
                 settings.setLastManualSaveFormat(QStringLiteral("pdf")) &&
-                settings.setPdfPageSize(QStringLiteral("a4_landscape")),
+                settings.setPdfOrientation(QStringLiteral("landscape")),
             "PDF dialog settings setup failed");
     require(storage::ApplicationStorage::instance().flushNow().success, "PDF setting flush failed");
     storage::ConfigurationStore reloaded(
         QDir(storage::ApplicationStorage::instance().configurationDirectory())
             .filePath(QStringLiteral("config.json")),
         true, false);
-    require(reloaded.value(key).toString() == QStringLiteral("a4_landscape"),
-            "PDF paper must survive configuration reload");
+    require(reloaded.value(key) == QStringLiteral("a4") &&
+                reloaded.value(orientationKey) == QStringLiteral("landscape"),
+            "PDF defaults must survive configuration reload");
     QString savedPath;
     auto* modal = openDialog(owner, fixture(), [&](const QString& path) { savedPath = path; });
     auto* content = modal->contentWidget();
@@ -612,7 +693,8 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
                 quality->isEnabled() && quality->value() == 100 &&
                 quality->marks().value(100).label == QStringLiteral("Lossless"),
             "PDF must start at lossless quality with the correct endpoint label");
-    require(canvas->pdfLayout().pagePoints.width() > canvas->pdfLayout().pagePoints.height(),
+    require(canvas->pdfLayout().pageMillimeters.width() >
+                canvas->pdfLayout().pageMillimeters.height(),
             "PDF preview must show the configured landscape page");
     const auto paper = canvas->pdfLayout();
     require(settings.setPdfPageSize(QStringLiteral("image_size")), "page snapshot fixture failed");
@@ -620,15 +702,18 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
     quality->setValue(99);
     processUntil([&] { return child<QLabel>(content, "savePreviewStatus")->isHidden(); });
     require(canvas->outputImage().pixelColor(0, 0).alpha() == 255 &&
-                canvas->pdfLayout().pagePoints == paper.pagePoints,
+                canvas->pdfLayout().pageMillimeters == paper.pageMillimeters,
             "PDF lossy preview must be opaque and retain the opening page setting");
     const int decodesBeforeTitleChange = content->property("previewDecodeCount").toInt();
     const qint64 previewIdentity = canvas->outputImage().cacheKey();
     const auto generationBeforeTitleChange = content->property("previewGeneration").toULongLong();
     child<AdLineEdit>(content, "saveFilenameInput")->setText(QStringLiteral("pdf-title-only"));
-    processUntil([&] {
-        return content->property("previewGeneration").toULongLong() > generationBeforeTitleChange;
-    });
+    flush();
+    require(content->property("previewGeneration").toULongLong() == generationBeforeTitleChange &&
+                content->property("encodedGeneration").toULongLong() ==
+                    generationBeforeTitleChange &&
+                child<QLabel>(content, "savePreviewStatus")->isHidden(),
+            "a title-only change needs no encoder job");
     require(content->property("previewDecodeCount").toInt() == decodesBeforeTitleChange &&
                 canvas->outputImage().cacheKey() == previewIdentity,
             "PDF title edits must retain the decoded preview pixels without another decode");
@@ -641,6 +726,7 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
     require(canvas->outputImage().size() == QSize(320, 200),
             "stale preview results must not replace the final PDF image");
     captureExportTestWindow(modal, QStringLiteral("export-pdf-landscape"));
+    requireSaveFormRowSpacing(content);
     modal->acceptButton()->click();
     processUntil([&] { return !savedPath.isEmpty(); });
     require(savedPath.endsWith(QStringLiteral("pdf-preview-final.pdf")),
@@ -659,7 +745,7 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
                     QStringLiteral("pdf") &&
                 child<ScreenshotSavePreviewCanvas>(content, "savePreviewCanvas")
                         ->pdfLayout()
-                        .pagePoints == QSizeF(120, 75),
+                        .pageMillimeters == QSizeF(160, 100) * millimetersPerPixel,
             "new dialogs must remember PDF, reset quality and read the current page setting");
     const QJsonObject optionsBeforeCancel = settings.manualSaveFormatOptions();
     child<AdSlider>(content, "saveQualitySlider")->setValue(20);
@@ -669,9 +755,181 @@ void pdfDialogAndSettings(QWidget& owner, const QTemporaryDir& temp) {
     require(settings.lastManualSaveFormat() == QStringLiteral("pdf") &&
                 settings.manualSaveFormatOptions() == optionsBeforeCancel,
             "cancel must not replace the remembered format or any per-format options");
-    require(settings.setLastManualSaveFormat(QStringLiteral("png")) &&
-                settings.setPdfPageSize(QStringLiteral("a4_portrait")),
-            "PDF settings cleanup failed");
+    require(settings.setPdfPageSize(QStringLiteral("image_size")) &&
+                settings.setPdfOrientation(QStringLiteral("portrait")),
+            "the dialog must respect inherited portrait orientation");
+    const auto defaultPage = settings.pdfPage();
+    savedPath.clear();
+    modal = openDialog(owner, fixture(), [&](const QString& path) { savedPath = path; });
+    content = modal->contentWidget();
+    auto* paperChoice = child<AdSelect>(content, "pdfPaperSize");
+    auto* orientation = child<AdSegmented>(content, "pdfOrientation");
+    auto* width = child<AdLineEdit>(content, "pdfWidthMm");
+    auto* height = child<AdLineEdit>(content, "pdfHeightMm");
+    auto* margin = child<AdLineEdit>(content, "pdfMarginMm");
+    require(paperChoice->currentValue() == QStringLiteral("image_size") &&
+                !orientation->isVisible() && !margin->isVisible(),
+            "image-sized pages must hide inapplicable paper controls");
+    requireSaveFormRowSpacing(content);
+    paperChoice->setCurrentValue(QStringLiteral("a3"));
+    flush();
+    const auto* pageGroup = content->findChild<AdForm*>()->field(QStringLiteral("pdf-page"));
+    require(pageGroup && pageGroup->label().isEmpty() &&
+                !pageGroup->findChild<QLabel*>(QStringLiteral("pdfPageDimensions")) &&
+                !width->isVisible() && !height->isVisible() && orientation->isVisible() &&
+                margin->isVisible() && orientation->count() == 2 &&
+                orientation->currentValue().toInt() == static_cast<int>(Orientation::Portrait),
+            "Save As shows the configured paper direction and hides extra dimension details");
+    require(margin->width() == paperChoice->width() && margin->width() > 0 && margin->height() > 0,
+            "the page margin input must fill the row and remain usable");
+    QStringList labels;
+    for (const auto* row : pageGroup->findChildren<AdFormItem*>())
+        if (row->isVisible())
+            labels.append(row->label());
+    require(labels == QStringList{QStringLiteral("Paper size"), QStringLiteral("Paper orientation"),
+                                  QStringLiteral("Page margin")},
+            "PDF adds only the three standard image stitching paper rows");
+    canvas = child<ScreenshotSavePreviewCanvas>(content, "savePreviewCanvas");
+    require(canvas->pdfLayout().pageMillimeters == QSizeF(297, 420),
+            "a landscape image must not rotate the configured portrait A3 page");
+    orientation->setCurrentValue(static_cast<int>(Orientation::Landscape));
+    require(canvas->pdfLayout().pageMillimeters == QSizeF(420, 297),
+            "the user can override the inherited direction");
+    orientation->setCurrentValue(static_cast<int>(Orientation::Portrait));
+    const QPointer<QWidget> portraitButton =
+        orientation->childAt(orientation->optionRect(0).center());
+    require(!portraitButton.isNull(), "the selected orientation button must be laid out");
+    paperChoice->setCurrentValue(QStringLiteral("custom"));
+    require(!portraitButton.isNull() &&
+                portraitButton == orientation->childAt(orientation->optionRect(0).center()),
+            "switching paper must preserve the orientation buttons when choices are unchanged");
+    require(width->isVisible() && height->isVisible(),
+            "only custom paper exposes its physical dimensions");
+    width->setText(QStringLiteral("300"));
+    height->setText(QStringLiteral("200"));
+    require(orientation->currentValue().toInt() == static_cast<int>(Orientation::Landscape) &&
+                canvas->pdfLayout().pageMillimeters == QSizeF(300, 200),
+            "custom dimensions must set the actual page width and height");
+    orientation->setCurrentValue(static_cast<int>(Orientation::Portrait));
+    require(width->text() == QStringLiteral("200") && height->text() == QStringLiteral("300"),
+            "changing custom orientation must swap the physical dimensions once");
+    auto* compare = child<AdButton>(canvas, "savePreviewCompare");
+    compare->click();
+    const auto cursor = canvas->rect().center();
+    QWheelEvent zoom(cursor, canvas->mapToGlobal(cursor), {}, QPoint(0, 120), Qt::NoButton,
+                     Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(canvas, &zoom);
+    const auto manualZoom = canvas->zoom();
+    const auto priorLayout = canvas->pdfLayout();
+    const auto encodedGeneration = content->property("encodedGeneration");
+    margin->clear();
+    require(!modal->acceptButton()->isEnabled() && compare->isChecked() &&
+                canvas->zoom() == manualZoom &&
+                canvas->pdfLayout().pageMillimeters == priorLayout.pageMillimeters,
+            "an incomplete margin keeps the last valid layout, zoom and comparison");
+    margin->setText(QStringLiteral("100"));
+    require(!modal->acceptButton()->isEnabled(),
+            "a margin consuming the paper must prevent saving");
+    margin->setText(QStringLiteral("12"));
+    require(modal->acceptButton()->isEnabled() && compare->isChecked() &&
+                canvas->zoom() == manualZoom &&
+                content->property("encodedGeneration") == encodedGeneration,
+            "valid layout edits keep the prepared image and manual view");
+    child<AdSelect>(content, "saveFormatSelect")->setCurrentValue(QStringLiteral("png"));
+    require(!pageGroup->isVisible(), "raster output hides all paper fields");
+    child<AdSelect>(content, "saveFormatSelect")->setCurrentValue(QStringLiteral("pdf"));
+    child<AdLineEdit>(content, "saveFilenameInput")->setText(QStringLiteral("pdf-custom"));
+    processUntil([&] { return child<QLabel>(content, "savePreviewStatus")->isHidden(); });
+    require(modal->acceptButton()->isEnabled() &&
+                canvas->pdfLayout().pageMillimeters == QSizeF(200, 300) &&
+                qFuzzyCompare(canvas->pdfLayout().imageMillimeters.left(), 12.0),
+            "format switches must preserve the local paper and margin");
+    requireSaveFormRowSpacing(content);
+    require(width->width() > 100 && height->width() > 100,
+            "custom paper dimensions must retain usable input widths");
+    captureExportTestWindow(modal, QStringLiteral("export-pdf-custom"));
+    modal->acceptButton()->click();
+    processUntil([&] { return !savedPath.isEmpty(); });
+    QFile custom(savedPath);
+    require(custom.open(QIODevice::ReadOnly) &&
+                custom.readAll().contains("/MediaBox [0 0 566.92913386 850.39370079]") &&
+                settings.pdfPage() == defaultPage,
+            "Save As must write the previewed size without changing global PDF defaults");
+    flush();
+    {
+        const auto& registry = settings::builtInSettingsRegistry();
+        settings::SettingsRuntimeSession session(registry, backend);
+        SettingsPageWidget page(registry, QStringLiteral("files-history"), session);
+        page.resize(840, 1000);
+        page.show();
+        page.reveal({page.pageId(), QStringLiteral("screenshots"), {}});
+        flush();
+        auto* size = child<AdSelect>(&page, "settings-control-screenshot-output-pdf-page-size");
+        auto* direction =
+            child<AdSegmented>(&page, "settings-control-screenshot-output-pdf-orientation");
+        require(size->currentValue() == QStringLiteral("image_size") && !direction->isEnabled() &&
+                    !page.findChild<QWidget*>(QStringLiteral("pdfMarginMm")) &&
+                    !page.findChild<QWidget*>(QStringLiteral("pdfWidthMm")),
+                "image size disables orientation and the settings page omits manual layout inputs");
+        size->setCurrentValue(QStringLiteral("a4"));
+        flush();
+        require(direction->isEnabled() && direction->count() == 2 &&
+                    direction->currentValue() == QStringLiteral("portrait") &&
+                    direction->width() == size->width() && direction->optionRect(0).width() > 0 &&
+                    qAbs(direction->optionRect(0).width() - direction->optionRect(1).width()) <=
+                        1 &&
+                    settings.pdfPage().dimensions({900, 450}) == QSizeF(210, 297) &&
+                    settings.pdfPage().dimensions({450, 900}) == QSizeF(210, 297),
+                "default paper stays portrait and the two segments fill the settings row");
+        const QString snapshots = qEnvironmentVariable("SNOW_EXPORT_TEST_SCREENSHOT_DIR");
+        if (!snapshots.isEmpty()) {
+            QTranslator catalog;
+            const auto translations = qEnvironmentVariable("SNOW_EXPORT_TEST_TRANSLATION_DIR");
+            if (!translations.isEmpty()) {
+                require(catalog.load(
+                            QDir(translations).filePath(QStringLiteral("snow_shot_zh_CN.qm"))) &&
+                            QApplication::installTranslator(&catalog),
+                        "load the PDF settings preview translation");
+            }
+            flush();
+            const auto row = [&page](const char* name) {
+                auto* item = child<QWidget>(&page, name);
+                return QRect(item->mapTo(&page, QPoint()), item->size());
+            };
+            const auto area = row("settings-item-screenshot-output-pdf-page-size")
+                                  .united(row("settings-item-screenshot-output-pdf-orientation"));
+            require(
+                page.grab(area).save(QDir(snapshots).filePath(QStringLiteral("pdf-defaults.png"))),
+                "save the PDF defaults preview");
+            QApplication::removeTranslator(&catalog);
+            flush();
+        }
+        auto* landscape =
+            qobject_cast<QAbstractButton*>(direction->childAt(direction->optionRect(1).center()));
+        require(landscape && landscape->isEnabled(), "the landscape segment must be clickable");
+        landscape->click();
+        require(settings.pdfPage().dimensions({450, 900}) == QSizeF(297, 210),
+                "an explicit default orientation overrides the image direction");
+        size->setCurrentValue(QStringLiteral("image_size"));
+        flush();
+        require(!direction->isEnabled() && settings.pdfPage().dimensions({900, 450}) ==
+                                               QSizeF(900, 450) * millimetersPerPixel,
+                "image-sized PDF pages use the unrotated image size");
+        size->setCurrentValue(QStringLiteral("legal"));
+        flush();
+        require(direction->isEnabled() &&
+                    direction->currentValue() == QStringLiteral("landscape") &&
+                    settings.pdfPage() == PageSettings{PaperSize::Legal, Orientation::Landscape},
+                "switching to standard paper restores the selected orientation");
+        require(backend.resetSection(settings::SettingsSectionReset::ScreenshotOutput),
+                "reset the PDF default fields");
+        flush();
+        require(
+            direction->currentValue() == QStringLiteral("portrait") &&
+                size->currentValue() == QStringLiteral("a4") && settings.pdfPage() == defaults,
+            "reset must restore the portrait segment without persisting the previous selection");
+    }
+    require(settings.setLastManualSaveFormat(QStringLiteral("png")), "PDF settings cleanup failed");
 }
 
 void rememberedManualFormat(QWidget& owner, const QTemporaryDir& temp) {
@@ -717,6 +975,7 @@ void rememberedManualFormat(QWidget& owner, const QTemporaryDir& temp) {
     auto* format = child<AdSelect>(content, "saveFormatSelect");
     require(format->currentValue().toString() == QStringLiteral("jpeg"),
             "reopened dialog must select the remembered JPEG format");
+    requireSaveFormRowSpacing(content);
     requireImageFormSpacing(*content, "imageExportOptionsScroll", "saveDirectoryPathInput",
                             require);
     requireImageFormSpacing(*content, "imageExportOptionsScroll", "saveDimensionsForm", require);
@@ -951,7 +1210,7 @@ void encodingAndFullResolutionDisplay() {
                 "an unavailable encoded file must fail display decoding without fallback pixels");
             require(QFile::rename(parked, retained->path), "retained export could not be restored");
             const auto saved = ScreenshotImageFileService::writeEncodedFile(
-                retained->path, retained->directory.filePath(QStringLiteral("saved.png")),
+                retained->path, retained->directory->filePath(QStringLiteral("saved.png")),
                 retained->options.format);
             QFile encodedBytes(retained->path);
             QFile savedBytes(saved.path);
@@ -978,7 +1237,7 @@ void encodingAndFullResolutionDisplay() {
             require(weak.expired(), "releasing the last display image must release its mapping");
             pipeline::Encoded missing;
             missing.options = {.size = QSize(2, 2), .format = Format::Png, .quality = 100};
-            missing.path = missing.directory.filePath(QStringLiteral("missing.png"));
+            missing.path = missing.directory.emplace().filePath(QStringLiteral("missing.png"));
             error.clear();
             require(pipeline::decode(missing, cancellation, &error).isNull() && !error.isEmpty(),
                     "display decoding failure must return an error without fallback pixels");
@@ -1085,10 +1344,11 @@ void canvasNativeDetailPreservesTransparency() {
             for (auto* canvas : {&reference, &detailed}) {
                 canvas->resize(600, 400);
                 if (pdf)
-                    canvas->setPdfLayout(
-                        screenshot_pdf::layout(pixels, ScreenshotPdfPageSize::PortraitA4));
+                    canvas->setPdfLayout(snow_shot::pdf::PageSettings{}.layout(pixels));
                 canvas->show();
-                for (int iteration = 0; iteration < 4; ++iteration) {
+                if (pdf)
+                    child<AdButton>(canvas, "savePreviewCompare")->click();
+                for (int iteration = 0; iteration < (pdf ? 10 : 4); ++iteration) {
                     QWheelEvent wheel(QPointF(300, 200), canvas->mapToGlobal(QPoint(300, 200)), {},
                                       QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
                                       Qt::NoScrollPhase, false);
@@ -1174,76 +1434,98 @@ void canvasNativeDetailPreservesTransparency() {
 }
 
 void canvasPdfComparison() {
+    using namespace snow_shot::pdf;
     ScreenshotSavePreviewCanvas canvas;
     canvas.resize(600, 400);
-    QImage original(QSize(400, 200), QImage::Format_RGBA8888);
+    QImage original(QSize(320, 160), QImage::Format_RGBA8888);
     original.fill(Qt::red);
-    QImage output(original.size(), original.format());
+    QImage output(QSize(320, 320), original.format());
     output.fill(Qt::green);
-    canvas.setSource(original, QSize(1000, 500));
+    canvas.setSource(original, original.size());
     canvas.setOutput(output);
     canvas.show();
     flush();
-    const auto verify = [&] {
-        canvas.setPdfLayout({});
-        const double zoom = canvas.zoom();
-        const QPointF pan = canvas.pan();
-        const QImage baseline = canvas.grab().toImage();
-        const qreal dpr = baseline.devicePixelRatio();
-        for (const auto page :
-             {ScreenshotPdfPageSize::PortraitA4, ScreenshotPdfPageSize::LandscapeA4,
-              ScreenshotPdfPageSize::ImageSize}) {
-            for (const QSize size : {QSize(400, 200), QSize(800, 400), QSize(400, 100)}) {
-                canvas.setOutput(output.scaled(size));
-                canvas.setPdfLayout(screenshot_pdf::layout(size, page));
-                require(canvas.zoom() == zoom && canvas.pan() == pan,
-                        "PDF layout changes must preserve comparison zoom and pan");
-                const QImage frame = canvas.grab().toImage();
-                const int leftWidth = qRound(260 * dpr);
-                require(frame.copy(0, 0, leftWidth, frame.height()) ==
-                            baseline.copy(0, 0, leftWidth, baseline.height()),
-                        "PDF paper must not change any original-pane pixels");
-                bool paperAdded = false;
-                for (int y = 0; y < frame.height(); ++y) {
-                    for (int x = 0; x < frame.width(); ++x) {
-                        const QColor before = baseline.pixelColor(x, y);
-                        const QColor after = frame.pixelColor(x, y);
-                        require((before == QColor(Qt::red)) == (after == QColor(Qt::red)) &&
-                                    (before == QColor(Qt::green)) == (after == QColor(Qt::green)),
-                                "PDF must preserve both images' displayed position and size");
-                        if (x > qRound(340 * dpr) && before != after && after == QColor(Qt::white))
-                            paperAdded = true;
-                    }
-                }
-                require(page == ScreenshotPdfPageSize::ImageSize || paperAdded,
-                        "PDF must add white paper around the output image");
-            }
-        }
-        canvas.setPdfLayout({});
-        require(canvas.zoom() == zoom && canvas.pan() == pan && canvas.grab().toImage() == baseline,
-                "leaving PDF must restore the raster preview without changing the viewport");
+    const auto rasterZoom = canvas.zoom();
+    // Compare the image and its surrounding canvas, excluding animated toolbar controls.
+    const QRect rasterArea(0, 80, 600, 240);
+    const auto raster = canvas.grab(rasterArea).toImage();
+    const auto greenBounds = [](const QImage& frame) {
+        QRect result;
+        for (int y = 0; y < frame.height(); ++y)
+            for (int x = 0; x < frame.width(); ++x)
+                if (frame.pixelColor(x, y) == QColor(Qt::green))
+                    result |= QRect(x, y, 1, 1);
+        return result;
     };
-    verify();
-    QWheelEvent wheel(QPointF(450, 150), canvas.mapToGlobal(QPoint(450, 150)), {}, QPoint(0, 120),
+    auto* compare = child<AdButton>(&canvas, "savePreviewCompare");
+    require(adqt::icons::describeIcon(compare->iconRef()).key.name ==
+                QStringLiteral("image-comparison"),
+            "the PDF preview uses the image comparison icon");
+    for (const auto page :
+         {PageSettings{}, PageSettings{PaperSize::A4, Orientation::Landscape},
+          PageSettings{PaperSize::ImageSize},
+          PageSettings{PaperSize::Custom, Orientation::Portrait, {100, 200}, uniformMargins(10)}}) {
+        const auto geometry = page.layout(output.size());
+        canvas.setPdfLayout(geometry);
+        flush();
+        const auto frame = canvas.grab().toImage();
+        const auto image = greenBounds(frame);
+        const auto dpr = frame.devicePixelRatio();
+        const auto factor =
+            qMin(560 / geometry.pageMillimeters.width(), 320 / geometry.pageMillimeters.height());
+        require(
+            compare->isVisible() && !compare->isChecked() &&
+                std::abs(image.width() - geometry.imageMillimeters.width() * factor * dpr) <= 2 &&
+                std::abs(image.height() - geometry.imageMillimeters.height() * factor * dpr) <= 2 &&
+                std::abs(image.center().x() - 300 * dpr) <= 2 &&
+                std::abs(image.center().y() - 180 * dpr) <= 2,
+            "fit the full sheet and render a square output without the original aspect ratio");
+    }
+    compare->click();
+    require(canvas.grab().toImage().pixelColor(qRound(260 * canvas.devicePixelRatioF()),
+                                               qRound(180 * canvas.devicePixelRatioF())) ==
+                QColor(Qt::red),
+            "the original can be compared explicitly");
+    compare->click();
+    const auto beforeZoom = canvas.zoom();
+    QWheelEvent wheel(QPointF(300, 180), canvas.mapToGlobal(QPoint(300, 180)), {}, QPoint(0, 120),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     QApplication::sendEvent(&canvas, &wheel);
-    child<QTimer>(&canvas, "savePreviewZoomTimer")->stop();
-    child<QLabel>(&canvas, "savePreviewZoom")->hide();
-    verify();
-    canvas.setPdfLayout(screenshot_pdf::layout(output.size(), ScreenshotPdfPageSize::PortraitA4));
-    const double zoom = canvas.zoom();
-    const QPointF pan = canvas.pan();
+    const auto manualZoom = canvas.zoom();
+    require(canvas.pan().isNull(), "wheel zoom at the sheet center must not pan the page");
     canvas.resize(800, 600);
     flush();
-    require(canvas.zoom() == zoom && canvas.pan() == pan,
-            "PDF must preserve manual viewport mode across canvas resizing");
+    require(manualZoom > beforeZoom && canvas.zoom() == manualZoom,
+            "manual PDF zoom survives resizing");
     canvas.fitImage();
-    require(qAbs(canvas.zoom() - 0.76) < 0.000001 && canvas.pan().isNull(),
-            "explicit PDF fitting must use source pixels, regardless of paper dimensions");
+    require(canvas.zoom() > manualZoom, "fitting again uses the available page height");
     canvas.resize(600, 400);
+    canvas.setPdfLayout({});
+    child<CanvasStatusReadout>(&canvas, "savePreviewZoom")->dismiss();
     flush();
-    require(qAbs(canvas.zoom() - 0.56) < 0.000001,
-            "automatic PDF fitting must continue to use source pixels");
+    require(!compare->isVisible() && canvas.zoom() == rasterZoom &&
+                canvas.grab(rasterArea).toImage() == raster,
+            "leaving PDF restores the raster comparison");
+
+    QImage wide(QSize(3840, 180), QImage::Format_RGBA8888);
+    wide.fill(Qt::green);
+    canvas.setSource(wide, wide.size());
+    canvas.setOutput(wide);
+    canvas.setPdfLayout(PageSettings{}.layout(wide.size()));
+    flush();
+    const auto fitted = greenBounds(canvas.grab().toImage());
+    child<AdButton>(&canvas, "savePreviewActualSize")->click();
+    const auto actual = greenBounds(canvas.grab().toImage());
+    require(canvas.zoom() == 1.0 && !fitted.isEmpty() &&
+                std::abs(actual.height() - wide.height() * canvas.devicePixelRatioF()) <= 2 &&
+                std::abs(actual.center().y() - fitted.center().y()) <= 2,
+            "actual size keeps a wide screenshot centered above the PDF toolbar");
+    PhysicalKeyEvent zoomIn(QEvent::KeyPress, Qt::Key_Plus, Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &zoomIn);
+    const auto enlarged = greenBounds(canvas.grab().toImage());
+    require(enlarged.height() > actual.height() &&
+                std::abs(enlarged.center().y() - actual.center().y()) <= 2,
+            "keyboard zoom uses the same PDF viewport center as actual size");
 }
 
 void canvasWheelZoom() {
@@ -2496,8 +2778,10 @@ void shortcutWrappingAndLanguageChange(QWidget& owner, const QTemporaryDir& temp
         }
     };
     requireShortcutsFit();
-    for (auto* input : content->findChildren<AdLineEdit*>())
-        require(input->width() > 100, "form inputs must retain usable width");
+    requireSaveFormRowSpacing(content);
+    for (const auto* input : content->findChildren<AdLineEdit*>())
+        if (input->isVisible())
+            require(input->width() > 100, "visible form inputs must retain usable width");
     captureExportTestWindow(modal, QStringLiteral("export-wrapped-shortcuts"));
     child<AdButton>(content, "savePathAddButton")->click();
     auto* editor = child<AdModal>(content, "savePathEditorModal");

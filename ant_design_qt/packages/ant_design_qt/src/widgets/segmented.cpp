@@ -17,7 +17,6 @@
 #include <QPainterPath>
 #include <QPointer>
 #include <QRadioButton>
-#include <QResizeEvent>
 #include <QSizePolicy>
 #include <QTimer>
 #include <QVariantAnimation>
@@ -453,15 +452,10 @@ struct AdSegmented::Private {
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     animation->setEasingCurve(QEasingCurve::InOutCubic);
+    animation->setStartValue(0.0);
+    animation->setEndValue(1.0);
     QObject::connect(animation, &QVariantAnimation::valueChanged, owner,
-                     [this](const QVariant& value) {
-                       thumbRect = value.toRectF();
-                       q->update();
-                     });
-    QObject::connect(animation, &QVariantAnimation::finished, owner, [this] {
-      thumbRect = targetThumbRect();
-      q->update();
-    });
+                     [owner] { owner->update(); });
     QObject::connect(group, &QButtonGroup::idClicked, owner, [this](int index) {
       if (index < 0 || index >= options.size() || !options.at(index).enabled || !q->isEnabled()) {
         refreshButtons(false);
@@ -515,10 +509,17 @@ struct AdSegmented::Private {
                                                               : QVariant();
   }
 
-  QRectF targetThumbRect() const {
-    return currentIndex >= 0 && currentIndex < buttons.size() && buttons.at(currentIndex)
-               ? QRectF(buttons.at(currentIndex)->geometry())
-               : QRectF();
+  QRectF thumbRect() const {
+    // Child geometry can change after a layout pass without resizing the control.
+    // Keep only animation progress and use the same live rectangles as hit testing.
+    const QRectF target = q->optionRect(currentIndex);
+    if (animation->state() == QAbstractAnimation::Stopped) {
+      return target;
+    }
+    const QRectF from = q->optionRect(animationFromIndex);
+    const qreal progress = animation->currentValue().toReal();
+    return {from.topLeft() + (target.topLeft() - from.topLeft()) * progress,
+            from.size() + (target.size() - from.size()) * progress};
   }
 
   void rebuildButtons() {
@@ -646,30 +647,27 @@ struct AdSegmented::Private {
           distribution == Distribution::Fill ? QSizePolicy::Expanding : QSizePolicy::Preferred);
     }
     if (geometryChanged) {
+      animation->stop();
       q->updateGeometry();
       layout->invalidate();
       layout->activate();
-      syncThumb(false);
     }
     q->update();
   }
 
-  void syncThumb(bool animate) {
-    layout->activate();
-    const QRectF target = targetThumbRect();
-    const detail::SegmentedAppearance resolved = appearance();
-    const bool canAnimate = animate && q->isVisible() && animated && !thumbRect.isEmpty() &&
-                            !target.isEmpty() && resolved.metrics.animationDurationMs > 0;
+  void animateSelection(int previousIndex) {
     animation->stop();
-    if (!canAnimate) {
-      thumbRect = target;
-      q->update();
+    layout->activate();
+    if (!animated || !q->isVisible() || previousIndex < 0 || currentIndex < 0 ||
+        previousIndex == currentIndex) {
       return;
     }
-    animation->setDuration(resolved.metrics.animationDurationMs);
-    animation->setStartValue(thumbRect);
-    animation->setEndValue(target);
-    animation->start();
+    const int duration = appearance().metrics.animationDurationMs;
+    if (duration > 0) {
+      animationFromIndex = previousIndex;
+      animation->setDuration(duration);
+      animation->start();
+    }
   }
 
   void navigate(int from, int delta) {
@@ -789,7 +787,7 @@ struct AdSegmented::Private {
   bool animated = true;
   int hoveredIndex = -1;
   int pressedIndex = -1;
-  QRectF thumbRect;
+  int animationFromIndex = -1;
   ComponentTokens componentTokens;
   ComponentTokenResolver tokenResolver;
   SemanticStyles semanticStyles;
@@ -912,6 +910,10 @@ void AdSegmented::setOptions(const QList<Option>& options) {
   const int previousIndex = currentIndex();
   const QVariant previousValue = currentValue();
   const bool hadOptions = !d_->options.isEmpty();
+  // Translating labels must keep the visible buttons and their hit targets in place.
+  const bool reuseButtons =
+      std::equal(d_->options.cbegin(), d_->options.cend(), normalized.cbegin(), normalized.cend(),
+                 [](const Option& a, const Option& b) { return sameVariant(a.value, b.value); });
   d_->options = normalized;
   d_->currentIndex = previousIndex >= 0 ? indexOfValue(previousValue) : -1;
   if (d_->currentIndex >= 0 && !d_->options.at(d_->currentIndex).enabled) {
@@ -920,7 +922,11 @@ void AdSegmented::setOptions(const QList<Option>& options) {
   if (d_->currentIndex < 0 && (previousIndex >= 0 || !hadOptions)) {
     d_->currentIndex = d_->firstEnabledIndex();
   }
-  d_->rebuildButtons();
+  if (reuseButtons) {
+    d_->refreshButtons(true);
+  } else {
+    d_->rebuildButtons();
+  }
   if (!d_->emitSelectionChanges(previousIndex, previousValue)) {
     return;
   }
@@ -1011,7 +1017,7 @@ void AdSegmented::setOptionEnabled(int index, bool enabled) {
     d_->currentIndex = index;
   }
   d_->refreshButtons(false);
-  d_->syncThumb(true);
+  d_->animateSelection(previousIndex);
   if (!d_->emitSelectionChanges(previousIndex, previousValue)) {
     return;
   }
@@ -1048,7 +1054,6 @@ void AdSegmented::setOrientation(Qt::Orientation value) {
     return;
   }
   d_->orientation = value;
-  d_->animation->stop();
   d_->refreshButtons(true);
   emit orientationChanged(value);
 }
@@ -1083,7 +1088,8 @@ void AdSegmented::setAnimated(bool value) {
   }
   d_->animated = value;
   if (!value) {
-    d_->syncThumb(false);
+    d_->animation->stop();
+    update();
   }
   emit animatedChanged(value);
 }
@@ -1232,12 +1238,9 @@ void AdSegmented::setCurrentIndex(int index) {
   }
   const int previousIndex = currentIndex();
   const QVariant previousValue = currentValue();
-  const QRectF previousThumb = d_->targetThumbRect();
-  d_->animation->stop();
-  d_->thumbRect = previousThumb;
   d_->currentIndex = index;
   d_->refreshButtons(false);
-  d_->syncThumb(true);
+  d_->animateSelection(previousIndex);
   d_->emitSelectionChanges(previousIndex, previousValue);
 }
 
@@ -1254,23 +1257,19 @@ void AdSegmented::paintEvent(QPaintEvent* event) {
   painter.setBrush(semantic.root.backgroundColor.value_or(appearance.trackBackground));
   painter.drawRoundedRect(QRectF(rect()), rootRadius, rootRadius);
 
-  if (!d_->thumbRect.isEmpty()) {
+  const QRectF thumb = d_->thumbRect();
+  if (!thumb.isEmpty()) {
     const qreal itemRadius = d_->shape == Shape::Round
-                                 ? std::min(d_->thumbRect.width(), d_->thumbRect.height()) / 2.0
+                                 ? std::min(thumb.width(), thumb.height()) / 2.0
                                  : appearance.metrics.itemBorderRadius;
     if (appearance.thumbShadow.alpha() > 0) {
       painter.setBrush(appearance.thumbShadow);
-      painter.drawRoundedRect(d_->thumbRect.translated(0, appearance.metrics.thumbShadowOffsetY),
+      painter.drawRoundedRect(thumb.translated(0, appearance.metrics.thumbShadowOffsetY),
                               itemRadius, itemRadius);
     }
     painter.setBrush(appearance.itemSelectedBackground);
-    painter.drawRoundedRect(d_->thumbRect, itemRadius, itemRadius);
+    painter.drawRoundedRect(thumb, itemRadius, itemRadius);
   }
-}
-
-void AdSegmented::resizeEvent(QResizeEvent* event) {
-  QWidget::resizeEvent(event);
-  d_->syncThumb(false);
 }
 
 void AdSegmented::changeEvent(QEvent* event) {

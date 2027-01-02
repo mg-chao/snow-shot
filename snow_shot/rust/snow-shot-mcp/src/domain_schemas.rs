@@ -263,9 +263,11 @@ struct DocumentSave {
     format: Option<Format>,
     quality: Option<ExportQuality>,
     compression_level: Option<CompressionLevel>,
-    pdf_page_size: Option<PdfPageSize>,
+    #[serde(default)]
+    pdf_page_size: PdfPageSize,
+    #[serde(default)]
     #[schemars(length(max = 1024))]
-    pdf_title: Option<String>,
+    pdf_title: String,
 }
 choices!(DocumentElementAction {
     Select,
@@ -1632,6 +1634,49 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn pdf_page_size_accepts_standard_and_custom_paper() {
+        for paper in ["a3", "a4", "a5", "b5", "letter", "legal"] {
+            let page = json!({"paper": paper, "orientation": "portrait", "margin_mm": 2.5});
+            assert!(serde_json::from_value::<PdfPageSize>(page).is_ok());
+        }
+        for page in [
+            json!("image_size"),
+            json!("a4_landscape"),
+            json!("a4_portrait"),
+            json!({"paper":"image_size"}),
+            json!({"paper":"a3"}),
+            json!({"paper":"custom","width_mm":300.5,"height_mm":150,"margin_mm":0}),
+        ] {
+            assert!(serde_json::from_value::<PdfPageSize>(page).is_ok());
+        }
+        assert!(schema("snow_shot_document_save", Some(json!({
+            "document_id": "d", "expected_revision": 1, "path": "C:/custom.pdf", "format": "pdf",
+            "pdf_page_size": {"paper": "custom", "width_mm": 300.5, "height_mm": 150}
+        }))).is_ok());
+        assert!(
+            serde_json::from_value::<PdfPageSize>(json!({"paper":"a4","orientation":"landscape"}))
+                .is_ok()
+        );
+        for page in [
+            json!(null),
+            json!({"paper":"unknown"}),
+            json!({"paper":"a3","width_mm":20,"height_mm":10}),
+            json!({"paper":"a4","orientation":null}),
+            json!({"paper":"custom","width_mm":20}),
+            json!({"paper":"custom","width_mm":20,"height_mm":10,"orientation":"portrait"}),
+            json!({"paper":"custom","width_mm":20,"height_mm":10,"margin_mm":null}),
+            json!({"paper":"image_size","margin_mm":0}),
+            json!({"paper":"image_size","width_mm":20}),
+            json!({"paper":"image_size","orientation":"landscape"}),
+            json!({"paper":"a4","width_mm":"wide"}),
+            json!({"paper":"a3","orientation":"auto"}),
+            json!({"paper":"a3","orientation":"unknown"}),
+        ] {
+            assert!(serde_json::from_value::<PdfPageSize>(page).is_err());
+        }
+    }
+
     #[test]
     fn document_capture_recognition_and_artifact_contracts_have_distinct_bounds() {
         assert!(

@@ -2072,6 +2072,10 @@
             <translation>Applies to pins created from the screenshot window</translation>
         </message>
         <message>
+            <source>Applies to standard paper sizes</source>
+            <translation>Applies to standard paper sizes</translation>
+        </message>
+        <message>
             <source>Applies when Copy current view copies an image</source>
             <translation>Applies when Copy current view copies an image</translation>
         </message>
@@ -2420,6 +2424,10 @@
             <translation>Child elements</translation>
         </message>
         <message>
+            <source>Choose a standard paper size or match the image size</source>
+            <translation>Choose a standard paper size or match the image size</translation>
+        </message>
+        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</translation>
         </message>
@@ -2530,10 +2538,6 @@
         <message>
             <source>Choose the microphone for MP4 and M4A recordings</source>
             <translation>Choose the microphone for MP4 and M4A recordings</translation>
-        </message>
-        <message>
-            <source>Choose the page size for manually and automatically saved PDF files</source>
-            <translation>Choose the page size for manually and automatically saved PDF files</translation>
         </message>
         <message>
             <source>Choose the preferred API for screenshots and current-monitor captures; auto uses WGC on HDR displays and GDI otherwise</source>
@@ -3030,6 +3034,10 @@
         <message>
             <source>Default</source>
             <translation>Default</translation>
+        </message>
+        <message>
+            <source>Default PDF page size</source>
+            <translation>Default PDF page size</translation>
         </message>
         <message>
             <source>Default device</source>
@@ -3676,10 +3684,6 @@
             <translation>Image scaling effect</translation>
         </message>
         <message>
-            <source>Image size</source>
-            <translation>Image size</translation>
-        </message>
-        <message>
             <source>Image splitting</source>
             <translation>Image splitting</translation>
         </message>
@@ -3818,10 +3822,6 @@
         <message>
             <source>Korean V5</source>
             <translation>Korean V5</translation>
-        </message>
-        <message>
-            <source>Landscape A4</source>
-            <translation>Landscape A4</translation>
         </message>
         <message>
             <source>Language</source>
@@ -4276,8 +4276,8 @@
             <translation>PDF</translation>
         </message>
         <message>
-            <source>PDF page size</source>
-            <translation>PDF page size</translation>
+            <source>PDF paper orientation</source>
+            <translation>PDF paper orientation</translation>
         </message>
         <message>
             <source>PNG</source>
@@ -4458,10 +4458,6 @@
         <message>
             <source>Play/pause</source>
             <translation>Play/pause</translation>
-        </message>
-        <message>
-            <source>Portrait A4</source>
-            <translation>Portrait A4</translation>
         </message>
         <message>
             <source>Power QoS</source>

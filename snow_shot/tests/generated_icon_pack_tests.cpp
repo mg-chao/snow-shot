@@ -102,7 +102,7 @@ void everySnowShotEntryRenders() {
     const auto registered = icons::registerWith(renderer);
     require(registered.ok(), "Snow Shot pack registration should succeed");
     const adqt::icons::IconPack* staticPack = icons::pack().staticPack();
-    require(staticPack != nullptr && staticPack->entryCount == 246,
+    require(staticPack != nullptr && staticPack->entryCount == 247,
             "Snow Shot pack should contain all project-owned icon entries");
     require(adqt::icons::describeIcon(icons::outlined::FitToWindow()).key.name ==
                 QStringLiteral("fit-to-window"),
@@ -995,6 +995,24 @@ void imageStitchingIconFollowsAntDesign() {
         require(preview.save(path), "save stitching icon light/dark inspection sheet");
 }
 
+void imageComparisonKeepsDividerAndArrowsDistinct() {
+    const auto icon = snow_shot::presentation::icons::custom::outlined::ImageComparison();
+    for (qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
+        const auto image = render(icon, QSize(18, 18), dpr).toImage();
+        const int y = image.height() / 2;
+        int segments = 0;
+        bool inStroke = false;
+        for (int x = 0; x < image.width(); ++x) {
+            const bool ink = qAlpha(image.pixel(x, y)) >= 128;
+            if (ink && !inStroke)
+                ++segments;
+            inStroke = ink;
+        }
+        require(segments == 5,
+                "the frame sides, two arrows and divider stay separate at preview toolbar size");
+    }
+}
+
 void imageCompressionArrowsStaySeparatedAtMenuSize() {
     namespace icons = snow_shot::presentation::icons::custom;
     for (const QColor& color : {QColor("#262626"), QColor("#f0f0f0")}) {
@@ -1665,6 +1683,7 @@ int main(int argc, char** argv) {
             everySnowShotEntryRenders();
             return 0;
         }
+        imageComparisonKeepsDividerAndArrowsDistinct();
         imageCompressionArrowsStaySeparatedAtMenuSize();
         imageStitchingIconFollowsAntDesign();
         if (application.arguments().contains(QStringLiteral("--image-stitching-only"))) {

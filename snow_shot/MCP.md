@@ -344,8 +344,20 @@ Save requires an absolute `path` or explicit `automatic_path: true`. Formats are
 `png` (default), `jpeg`, `webp`, `avif`, `jxl`, `bmp`, `tiff`, and `pdf`, subject to the platform codecs.
 TIFF exports are lossless single-page images; TIFF inputs use their first page. Both `.tif`
 and `.tiff` input extensions are accepted; the MCP format key is `tiff`.
-`quality` is 1–100; `compression_level` is `low|medium|high`. PDF accepts
-`pdf_page_size: image_size|a4_portrait|a4_landscape` and a `pdf_title` up to 1024 characters.
+`quality` is 1–100 and `compression_level` is `low|medium|high`. PDF accepts
+a `pdf_title` up to 1024 characters. An omitted or empty title uses the destination
+filename without its extension. The optional `pdf_page_size` accepts `image_size`,
+`a4_portrait` (default), `a4_landscape` or one of the following objects.
+
+- `{"paper":"a3","orientation":"landscape","margin_mm":5}` selects standard paper.
+  Choose `a3`, `a4`, `a5`, `b5`, `letter` or `legal`. The optional orientation defaults to `portrait`.
+- `{"paper":"custom","width_mm":300.5,"height_mm":200}` uses both positive dimensions
+  as the final physical size. Omit `orientation`.
+- `{"paper":"image_size"}` uses 96 DPI and takes no other fields.
+
+For standard and custom paper, `margin_mm` defaults to zero. It must be nonnegative
+and leave a positive content area. Omit unused fields instead of passing null.
+
 Canonical parent validation rejects relative, URL, UNC/device,
 Windows alternate-stream/reserved-device names, and symlink leaf paths. The file
 service writes atomically. The response reports the actual saved path, byte

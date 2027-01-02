@@ -10,6 +10,7 @@
 #include "widgets/input_password_edit.h"
 #include "widgets/input_text_edit.h"
 #include "widgets/radio_button_group.h"
+#include "widgets/segmented.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
 #include "widgets/switch.h"
@@ -161,6 +162,9 @@ Handle<adqt::widgets::AdSelect> select(const Metadata& metadata,
                                        const QVector<Choice>& choices = {},
                                        const Options& options = {},
                                        SelectKey key = SelectKey::Standard);
+Handle<adqt::widgets::AdSegmented> segmented(const Metadata& metadata,
+                                             const QVector<Choice>& choices = {},
+                                             const Options& options = {});
 Handle<adqt::widgets::AdSelect> comboBox(const Metadata& metadata,
                                          const QVector<Choice>& choices = {},
                                          const Options& options = {});

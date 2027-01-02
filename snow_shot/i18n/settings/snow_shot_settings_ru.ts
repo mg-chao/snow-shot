@@ -2072,6 +2072,10 @@
             <translation>Применяется к закреплённым изображениям, созданным из окна скриншота</translation>
         </message>
         <message>
+            <source>Applies to standard paper sizes</source>
+            <translation>Применяется к стандартным форматам бумаги</translation>
+        </message>
+        <message>
             <source>Applies when Copy current view copies an image</source>
             <translation>Применяется, когда «Копировать текущий вид» копирует изображение</translation>
         </message>
@@ -2420,6 +2424,10 @@
             <translation>Дочерние элементы</translation>
         </message>
         <message>
+            <source>Choose a standard paper size or match the image size</source>
+            <translation>Выберите стандартный формат бумаги или размер изображения</translation>
+        </message>
+        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>Выберите изображение для пользовательского меню Snow Shot в системном трее. Системные меню сохраняют свой вид. Очистите путь, чтобы убрать это оформление</translation>
         </message>
@@ -2530,10 +2538,6 @@
         <message>
             <source>Choose the microphone for MP4 and M4A recordings</source>
             <translation>Выберите микрофон для записи в форматах MP4 и M4A</translation>
-        </message>
-        <message>
-            <source>Choose the page size for manually and automatically saved PDF files</source>
-            <translation>Выберите размер страницы для PDF-файлов, сохраняемых вручную и автоматически</translation>
         </message>
         <message>
             <source>Choose the preferred API for screenshots and current-monitor captures; auto uses WGC on HDR displays and GDI otherwise</source>
@@ -3030,6 +3034,10 @@
         <message>
             <source>Default</source>
             <translation>По умолчанию</translation>
+        </message>
+        <message>
+            <source>Default PDF page size</source>
+            <translation>Размер страницы PDF по умолчанию</translation>
         </message>
         <message>
             <source>Default device</source>
@@ -3676,10 +3684,6 @@
             <translation>Режим масштабирования изображения</translation>
         </message>
         <message>
-            <source>Image size</source>
-            <translation>Размер изображения</translation>
-        </message>
-        <message>
             <source>Image splitting</source>
             <translation>Разделение изображения</translation>
         </message>
@@ -3818,10 +3822,6 @@
         <message>
             <source>Korean V5</source>
             <translation>Корейский V5</translation>
-        </message>
-        <message>
-            <source>Landscape A4</source>
-            <translation>A4, альбомная</translation>
         </message>
         <message>
             <source>Language</source>
@@ -4276,8 +4276,8 @@
             <translation>PDF</translation>
         </message>
         <message>
-            <source>PDF page size</source>
-            <translation>Размер страницы PDF</translation>
+            <source>PDF paper orientation</source>
+            <translation>Ориентация бумаги PDF</translation>
         </message>
         <message>
             <source>PNG</source>
@@ -4458,10 +4458,6 @@
         <message>
             <source>Play/pause</source>
             <translation>Воспроизведение/пауза</translation>
-        </message>
-        <message>
-            <source>Portrait A4</source>
-            <translation>A4, книжная</translation>
         </message>
         <message>
             <source>Power QoS</source>

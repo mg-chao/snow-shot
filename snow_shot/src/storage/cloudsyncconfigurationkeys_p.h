@@ -162,6 +162,7 @@ inline constexpr QAnyStringView kCloudSettingKeys[] = {
     "screenshot/compression_level",
     "screenshot/image_quality",
     "screenshot/pdf_page_size",
+    "screenshot/pdf_orientation",
     "screenshot/copy_image_file_to_clipboard",
     "screenshot/save_as_file_dialog",
     "screenshot/show_save_result",

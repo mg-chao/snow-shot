@@ -2072,6 +2072,10 @@
             <translation>適用於從螢幕截圖視窗固定到螢幕的截圖</translation>
         </message>
         <message>
+            <source>Applies to standard paper sizes</source>
+            <translation>僅適用於標準紙張</translation>
+        </message>
+        <message>
             <source>Applies when Copy current view copies an image</source>
             <translation>在「複製目前檢視」複製影像時執行</translation>
         </message>
@@ -2420,6 +2424,10 @@
             <translation>子元素</translation>
         </message>
         <message>
+            <source>Choose a standard paper size or match the image size</source>
+            <translation>選擇標準紙張大小，或使用影像大小</translation>
+        </message>
+        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>為 Snow Shot 自訂系統匣選單選擇影像。系統原生選單保留系統外觀。清空路徑可移除此佈景</translation>
         </message>
@@ -2530,10 +2538,6 @@
         <message>
             <source>Choose the microphone for MP4 and M4A recordings</source>
             <translation>選擇錄製 MP4 和 M4A 時使用的麥克風</translation>
-        </message>
-        <message>
-            <source>Choose the page size for manually and automatically saved PDF files</source>
-            <translation>選擇手動和自動儲存 PDF 檔案時使用的頁面大小</translation>
         </message>
         <message>
             <source>Choose the preferred API for screenshots and current-monitor captures; auto uses WGC on HDR displays and GDI otherwise</source>
@@ -3030,6 +3034,10 @@
         <message>
             <source>Default</source>
             <translation>預設</translation>
+        </message>
+        <message>
+            <source>Default PDF page size</source>
+            <translation>PDF 預設頁面大小</translation>
         </message>
         <message>
             <source>Default device</source>
@@ -3676,10 +3684,6 @@
             <translation>影像縮放效果</translation>
         </message>
         <message>
-            <source>Image size</source>
-            <translation>影像大小</translation>
-        </message>
-        <message>
             <source>Image splitting</source>
             <translation>影像分割</translation>
         </message>
@@ -3818,10 +3822,6 @@
         <message>
             <source>Korean V5</source>
             <translation>韓語 V5</translation>
-        </message>
-        <message>
-            <source>Landscape A4</source>
-            <translation>橫向 A4</translation>
         </message>
         <message>
             <source>Language</source>
@@ -4276,8 +4276,8 @@
             <translation>PDF</translation>
         </message>
         <message>
-            <source>PDF page size</source>
-            <translation>PDF 頁面大小</translation>
+            <source>PDF paper orientation</source>
+            <translation>PDF 紙張方向</translation>
         </message>
         <message>
             <source>PNG</source>
@@ -4458,10 +4458,6 @@
         <message>
             <source>Play/pause</source>
             <translation>播放/暫停</translation>
-        </message>
-        <message>
-            <source>Portrait A4</source>
-            <translation>直向 A4</translation>
         </message>
         <message>
             <source>Power QoS</source>

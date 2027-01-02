@@ -4,6 +4,8 @@
 #include "snow_shot/presentation/components/collagepdfpagegrid.h"
 #include "snow_shot/presentation/components/collagepdftemplatewidget.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
+#include "snow_shot/presentation/screenshotpdfexport.h"
+#include "snowimageqtcodec.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "widgets/scroll_area.h"
@@ -19,6 +21,7 @@
 #include <QJsonObject>
 #include <QScrollBar>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 
 #include <algorithm>
 #include <atomic>
@@ -170,9 +173,9 @@ QJsonObject gridScenario(int count) {
             std::max(maximumThumbnailBytes, grid.property("pageThumbnailBytes").toLongLong());
 
         auto settings = document.pdfSettings();
-        settings.orientation = sample % 2 == 0 ? ImageStitchingPdfOrientation::Portrait
-                                               : ImageStitchingPdfOrientation::Landscape;
-        settings.marginLeftMm = 10 + (sample % 7) * 0.25;
+        settings.page.orientation = sample % 2 == 0 ? snow_shot::pdf::Orientation::Portrait
+                                                    : snow_shot::pdf::Orientation::Landscape;
+        settings.page.margins.setLeft(10 + (sample % 7) * 0.25);
         timer.restart();
         document.setPdfSettings(settings);
         pump();
@@ -211,13 +214,13 @@ QJsonObject layoutScenario() {
     std::vector<double> samples;
     qreal checksum = 0;
     for (int sample = 0; sample < 48; ++sample) {
-        settings.orientation = sample % 2 == 0 ? ImageStitchingPdfOrientation::Portrait
-                                               : ImageStitchingPdfOrientation::Landscape;
-        settings.marginTopMm = 10 + (sample % 5) * 0.25;
+        settings.page.orientation = sample % 2 == 0 ? snow_shot::pdf::Orientation::Portrait
+                                                    : snow_shot::pdf::Orientation::Landscape;
+        settings.page.margins.setTop(10 + (sample % 5) * 0.25);
         QElapsedTimer timer;
         timer.start();
         for (int index = 0; index < 10000; ++index) {
-            const auto layout = calculateImageStitchingPdfPageLayout({64, 32768 + index}, settings);
+            const auto layout = settings.activePage().layout({64, 32768 + index});
             require(layout.isValid(), "large layout measurements remain valid");
             checksum += layout.imageMillimeters.width();
         }
@@ -290,12 +293,12 @@ QJsonObject templateScenario(int count) {
         placementSamples.push_back(milliseconds(timer));
 
         settings = document.pdfSettings();
-        settings.orientation = sample % 2 == 0 ? ImageStitchingPdfOrientation::Landscape
-                                               : ImageStitchingPdfOrientation::Portrait;
+        settings.page.orientation = sample % 2 == 0 ? snow_shot::pdf::Orientation::Landscape
+                                                    : snow_shot::pdf::Orientation::Portrait;
         settings.templateType = sample % 3 == 0 ? ImageStitchingPdfTemplateType::FiveImages
                                                 : ImageStitchingPdfTemplateType::NineImages;
-        settings.paperSize =
-            sample % 5 == 0 ? ImageStitchingPdfPaperSize::Letter : ImageStitchingPdfPaperSize::A4;
+        settings.templatePaperSize =
+            sample % 5 == 0 ? snow_shot::pdf::PaperSize::Letter : snow_shot::pdf::PaperSize::A4;
         settings.imageSpacingMm = 4 + (sample % 7) * .25;
         timer.restart();
         document.setPdfSettings(settings);
@@ -391,10 +394,7 @@ QJsonObject denseTemplateExportScenario() {
     return result;
 }
 
-QJsonObject longImageExportScenario() {
-    QTemporaryDir destination;
-    require(destination.isValid(), "create temporary PDF output directory");
-    ImageStitchingDocument document;
+QImage longImage() {
     QImage source(64, 65536, QImage::Format_RGBA8888);
     require(!source.isNull(), "allocate a four-million-pixel long-image fixture");
     source.setColorSpace(QColorSpace::SRgb);
@@ -407,6 +407,51 @@ QJsonObject longImageExportScenario() {
             row[x * 4 + 3] = static_cast<uchar>(y % 5 == 0 ? 127 : 255);
         }
     }
+    return source;
+}
+
+QJsonObject pageMeasurementScenario() {
+    // Compare two ways of obtaining the size of the same document after a page edit.
+    // Both start with the same prepared tiles. Neither includes image compression.
+    QString error;
+    const auto payload =
+        screenshot_pdf::prepare(snow_shot::image_codec::srgbRowSource(longImage()), 100, &error);
+    require(payload && payload->tiles.size() > 1, "prepare a multi-tile document with alpha");
+    std::vector<double> measurements;
+    std::vector<double> writes;
+    ScreenshotPdfOptions options;
+    qint64 bytes = 0;
+    for (int sample = 0; sample < 32; ++sample) {
+        options.metadata.title = QStringLiteral("Scrolling capture %1").arg(sample);
+        options.page.orientation = sample % 2 == 0 ? snow_shot::pdf::Orientation::Portrait
+                                                   : snow_shot::pdf::Orientation::Landscape;
+        options.page.margins = snow_shot::pdf::uniformMargins(sample * 0.25);
+        QElapsedTimer timer;
+        timer.start();
+        const auto measured = screenshot_pdf::measure(payload, options, &error);
+        measurements.push_back(milliseconds(timer));
+        QTemporaryFile file;
+        timer.restart();
+        require(file.open() && screenshot_pdf::write(payload, &file, options, &error) &&
+                    file.flush(),
+                "write the same document to a temporary file");
+        writes.push_back(milliseconds(timer));
+        bytes = file.size();
+        require(measured == bytes, "every measured document size matches the written bytes");
+    }
+    QJsonObject result{{QStringLiteral("scenario"), QStringLiteral("page_edit_file_size")},
+                       {QStringLiteral("tiles"), payload->tiles.size()},
+                       {QStringLiteral("output_bytes"), bytes}};
+    distribution(result, QStringLiteral("measure"), std::move(measurements));
+    distribution(result, QStringLiteral("write_temporary_pdf"), std::move(writes));
+    return result;
+}
+
+QJsonObject longImageExportScenario() {
+    QTemporaryDir destination;
+    require(destination.isValid(), "create temporary PDF output directory");
+    ImageStitchingDocument document;
+    QImage source = longImage();
     const auto first = document.append(source, QStringLiteral("long-original"));
     const auto second = document.append(source, QStringLiteral("long-rotated"));
     const auto third = document.append(source, QStringLiteral("long-flipped"));
@@ -463,6 +508,7 @@ int main(int argc, char** argv) {
         for (const int images : {100, 1000, 10000})
             scenarios.append(templateScenario(images));
         scenarios.append(layoutScenario());
+        scenarios.append(pageMeasurementScenario());
         scenarios.append(longImageExportScenario());
         scenarios.append(denseTemplateExportScenario());
         const QJsonObject report{{QStringLiteral("benchmark"), QStringLiteral("collage_pdf")},

@@ -380,7 +380,7 @@ struct ScreenshotExportArtifact::FileSource final {
     QString path;
     QByteArray bytes;
     ScreenshotImageRowSource rows;
-    std::shared_ptr<screenshot_pdf::Payload> pdf;
+    screenshot_pdf::PreparedImage pdf;
     qint64 byteCount = 0;
 
     [[nodiscard]] std::optional<snow_shot::storage::PreparedPngPayload> originalPng() const {
@@ -1751,15 +1751,14 @@ bool ScreenshotExportArtifact::requestQuickSave(QObject* receiver,
     }
     if (!requestedAt.isValid())
         requestedAt = QDateTime::currentDateTime();
-    return requestAutomaticSave(
-        receiver,
-        {snow_shot::storage::expandScreenshotExportDirectory(directory, requestedAt,
-                                                             exportContext())},
-        ScreenshotImageFileService::formatForKey(settings.imageFormat()),
-        settings.autoSaveFilenameFormat(),
-        snow_shot::presentation::screenshotEncodingOptions(settings), std::move(callback),
-        ScreenshotPdfOptions{screenshot_pdf::pageSizeForKey(settings.pdfPageSize())}, requestedAt,
-        retainFile);
+    return requestAutomaticSave(receiver,
+                                {snow_shot::storage::expandScreenshotExportDirectory(
+                                    directory, requestedAt, exportContext())},
+                                ScreenshotImageFileService::formatForKey(settings.imageFormat()),
+                                settings.autoSaveFilenameFormat(),
+                                snow_shot::presentation::screenshotEncodingOptions(settings),
+                                std::move(callback), ScreenshotPdfOptions{settings.pdfPage()},
+                                requestedAt, retainFile);
 }
 
 bool ScreenshotExportArtifact::requestPreparedFileWriter(QObject* receiver,
@@ -1787,9 +1786,9 @@ bool ScreenshotExportArtifact::requestPreparedFileWriter(QObject* receiver,
                                       : qint64{1024 * 1024};
             writer.write = [source = std::move(source), format, encoding,
                             pdf](const QString& path, const QString& fileName,
-                                 const std::function<bool()>& cancelled, bool retainFile) mutable {
-                if (format == ScreenshotImageFileFormat::Pdf)
-                    pdf.title = QFileInfo(fileName).completeBaseName();
+                                 const std::function<bool()>& cancelled, bool retainFile) {
+                const auto options =
+                    format == ScreenshotImageFileFormat::Pdf ? pdf.forFile(fileName) : pdf;
                 if (source->png.isValid())
                     return ScreenshotImageFileService::write(source->png, path, cancelled,
                                                              retainFile);
@@ -1798,11 +1797,11 @@ bool ScreenshotExportArtifact::requestPreparedFileWriter(QObject* receiver,
                         source->bytes, path, format, cancelled, retainFile);
                 if (source->rows.isValid())
                     return ScreenshotImageFileService::write(
-                        withCancellation(source->rows, cancelled), path, format, pdf, encoding,
+                        withCancellation(source->rows, cancelled), path, format, options, encoding,
                         retainFile);
                 if (source->pdf)
-                    return ScreenshotImageFileService::writePdf(*source->pdf, path, pdf, cancelled,
-                                                                retainFile);
+                    return ScreenshotImageFileService::writePdf(source->pdf, path, options,
+                                                                cancelled, retainFile);
                 return ScreenshotImageFileService::writeEncodedFile(source->path, path, format,
                                                                     cancelled, retainFile);
             };
@@ -1949,11 +1948,11 @@ void ScreenshotExportArtifact::requestPreparedFile(ScreenshotImageRowSource rows
                                                    ScreenshotImageEncodingOptions encoding,
                                                    FileSourceCallback callback) {
     const auto options = ScreenshotImageFileService::encodeOptions(format, encoding);
-    const int quality =
-        (format == ScreenshotImageFileFormat::Pdf || format == ScreenshotImageFileFormat::Jpeg)
-            ? qMax(1, options.quality)
-        : ScreenshotImageFileService::supportsQuality(format) ? options.quality
-                                                              : 100;
+    const int quality = format == ScreenshotImageFileFormat::Pdf
+                            ? screenshot_pdf::effectiveQuality(encoding.quality)
+                        : format == ScreenshotImageFileFormat::Jpeg ? qMax(1, options.quality)
+                        : ScreenshotImageFileService::supportsQuality(format) ? options.quality
+                                                                              : 100;
     const int effort =
         (format == ScreenshotImageFileFormat::Png || format == ScreenshotImageFileFormat::Tiff)
             ? options.compression_level
@@ -2070,8 +2069,7 @@ void ScreenshotExportArtifact::requestPreparedFile(ScreenshotImageRowSource rows
                 notify(format);
             QString error;
             if (format == ScreenshotImageFileFormat::Pdf) {
-                prepared->pdf =
-                    screenshot_pdf::prepare(rows, qBound(0, encoding.quality, 100), &error);
+                prepared->pdf = screenshot_pdf::prepare(rows, encoding.quality, &error);
                 if (prepared->pdf)
                     prepared->byteCount = QFileInfo(prepared->pdf->path()).size();
             } else if (format == ScreenshotImageFileFormat::Tiff) {
@@ -2358,7 +2356,7 @@ ScreenshotExportArtifact::FileSourceCallback ScreenshotExportArtifact::makeFileS
                         retainFile, firstSuffix);
                 } else if (source->pdf) {
                     saved = ScreenshotImageFileService::savePdfAutomatically(
-                        *source->pdf, directories, filenameFormat, requestedAt, pdf, cancelled,
+                        source->pdf, directories, filenameFormat, requestedAt, pdf, cancelled,
                         names, retainFile, firstSuffix);
                 } else {
                     saved = ScreenshotImageFileService::saveEncodedAutomatically(

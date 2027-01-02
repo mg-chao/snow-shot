@@ -4,11 +4,19 @@
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryFile>
 #include <QtEndian>
 #include <cmath>
 #include <cstring>
 #include <limits>
+
+ScreenshotPdfOptions ScreenshotPdfOptions::forFile(const QString& name) const {
+    auto result = *this;
+    if (result.metadata.title.isEmpty())
+        result.metadata.title = QFileInfo(name).completeBaseName();
+    return result;
+}
 
 namespace screenshot_pdf {
 namespace {
@@ -154,11 +162,18 @@ class RasterBand {
 };
 class Writer {
   public:
-    explicit Writer(QIODevice* device) : m_device(device) {}
+    // A null sink counts bytes, including object offsets and the cross-reference table.
+    explicit Writer(QIODevice* device = nullptr) : m_device(device) {}
+    [[nodiscard]] bool measuring() const {
+        return m_device == nullptr;
+    }
+    [[nodiscard]] qint64 size() const {
+        return m_position;
+    }
     bool put(const QByteArray& bytes) {
         if (!m_ok)
             return false;
-        m_ok = m_device->write(bytes) == bytes.size();
+        m_ok = measuring() || m_device->write(bytes) == bytes.size();
         m_position += bytes.size();
         return m_ok;
     }
@@ -168,12 +183,17 @@ class Writer {
         put(QByteArray::number(id) + " 0 obj\n" + contents + "\nendobj\n");
         return id;
     }
-    int stream(const QByteArray& dictionary, const QByteArray& data) {
+    int stream(const QByteArray& dictionary, qsizetype length, const QByteArray& data) {
         const int id = int(m_offsets.size());
         m_offsets.push_back(m_position);
         put(QByteArray::number(id) + " 0 obj\n<< " + dictionary + " /Length " +
-            QByteArray::number(data.size()) + " >>\nstream\n");
-        put(data);
+            QByteArray::number(length) + " >>\nstream\n");
+        if (measuring())
+            m_position += length;
+        else if (length != data.size())
+            m_ok = false;
+        else
+            put(data);
         put("\nendstream\nendobj\n");
         return id;
     }
@@ -204,34 +224,12 @@ class Writer {
 };
 } // namespace
 
-ScreenshotPdfPageSize pageSizeForKey(const QString& key) {
-    if (key == QStringLiteral("image_size"))
-        return ScreenshotPdfPageSize::ImageSize;
-    if (key == QStringLiteral("a4_landscape"))
-        return ScreenshotPdfPageSize::LandscapeA4;
-    return ScreenshotPdfPageSize::PortraitA4;
-}
-Layout layout(QSize pixels, ScreenshotPdfPageSize pageSize) {
-    if (pixels.isEmpty())
-        return {};
-    QSizeF page = QSizeF(pixels) * (72.0 / 96.0);
-    if (pageSize != ScreenshotPdfPageSize::ImageSize) {
-        page = QSizeF(210.0 * 72.0 / 25.4, 297.0 * 72.0 / 25.4);
-        if (pageSize == ScreenshotPdfPageSize::LandscapeA4)
-            page.transpose();
-    }
-    const double scale = qMin(page.width() / pixels.width(), page.height() / pixels.height());
-    const QSizeF image = QSizeF(pixels) * scale;
-    return {page, QRectF(QPointF((page.width() - image.width()) / 2,
-                                 (page.height() - image.height()) / 2),
-                         image)};
-}
 QString Payload::path() const {
     return directory.filePath(QStringLiteral("tiles.bin"));
 }
 
-std::shared_ptr<Payload> prepare(const ScreenshotImageRowSource& source, int quality,
-                                 QString* error, bool verifiedOpaque, const Progress& progress) {
+PreparedImage prepare(const ScreenshotImageRowSource& source, int quality, QString* error,
+                      bool verifiedOpaque, const Progress& progress) {
     if (!source.isValid() ||
         ((source.size.width() > 1000000 || source.size.height() > 1000000) &&
          !source.reserveResources) ||
@@ -258,7 +256,7 @@ std::shared_ptr<Payload> prepare(const ScreenshotImageRowSource& source, int qua
         progress(0);
     auto result = std::make_shared<Payload>();
     result->size = source.size;
-    result->quality = qBound(1, quality, 100);
+    result->quality = effectiveQuality(quality);
     QFile file(result->path());
     if (!result->directory.isValid() || !file.open(QIODevice::WriteOnly)) {
         if (error)
@@ -356,11 +354,11 @@ std::shared_ptr<Payload> prepare(const ScreenshotImageRowSource& source, int qua
     return result;
 }
 
-bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* output,
-                   const ScreenshotPdfOptions& options, QString* error, const Cancelled& cancelled,
-                   const DocumentProgress& progress) {
-    if (!output || !output->isWritable() || !produce || pageCount <= 0 ||
-        pageCount > (std::numeric_limits<int>::max() - 4) / 2)
+namespace {
+bool serialize(Writer& writer, qsizetype pageCount, const PageProducer& produce,
+               const Metadata& metadata, QString* error, const Cancelled& cancelled,
+               const DocumentProgress& progress) {
+    if (!produce || pageCount <= 0 || pageCount > (std::numeric_limits<int>::max() - 4) / 2)
         return fail(error);
     struct WrittenPage {
         QSizeF size;
@@ -369,7 +367,6 @@ bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* 
         int contents = 0;
     };
     QList<WrittenPage> written;
-    Writer writer(output);
     if (!writer.put("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"))
         return fail(error);
     for (qsizetype index = 0; index < pageCount; ++index) {
@@ -378,37 +375,34 @@ bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* 
         Page prepared;
         if (!produce(index, &prepared, error))
             return false;
-        const auto& geometry = prepared.geometry;
+        const auto size = prepared.pageMillimeters;
         const auto positive = [](qreal value) { return std::isfinite(value) && value > 0; };
         const auto validRect = [&positive](const QRectF& rect) {
             return positive(rect.width()) && positive(rect.height()) &&
                    std::isfinite(rect.left()) && std::isfinite(rect.top()) &&
                    std::isfinite(rect.right()) && std::isfinite(rect.bottom());
         };
-        if (!positive(geometry.pagePoints.width()) || !positive(geometry.pagePoints.height()))
-            return fail(error);
-        if (prepared.layers.isEmpty() && prepared.payload)
-            prepared.layers.append({prepared.payload, geometry.imagePoints, std::nullopt});
-        if (prepared.layers.isEmpty())
+        if (!snow_shot::pdf::validDimension(size.width()) ||
+            !snow_shot::pdf::validDimension(size.height()) || prepared.layers.isEmpty())
             return fail(error);
         qsizetype totalTiles = 0;
         for (const auto& layer : prepared.layers) {
-            const QRectF bounds = layer.clipPoints.value_or(layer.imagePoints);
+            const QRectF bounds = layer.clipMillimeters.value_or(layer.imageMillimeters);
             if (!layer.payload || layer.payload->size.isEmpty() || layer.payload->tiles.isEmpty() ||
-                !validRect(layer.imagePoints) || !validRect(bounds) || bounds.left() < -1e-7 ||
-                bounds.top() < -1e-7 || bounds.right() > geometry.pagePoints.width() + 1e-7 ||
-                bounds.bottom() > geometry.pagePoints.height() + 1e-7 ||
+                !validRect(layer.imageMillimeters) || !validRect(bounds) || bounds.left() < -1e-7 ||
+                bounds.top() < -1e-7 || bounds.right() > size.width() + 1e-7 ||
+                bounds.bottom() > size.height() + 1e-7 ||
                 layer.payload->tiles.size() > std::numeric_limits<qsizetype>::max() - totalTiles)
                 return fail(error);
             totalTiles += layer.payload->tiles.size();
         }
         WrittenPage page;
-        page.unit =
-            qMax(1.0, std::ceil(qMax(geometry.pagePoints.width(), geometry.pagePoints.height()) /
-                                14400.0));
+        const auto points = size * snow_shot::pdf::pointsPerMillimeter;
+        page.unit = qMax(1.0, std::ceil(qMax(points.width(), points.height()) / 14400.0));
         if (page.unit > 75000)
             return fail(error);
-        page.size = geometry.pagePoints / page.unit;
+        const auto unitsPerMm = snow_shot::pdf::pointsPerMillimeter / page.unit;
+        page.size = size * unitsPerMm;
         QByteArray content = "1 1 1 rg\n0 0 " + number(page.size.width()) + ' ' +
                              number(page.size.height()) + " re f\n";
         qsizetype tileIndex = 0;
@@ -418,65 +412,78 @@ bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* 
             if (isCancelled(cancelled, error))
                 return false;
             const auto& payload = *layer.payload;
-            QFile input(payload.path());
-            if (!input.open(QIODevice::ReadOnly)) {
-                if (error)
-                    *error = input.errorString();
-                return false;
+            QFile input;
+            if (!writer.measuring()) {
+                input.setFileName(payload.path());
+                if (!input.open(QIODevice::ReadOnly)) {
+                    if (error)
+                        *error = input.errorString();
+                    return false;
+                }
             }
-            const double scaleX = layer.imagePoints.width() / payload.size.width() / page.unit;
-            const double scaleY = layer.imagePoints.height() / payload.size.height() / page.unit;
+            const auto toUnits = [unitsPerMm](const QRectF& rect) {
+                return QRectF(rect.topLeft() * unitsPerMm, rect.size() * unitsPerMm);
+            };
+            const auto image = toUnits(layer.imageMillimeters);
+            const auto clip = layer.clipMillimeters ? toUnits(*layer.clipMillimeters) : QRectF{};
             content += "q\n";
-            if (layer.clipPoints) {
-                const auto& clip = *layer.clipPoints;
-                content += number(clip.left() / page.unit) + ' ' +
-                           number(page.size.height() - clip.bottom() / page.unit) + ' ' +
-                           number(clip.width() / page.unit) + ' ' +
-                           number(clip.height() / page.unit) + " re W n\n";
+            if (layer.clipMillimeters) {
+                content += number(clip.left()) + ' ' + number(page.size.height() - clip.bottom()) +
+                           ' ' + number(clip.width()) + ' ' + number(clip.height()) + " re W n\n";
             }
+            // Map shared pixel boundaries once per edge. This keeps a full-bleed image
+            // exactly on the page and avoids rounding gaps between adjacent tiles.
+            const auto x = [&](int pixel) {
+                return image.left() + image.width() * (qreal(pixel) / payload.size.width());
+            };
+            const auto y = [&](int pixel) {
+                return image.top() + image.height() * (qreal(pixel) / payload.size.height());
+            };
             for (const Tile& tile : payload.tiles) {
                 if (isCancelled(cancelled, error))
                     return false;
-                const double left = layer.imagePoints.left() / page.unit + tile.rect.x() * scaleX;
-                const double top = layer.imagePoints.top() / page.unit + tile.rect.y() * scaleY;
-                const QSizeF tileSize(tile.rect.width() * scaleX, tile.rect.height() * scaleY);
-                // Fully clipped tiles need no PDF objects or disk reads. Advance progress even
-                // when an image has been moved entirely outside its cell.
-                if (layer.clipPoints &&
-                    !QRectF(QPointF(left, top), tileSize)
-                         .intersects(QRectF(layer.clipPoints->topLeft() / page.unit,
-                                            layer.clipPoints->size() / page.unit))) {
+                const auto& rect = tile.rect;
+                const QRectF bounds(
+                    QPointF(x(rect.x()), y(rect.y())),
+                    QPointF(x(rect.x() + rect.width()), y(rect.y() + rect.height())));
+                // Fully clipped tiles need no PDF objects or disk reads.
+                if (layer.clipMillimeters && !bounds.intersects(clip)) {
                     if (progress)
                         progress(index, qreal(++tileIndex) / qreal(totalTiles));
                     continue;
                 }
-                if (!input.seek(tile.offset))
+                if (tile.colorBytes <= 0 || tile.alphaBytes < 0)
                     return fail(error);
-                const QByteArray color = input.read(tile.colorBytes);
-                const QByteArray alpha = input.read(tile.alphaBytes);
-                if (color.size() != tile.colorBytes || alpha.size() != tile.alphaBytes)
-                    return fail(error);
+                QByteArray color;
+                QByteArray alpha;
+                if (!writer.measuring()) {
+                    if (!input.seek(tile.offset))
+                        return fail(error);
+                    color = input.read(tile.colorBytes);
+                    alpha = input.read(tile.alphaBytes);
+                }
                 const QByteArray dimensions = " /Width " + QByteArray::number(tile.rect.width()) +
                                               " /Height " + QByteArray::number(tile.rect.height()) +
                                               " /BitsPerComponent 8";
                 int mask = 0;
-                if (!alpha.isEmpty())
+                if (tile.alphaBytes > 0)
                     mask = writer.stream("/Type /XObject /Subtype /Image /ColorSpace /DeviceGray "
                                          "/Filter /FlateDecode" +
                                              dimensions,
-                                         alpha);
+                                         tile.alphaBytes, alpha);
                 const int id = writer.stream(
                     "/Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /Interpolate false "
                     "/Filter " +
                         QByteArray(payload.quality == 100 ? "/FlateDecode" : "/DCTDecode") +
                         dimensions +
                         (mask ? " /SMask " + QByteArray::number(mask) + " 0 R" : QByteArray{}),
-                    color);
+                    tile.colorBytes, color);
                 const QByteArray name = "/Im" + QByteArray::number(id);
                 page.resources += name + ' ' + QByteArray::number(id) + " 0 R ";
-                const double bottom = page.size.height() - top - tileSize.height();
-                content += "q\n" + number(tileSize.width()) + " 0 0 " + number(tileSize.height()) +
-                           ' ' + number(left) + ' ' + number(bottom) + " cm\n" + name + " Do\nQ\n";
+                const double bottom = page.size.height() - bounds.bottom();
+                content += "q\n" + number(bounds.width()) + " 0 0 " + number(bounds.height()) +
+                           ' ' + number(bounds.left()) + ' ' + number(bottom) + " cm\n" + name +
+                           " Do\nQ\n";
                 if (!writer.isOk())
                     return fail(error);
                 if (progress)
@@ -484,7 +491,7 @@ bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* 
             }
             content += "Q\n";
         }
-        page.contents = writer.stream({}, content);
+        page.contents = writer.stream({}, content.size(), content);
         written.append(std::move(page));
         // 'prepared' owns only this page's staging files, which are retired here.
     }
@@ -507,9 +514,9 @@ bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* 
     const int root =
         writer.object("<< /Type /Catalog /Pages " + QByteArray::number(pages) + " 0 R >>");
     const QDateTime time =
-        options.creationTime.isValid() ? options.creationTime : QDateTime::currentDateTimeUtc();
+        metadata.creationTime.isValid() ? metadata.creationTime : QDateTime::currentDateTimeUtc();
     const int info =
-        writer.object("<< /Title " + pdfString(options.title) + " /Creator " +
+        writer.object("<< /Title " + pdfString(metadata.title) + " /Creator " +
                       pdfString(QStringLiteral("Snow Shot")) + " /CreationDate (D:" +
                       time.toUTC().toString(QStringLiteral("yyyyMMddHHmmss")).toLatin1() + "Z) >>");
     if (isCancelled(cancelled, error))
@@ -517,16 +524,45 @@ bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* 
     return writer.finish(root, info) || fail(error);
 }
 
-bool write(const Payload& payload, QIODevice* output, const ScreenshotPdfOptions& options,
+bool serializeImage(Writer& writer, const PreparedImage& payload,
+                    const ScreenshotPdfOptions& options, QString* error,
+                    const Cancelled& cancelled) {
+    if (!payload)
+        return fail(error);
+    const auto layout = options.page.layout(payload->size);
+    return serialize(writer, 1,
+                     [&](qsizetype, Page* page, QString*) {
+                         page->pageMillimeters = layout.pageMillimeters;
+                         page->layers.append({payload, layout.imageMillimeters, std::nullopt});
+                         return true;
+                     },
+                     options.metadata, error, cancelled, {});
+}
+} // namespace
+
+bool writeDocument(qsizetype pageCount, const PageProducer& produce, QIODevice* output,
+                   const Metadata& metadata, QString* error, const Cancelled& cancelled,
+                   const DocumentProgress& progress) {
+    if (!output || !output->isWritable())
+        return fail(error);
+    Writer writer(output);
+    return serialize(writer, pageCount, produce, metadata, error, cancelled, progress);
+}
+
+std::optional<qint64> measure(const PreparedImage& payload, const ScreenshotPdfOptions& options,
+                              QString* error) {
+    Writer counter;
+    if (!serializeImage(counter, payload, options, error, {}))
+        return std::nullopt;
+    return counter.size();
+}
+
+bool write(const PreparedImage& payload, QIODevice* output, const ScreenshotPdfOptions& options,
            QString* error, const Cancelled& cancelled) {
-    return writeDocument(
-        1,
-        [&payload, &options](qsizetype, Page* page, QString*) {
-            page->payload = std::shared_ptr<const Payload>(&payload, [](const Payload*) {});
-            page->geometry = layout(payload.size, options.pageSize);
-            return true;
-        },
-        output, options, error, cancelled);
+    if (!output || !output->isWritable())
+        return fail(error);
+    Writer writer(output);
+    return serializeImage(writer, payload, options, error, cancelled);
 }
 
 bool decodeTiles(const Payload& payload, const std::function<bool(QRect, const QImage&)>& consume,

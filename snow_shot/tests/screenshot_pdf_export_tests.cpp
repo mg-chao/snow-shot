@@ -4,12 +4,14 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QTimeZone>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -57,32 +59,75 @@ void validateStructure(const QByteArray& pdf, int pages = 1) {
             "PDF creator must identify Snow Shot");
 }
 void layoutRules() {
+    using namespace snow_shot::pdf;
+    PageSettings draft;
+    draft.customMillimeters.setWidth(std::numeric_limits<qreal>::quiet_NaN());
+    require(draft.layout({100, 100}).isValid(), "standard paper ignores custom dimension drafts");
+    draft.margins = uniformMargins(-1);
+    draft.paperSize = PaperSize::ImageSize;
+    require(draft.layout({100, 100}).isValid(), "image-sized paper ignores hidden margin drafts");
+    draft.paperSize = PaperSize::Custom;
+    require(!draft.isValid(), "a draft becomes invalid when the affected field is active");
+    for (const auto& paper : papers) {
+        if (paper.size == PaperSize::ImageSize)
+            continue;
+        for (const auto orientation : {Orientation::Portrait, Orientation::Landscape}) {
+            const PageSettings settings{
+                paper.size, orientation, {300.25, 200.5}, uniformMargins(8.5)};
+            const auto expected =
+                paper.size == PaperSize::Custom
+                    ? settings.customMillimeters
+                    : (orientation == Orientation::Portrait ? paper.millimeters
+                                                            : paper.millimeters.transposed());
+            for (const QSize pixels : {QSize(500, 200), QSize(200, 500)}) {
+                const auto geometry = settings.layout(pixels);
+                const auto center = geometry.imageMillimeters.center();
+                require(
+                    geometry.pageMillimeters == expected &&
+                        center == QPointF(geometry.pageMillimeters.width(),
+                                          geometry.pageMillimeters.height()) /
+                                      2 &&
+                        std::abs(qMin(geometry.imageMillimeters.left(),
+                                      geometry.imageMillimeters.top()) -
+                                 8.5) < 1e-8,
+                    "standard paper follows its explicit orientation for any image aspect ratio");
+            }
+        }
+    }
+    require(PageSettings{PaperSize::A4, Orientation::Portrait, {210, 297}, uniformMargins(105)}
+                .layout({100, 100})
+                .pageMillimeters.isEmpty(),
+            "an empty printable area cannot be exported");
     for (QSize size :
          {QSize(1, 1), QSize(96, 192), QSize(4000, 100), QSize(100, 60000), QSize(3000, 4000)}) {
-        const auto original = screenshot_pdf::layout(size, ScreenshotPdfPageSize::ImageSize);
-        require(original.pagePoints == QSizeF(size) * 0.75 &&
-                    original.imagePoints.topLeft() == QPointF(),
+        const auto original = PageSettings{PaperSize::ImageSize}.layout(size);
+        require(original.pageMillimeters == QSizeF(size) * millimetersPerPixel &&
+                    original.imageMillimeters.topLeft() == QPointF(),
                 "image-size pages must use exactly 96 DPI");
-        for (auto paper : {ScreenshotPdfPageSize::PortraitA4, ScreenshotPdfPageSize::LandscapeA4}) {
-            const auto geometry = screenshot_pdf::layout(size, paper);
+        for (auto paper : {snow_shot::pdf::PageSettings{},
+                           snow_shot::pdf::PageSettings{snow_shot::pdf::PaperSize::A4,
+                                                        snow_shot::pdf::Orientation::Landscape}}) {
+            const auto geometry = paper.layout(size);
             const QSizeF expected =
-                paper == ScreenshotPdfPageSize::PortraitA4 ? QSizeF(210, 297) : QSizeF(297, 210);
-            require(std::abs(geometry.pagePoints.width() - expected.width() * 72 / 25.4) < 1e-8 &&
-                        std::abs(geometry.pagePoints.height() - expected.height() * 72 / 25.4) <
-                            1e-8,
+                paper == snow_shot::pdf::PageSettings{} ? QSizeF(210, 297) : QSizeF(297, 210);
+            require(std::abs(geometry.pageMillimeters.width() - expected.width()) < 1e-8 &&
+                        std::abs(geometry.pageMillimeters.height() - expected.height()) < 1e-8,
                     "A4 dimensions must be physical millimeters");
-            require(geometry.imagePoints.left() >= -1e-8 && geometry.imagePoints.top() >= -1e-8 &&
-                        geometry.imagePoints.right() <= geometry.pagePoints.width() + 1e-8 &&
-                        geometry.imagePoints.bottom() <= geometry.pagePoints.height() + 1e-8,
-                    "the whole image must fit without cropping");
-            require(std::abs(geometry.imagePoints.center().x() - geometry.pagePoints.width() / 2) <
-                            1e-8 &&
-                        std::abs(geometry.imagePoints.center().y() -
-                                 geometry.pagePoints.height() / 2) < 1e-8,
+            require(
+                geometry.imageMillimeters.left() >= -1e-8 &&
+                    geometry.imageMillimeters.top() >= -1e-8 &&
+                    geometry.imageMillimeters.right() <= geometry.pageMillimeters.width() + 1e-8 &&
+                    geometry.imageMillimeters.bottom() <= geometry.pageMillimeters.height() + 1e-8,
+                "the whole image must fit without cropping");
+            require(std::abs(geometry.imageMillimeters.center().x() -
+                             geometry.pageMillimeters.width() / 2) < 1e-8 &&
+                        std::abs(geometry.imageMillimeters.center().y() -
+                                 geometry.pageMillimeters.height() / 2) < 1e-8,
                     "image must be centered");
-            require(std::abs(geometry.imagePoints.width() / geometry.imagePoints.height() -
-                             double(size.width()) / size.height()) < 1e-8,
-                    "page fitting must preserve aspect ratio");
+            require(
+                std::abs(geometry.imageMillimeters.width() / geometry.imageMillimeters.height() -
+                         double(size.width()) / size.height()) < 1e-8,
+                "page fitting must preserve aspect ratio");
         }
     }
 }
@@ -120,23 +165,35 @@ void losslessTilesAndMetadata(const QString& directory) {
             "all lossless tiles must decode");
     const QDateTime time(QDate(2026, 9, 13), QTime(11, 12, 13),
                          QTimeZone::fromSecondsAheadOfUtc(8 * 3600));
-    for (auto paper : {ScreenshotPdfPageSize::ImageSize, ScreenshotPdfPageSize::PortraitA4,
-                       ScreenshotPdfPageSize::LandscapeA4}) {
-        const QString name = QStringLiteral("lossless-%1.pdf").arg(int(paper));
+    for (auto paper : {snow_shot::pdf::PageSettings{snow_shot::pdf::PaperSize::ImageSize},
+                       snow_shot::pdf::PageSettings{},
+                       snow_shot::pdf::PageSettings{snow_shot::pdf::PaperSize::A4,
+                                                    snow_shot::pdf::Orientation::Landscape}}) {
+        const QString name = QStringLiteral("lossless-%1-%2.pdf")
+                                 .arg(int(paper.paperSize))
+                                 .arg(int(paper.orientation));
         const auto saved = ScreenshotImageFileService::writePdf(
-            *payload, QDir(directory).filePath(name), {paper, 100, {}, time});
+            payload, QDir(directory).filePath(name), {paper, {{}, time}});
         require(saved.succeeded(), "lossless PDF must save");
         const auto pdf = read(saved.path);
         validateStructure(pdf);
+        require(screenshot_pdf::measure(payload,
+                                        ScreenshotPdfOptions{paper, {{}, time}}.forFile(name),
+                                        &error) == pdf.size(),
+                "measurement includes multiple tiles, masks, metadata and exact xref offsets");
         require(pdf.contains("/SMask") && !pdf.contains("/DCTDecode"),
                 "lossless transparency requires a soft mask");
         require(pdf.contains("/CreationDate (D:20260913031213Z)"),
                 "creation time must retain its timezone meaning");
     }
     const auto unicode = ScreenshotImageFileService::writePdf(
-        *payload, QDir(directory).filePath(QString::fromUtf8("capture-\xe9\x9b\xaa.pdf")), {});
+        payload, QDir(directory).filePath(QString::fromUtf8("capture-\xe9\x9b\xaa.pdf")), {});
     require(unicode.succeeded() && read(unicode.path).contains("96ea>"),
             "Unicode filename must become PDF title");
+    const auto options = ScreenshotPdfOptions{}.forFile(unicode.path);
+    require(QFile::remove(payload->path()) &&
+                screenshot_pdf::measure(payload, options, &error) == QFileInfo(unicode.path).size(),
+            "size measurement needs only the tile index, even with a Unicode title");
 }
 void wideRowBands() {
     // A 2048-high band exceeds the memory budget and must use the bounded disk fallback.
@@ -212,10 +269,13 @@ void lossyAndAutomatic(const QString& directory) {
                     differs,
                 "quality 1 and 99 must use the lossy path");
         const auto saved = ScreenshotImageFileService::writePdf(
-            *payload, QDir(directory).filePath(QStringLiteral("lossy-%1.pdf").arg(quality)), {});
+            payload, QDir(directory).filePath(QStringLiteral("lossy-%1.pdf").arg(quality)), {});
         require(saved.succeeded(), "lossy PDF must save");
         const QByteArray pdf = read(saved.path);
         validateStructure(pdf);
+        require(screenshot_pdf::measure(payload, ScreenshotPdfOptions{}.forFile(saved.path),
+                                        &error) == pdf.size(),
+                "lossy measurements match the actual PDF");
         require(pdf.contains("/DCTDecode") && !pdf.contains("/SMask"),
                 "lossy PDF must directly embed opaque JPEG");
     }
@@ -224,14 +284,15 @@ void lossyAndAutomatic(const QString& directory) {
     source.setDevicePixelRatio(2);
     const auto saved = ScreenshotImageFileService::saveAutomatically(
         source, {directory}, ScreenshotImageFileFormat::Pdf, QStringLiteral("automatic"),
-        QDateTime::currentDateTime(), {ScreenshotPdfPageSize::ImageSize, 1});
+        QDateTime::currentDateTime(),
+        {snow_shot::pdf::PageSettings{snow_shot::pdf::PaperSize::ImageSize}});
     require(saved.succeeded(), "automatic PDF must save");
     const auto pdf = read(saved.path);
     require(pdf.contains("006100750074006f006d0061007400690063>"),
             "automatic PDF title must use the output name, not the random staging name");
     require(pdf.contains("/MediaBox [0 0 192.75000000 192.75000000]") &&
                 !pdf.contains("/DCTDecode"),
-            "automatic PDF must force lossless and use pixels at 96 DPI regardless of source DPI");
+            "automatic PDF defaults to lossless and use pixels at 96 DPI regardless of source DPI");
     const auto second = ScreenshotImageFileService::saveAutomatically(
         source, {directory}, ScreenshotImageFileFormat::Pdf, QStringLiteral("automatic"));
     require(second.succeeded() && second.path.endsWith(QStringLiteral("automatic_1.pdf")),
@@ -248,7 +309,7 @@ void cancellationAndFailures(const QString& directory) {
             "existing file fixture must write");
     file.close();
     const auto cancelled =
-        ScreenshotImageFileService::writePdf(*payload, path, {}, [] { return true; });
+        ScreenshotImageFileService::writePdf(payload, path, {}, [] { return true; });
     require(!cancelled.succeeded() && !cancelled.error.isEmpty() && read(path) == "existing",
             "cancel must preserve existing file");
     const auto cancelledImage = ScreenshotImageFileService::write(
@@ -256,7 +317,7 @@ void cancellationAndFailures(const QString& directory) {
     require(!cancelledImage.succeeded() && read(path) == "existing",
             "image-based PDF saves must honor cancellation");
     const auto nested = ScreenshotImageFileService::writePdf(
-        *payload, QDir(directory).filePath(QStringLiteral("new/nested/output.pdf")), {});
+        payload, QDir(directory).filePath(QStringLiteral("new/nested/output.pdf")), {});
     require(nested.succeeded(), "manual PDF must create missing output directories");
     rows.cancellationRequested = [] { return true; };
     require(!screenshot_pdf::prepare(rows, 100, &error) && !error.isEmpty(),
@@ -296,17 +357,22 @@ void cancellationAndFailures(const QString& directory) {
         }
     } output;
     output.open(QIODevice::WriteOnly);
-    require(!screenshot_pdf::write(*payload, &output, {}, &error),
+    require(!screenshot_pdf::write(payload, &output, {}, &error),
             "output write failures must propagate");
 }
 void tallPage(const QString& directory) {
     QImage image(1, 60000, QImage::Format_RGBA8888);
     image.fill(Qt::red);
-    const auto saved = ScreenshotImageFileService::write(
-        image, QDir(directory).filePath(QStringLiteral("tall.pdf")), ScreenshotImageFileFormat::Pdf,
-        {ScreenshotPdfPageSize::ImageSize});
+    QString error;
+    const auto path = QDir(directory).filePath(QStringLiteral("tall.pdf"));
+    const auto payload =
+        screenshot_pdf::prepare(snow_shot::image_codec::srgbRowSource(image), 100, &error);
+    const ScreenshotPdfOptions options{{snow_shot::pdf::PaperSize::ImageSize}};
+    const auto saved = ScreenshotImageFileService::writePdf(payload, path, options);
     require(saved.succeeded(), "tall scrolling image must export");
     const auto pdf = read(saved.path);
+    require(screenshot_pdf::measure(payload, options.forFile(path), &error) == pdf.size(),
+            "the measured size accounts for UserUnit and a multi-band image");
     require(pdf.contains("/UserUnit 4.00000000") &&
                 pdf.contains("/MediaBox [0 0 0.18750000 11250.00000000]"),
             "large physical pages must retain dimensions using UserUnit");
@@ -322,28 +388,28 @@ void incrementalDocumentAndAdmission() {
     QByteArray bytes;
     QBuffer output(&bytes);
     require(output.open(QIODevice::WriteOnly), "document fixture must be writable");
-    std::weak_ptr<screenshot_pdf::Payload> previous;
+    std::weak_ptr<const screenshot_pdf::Payload> previous;
     qsizetype visited = 0;
-    require(screenshot_pdf::writeDocument(
-                3,
-                [&](qsizetype pageIndex, screenshot_pdf::Page* page, QString* pageError) {
-                    require(
-                        previous.expired(),
+    require(
+        screenshot_pdf::writeDocument(
+            3,
+            [&](qsizetype pageIndex, screenshot_pdf::Page* page, QString* pageError) {
+                require(previous.expired(),
                         "document writer must retire the preceding page before preparing another");
-                    const auto source = fixture({19 + int(pageIndex), 23});
-                    auto payload = screenshot_pdf::prepare(
-                        snow_shot::image_codec::srgbRowSource(source), 100, pageError);
-                    previous = payload;
-                    page->payload = std::move(payload);
-                    page->geometry = {QSizeF(200, 300), QRectF(10, 20, 100, 150)};
-                    ++visited;
-                    return bool(page->payload);
-                },
-                &output, {}, &error) &&
-                visited == 3 && previous.expired(),
-            "incremental multi-page writer must prepare and retire every payload once");
+                const auto source = fixture({19 + int(pageIndex), 23});
+                auto payload = screenshot_pdf::prepare(
+                    snow_shot::image_codec::srgbRowSource(source), 100, pageError);
+                previous = payload;
+                page->pageMillimeters = QSizeF(200, 300);
+                page->layers.append({std::move(payload), QRectF(10, 20, 100, 150), std::nullopt});
+                ++visited;
+                return bool(page->layers.first().payload);
+            },
+            &output, {}, &error) &&
+            visited == 3 && previous.expired(),
+        "incremental multi-page writer must prepare and retire every payload once");
     require(bytes.count("/Type /Page ") == 3 && bytes.contains("/Count 3 /Kids [") &&
-                bytes.count("/MediaBox [0 0 200.00000000 300.00000000]") == 3 &&
+                bytes.count("/MediaBox [0 0 566.92913386 850.39370079]") == 3 &&
                 bytes.endsWith("%%EOF\n"),
             "document writer must finalize a shared page tree with caller-supplied geometry");
     validateStructure(bytes, 3);
@@ -366,8 +432,9 @@ void incrementalDocumentAndAdmission() {
     require(bool(payload), "multi-page failure fixture must prepare");
     const screenshot_pdf::PageProducer producer = [payload](qsizetype, screenshot_pdf::Page* page,
                                                             QString*) {
-        page->payload = payload;
-        page->geometry = screenshot_pdf::layout(payload->size, ScreenshotPdfPageSize::PortraitA4);
+        const auto layout = snow_shot::pdf::PageSettings{}.layout(payload->size);
+        page->pageMillimeters = layout.pageMillimeters;
+        page->layers.append({payload, layout.imageMillimeters, std::nullopt});
         return true;
     };
     class FailingDevice final : public QIODevice {
@@ -422,8 +489,18 @@ void composedLayersAndClipping() {
         return screenshot_pdf::writeDocument(
             1,
             [&](qsizetype, screenshot_pdf::Page* page, QString*) {
-                page->geometry.pagePoints = size;
-                page->layers = layers;
+                // Fixtures below use exact PDF point coordinates to check the emitted operators.
+                constexpr auto mm = 1.0 / snow_shot::pdf::pointsPerMillimeter;
+                page->pageMillimeters = size * mm;
+                for (auto layer : layers) {
+                    const auto physical = [](QRectF rect) {
+                        return QRectF(rect.topLeft() * mm, rect.size() * mm);
+                    };
+                    layer.imageMillimeters = physical(layer.imageMillimeters);
+                    if (layer.clipMillimeters)
+                        layer.clipMillimeters = physical(*layer.clipMillimeters);
+                    page->layers.append(layer);
+                }
                 return true;
             },
             &output, {}, &error);
