@@ -211,8 +211,9 @@ void PdfPageEditor::retranslateUi() {
         field->setToolTip(field->accessibleName());
     }
     const QSignalBlocker orientationBlocker(m_orientation);
-    m_orientation->setOptions({{static_cast<int>(Orientation::Portrait), tr("Portrait")},
-                               {static_cast<int>(Orientation::Landscape), tr("Landscape")}});
+    m_orientation->setOptions(
+        {{static_cast<int>(Orientation::Portrait), tr("Portrait"), {}, {}, true, {}},
+         {static_cast<int>(Orientation::Landscape), tr("Landscape"), {}, {}, true, {}}});
     refresh();
 }
 
