@@ -12,6 +12,7 @@
 
 namespace snow_shot::presentation::settings {
 
+// Settings discovery exposes these numeric values. Append new kinds to keep IDs stable.
 enum class SettingsFieldKind {
     Select,
     Switch,
@@ -30,6 +31,7 @@ enum class SettingsFieldKind {
     MouseOperation,
     Action,
     Custom,
+    NumericPresets,
 };
 
 struct SettingsFieldDescriptor {
@@ -137,6 +139,8 @@ class SettingsRegistry final {
     [[nodiscard]] const SettingsFieldDescriptor* fieldForColor(SettingsColorBinding binding) const;
     [[nodiscard]] const SettingsFieldDescriptor*
     fieldForColorPalette(SettingsColorPaletteBinding binding) const;
+    [[nodiscard]] const SettingsFieldDescriptor*
+    fieldForNumericPresets(storage::drawing_presets::Group binding) const;
     [[nodiscard]] const SettingsFieldDescriptor* fieldForRadio(SettingsRadioBinding binding) const;
     [[nodiscard]] const SettingsFieldDescriptor*
     fieldForFilePath(SettingsFilePathBinding binding) const;

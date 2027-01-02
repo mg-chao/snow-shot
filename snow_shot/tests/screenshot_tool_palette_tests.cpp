@@ -28,6 +28,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/storage/drawingpresets.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
@@ -2748,7 +2749,6 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
 void strokeWidthSummaryUsesCanvasUnits() {
     StrokeWidthPreviewButton button;
     button.setActiveStrokeWidth(true);
-    button.setSummary(true);
     button.ensurePolished();
     button.setFixedSize(64, 32);
     button.setPhysicalScale(1.25);
@@ -3051,11 +3051,11 @@ void sizePresetEditorsShareTheSizeCatalog() {
         }
     }
 
-    for (double value : expectedValues) {
+    for (int index = 0; index < expectedValues.size(); ++index) {
         require(palette.findChild<QWidget*>(
-                    QStringLiteral("screenshotPenFilterStrokeWidth%1").arg(qRound(value))) !=
+                    QStringLiteral("screenshotPenFilterStrokeWidthPreset%1").arg(index + 1)) !=
                     nullptr,
-                "pen filter width presets should keep their value-stamped object names");
+                "pen filter width presets should have stable object names by position");
     }
 }
 
@@ -11588,7 +11588,7 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
                 canvas.canvasStyleToolbarState().brushEraserStyle.strokeWidth == 30,
             "brush eraser exposes its independent default width");
     auto* preset = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotBrushEraserStrokeWidth42"));
+        QStringLiteral("screenshotBrushEraserStrokeWidthPreset3"));
     require(preset != nullptr, "brush eraser shares the S/M/L/XL width catalog");
     preset->click();
     require(
@@ -12196,7 +12196,7 @@ void filterToolExposesTypeAndIntensityControls() {
     auto* widthSummary = dynamic_cast<NumericValuePreviewButton*>(
         palette.findChild<QWidget*>(QStringLiteral("screenshotPenFilterStrokeWidthSummary")));
     auto* width54 = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotPenFilterStrokeWidth54"));
+        QStringLiteral("screenshotPenFilterStrokeWidthPreset4"));
     require(rectangleControls == nullptr,
             "switching back to Pen Filter should evict the Rectangle Filter row");
     require(penControls != nullptr && !penControls->isHidden(),
@@ -23430,6 +23430,227 @@ void customColorPresetSettingsPersistAndValidate(
             "reset must restore the original ordered palettes");
 }
 
+void customStrokeWidthsKeepIllustrationsAndUpdateOpenEditors() {
+    namespace presets = snow_shot::storage::drawing_presets;
+    using Tool = ScreenshotToolPalette::Tool;
+    using Button = adqt::widgets::AdButton;
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    palette.setActiveTool(Tool::Shape);
+    palette.show();
+    QCoreApplication::processEvents();
+    auto* summary =
+        dynamic_cast<StrokeWidthPreviewButton*>(numericControlWithLabel(palette, "Stroke width"));
+    auto* first =
+        dynamic_cast<StrokeWidthPreviewButton*>(controlWithTooltip(palette, "Stroke width 2"));
+    auto* middle =
+        dynamic_cast<StrokeWidthPreviewButton*>(controlWithTooltip(palette, "Stroke width 4"));
+    auto* last =
+        dynamic_cast<StrokeWidthPreviewButton*>(controlWithTooltip(palette, "Stroke width 8"));
+    require(summary && first && middle && last, "shape exposes three width presets and a summary");
+    const auto original = palette.creationStyleDefaults().rectangle;
+    const auto mediumPreview = renderButton(*middle);
+    const auto thickPreview = renderButton(*last);
+    int edits = 0;
+    SnowCanvasShapeStyle shape;
+    observePaletteStyleEdit<SnowCanvasShapeEdit>(
+        palette, [&](const SnowCanvasShapeStyle& style, quint32, SnowCanvasShapeKind) {
+            shape = style;
+            ++edits;
+        });
+    require(presets::setValues(presets::Group::StrokeWidth, {72, 1, 72}),
+            "update stroke widths with an unsorted duplicate");
+    require(edits == 0 && palette.creationStyleDefaults().rectangle == original &&
+                summary->strokeWidth() == original.strokeWidth &&
+                middle->toolTip() == QStringLiteral("Stroke width 1") &&
+                last->accessibleDescription() == QStringLiteral("72px"),
+            "an open editor refreshes its labels without applying a stroke");
+    require(mediumPreview != thickPreview && renderButton(*middle) == mediumPreview &&
+                renderButton(*last) == thickPreview,
+            "stroke illustrations retain their distinct original thicknesses");
+    first->click();
+    require(edits == 1 && shape.strokeWidth == 72 && summary->strokeWidth() == 72 &&
+                first->accentRole() == Button::AccentRole::Primary &&
+                last->accentRole() == Button::AccentRole::Primary &&
+                middle->accentRole() == Button::AccentRole::Neutral,
+            "the actual width is applied once and all matching slots are selected");
+    summary->click();
+    require(edits == 2 && shape.strokeWidth == 1, "cycling wraps to the smallest width");
+    summary->click();
+    require(edits == 3 && shape.strokeWidth == 72, "cycling skips duplicate widths");
+
+    palette.setActiveTool(Tool::Text);
+    auto* outline = colorPickerWithAccessibleName(palette, "Text outline width");
+    require(outline && !outline->popupContent(), "outline editor starts lazy");
+    outline->setPopupVisible(true);
+    auto* row = outline->popupContent()->findChild<QWidget*>(
+        QStringLiteral("screenshotTextStrokeWidthPresets"));
+    require(row && row->layout(), "opening the outline creates the preset row");
+    auto* outlineSummary =
+        dynamic_cast<StrokeWidthPreviewButton*>(row->layout()->itemAt(0)->widget());
+    auto* outlinePreset =
+        dynamic_cast<StrokeWidthPreviewButton*>(row->layout()->itemAt(2)->widget());
+    require(outlineSummary && outlineSummary->strokeWidth() == 0 && outlinePreset &&
+                outlinePreset->strokeWidth() == 1,
+            "lazy outlines use current presets and retain off");
+    require(presets::setValues(presets::Group::StrokeWidth, {3, 11, 5}) &&
+                outlinePreset->toolTip() == QStringLiteral("Text outline width 11px") &&
+                outlineSummary->strokeWidth() == 0,
+            "open outline popups respond to preset edits");
+    outlinePreset->click();
+    require(outlineSummary->strokeWidth() == 11,
+            "a refreshed outline button applies the new width");
+    outline->setPopupVisible(false);
+}
+
+void customSizesFollowReusedEditorsAndKeepWatermarksIndependent() {
+    using snow_shot::storage::drawing_presets::Group;
+    using snow_shot::storage::drawing_presets::setValues;
+    using Tool = ScreenshotToolPalette::Tool;
+    using Button = adqt::widgets::AdButton;
+    ScreenshotToolPalette::Options options;
+    options.showWatermarkTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(Tool::Text);
+    auto* summary = dynamic_cast<NumericValuePreviewButton*>(
+        numericControlWithLabel(palette, "Text font size"));
+    QPointer<Button> small =
+        qobject_cast<Button*>(controlWithTooltip(palette, "Text font size S (24px)"));
+    QPointer<Button> large =
+        qobject_cast<Button*>(controlWithTooltip(palette, "Text font size L (42px)"));
+    require(summary && small && large, "text font presets use their original defaults");
+    int edits = 0;
+    SnowCanvasTextStyle text;
+    observePaletteStyleEdit<SnowCanvasTextEdit>(palette,
+                                                [&](const SnowCanvasTextStyle& style, quint32) {
+                                                    text = style;
+                                                    ++edits;
+                                                });
+    const double original = summary->value();
+    require(setValues(Group::Size, {31, 72, 31, 6}) && edits == 0 && summary->value() == original &&
+                small->toolTip() == QStringLiteral("Text font size S (31px)"),
+            "existing text shortcuts refresh while the current text size stays unchanged");
+    small->click();
+    require(edits == 1 && text.fontSize == 31 &&
+                small->accentRole() == Button::AccentRole::Primary &&
+                large->accentRole() == Button::AccentRole::Primary,
+            "duplicate text sizes both match");
+    summary->click();
+    require(edits == 2 && text.fontSize == 72, "the next larger distinct size is selected");
+    summary->click();
+    require(edits == 3 && text.fontSize == 6, "size cycling wraps to the minimum slot value");
+    palette.setActiveTool(Tool::SequenceNumber);
+    require(small && small->toolTip() == QStringLiteral("Sequence number font size 31px") &&
+                setValues(Group::Size, {18, 72, 31, 6}) &&
+                small->toolTip() == QStringLiteral("Sequence number font size 18px"),
+            "a retained font editor uses the new tool's labels and current preset values");
+    palette.setActiveTool(Tool::Watermark);
+    auto* watermark = dynamic_cast<NumericValuePreviewButton*>(
+        palette.findChild<QWidget*>(QStringLiteral("screenshotWatermarkFontSizeSummaryButton")));
+    auto* watermarkSmall =
+        qobject_cast<Button*>(controlWithTooltip(palette, "Watermark font size S (12px)"));
+    require(watermark && watermarkSmall && watermark->value() == 16,
+            "general sizes leave the watermark default and presets unchanged");
+    int watermarkEdits = 0;
+    SnowCanvasWatermarkConfig config;
+    observePaletteStyleEdit<SnowCanvasWatermarkEdit>(palette,
+                                                     [&](const SnowCanvasWatermarkConfig& value) {
+                                                         config = value;
+                                                         ++watermarkEdits;
+                                                     });
+    require(setValues(Group::WatermarkFontSize, {83, 6, 61, 61}) &&
+                watermarkSmall->toolTip() == QStringLiteral("Watermark font size S (83px)") &&
+                watermarkEdits == 0 && watermark->value() == 16,
+            "the watermark editor refreshes only its own preset list");
+    watermarkSmall->click();
+    require(watermarkEdits == 1 && config.fontSize == 83,
+            "the watermark accepts its maximum value");
+    watermark->click();
+    require(watermarkEdits == 2 && config.fontSize == 6, "watermark cycling uses its own minimum");
+    watermark->click();
+    require(watermarkEdits == 3 && config.fontSize == 61, "watermark cycling skips repeated sizes");
+    for (const auto& [tool, tooltip] :
+         {std::pair{Tool::Text, "Text font size S (18px)"},
+          std::pair{Tool::Bracket, "Symbol width S (18px)"},
+          std::pair{Tool::BrushHighlight, "Brush highlight width S (18px)"},
+          std::pair{Tool::BrushFilter, "Brush mosaic width S (18px)"},
+          std::pair{Tool::BrushEraser, "Brush eraser width S (18px)"}}) {
+        palette.setActiveTool(tool);
+        require(controlWithTooltip(palette, tooltip), "all general size editors share their slots");
+    }
+    palette.setActiveTool(Tool::Text);
+    SnowCanvasStyleToolbarState selected;
+    selected.source = SnowCanvasStyleToolbarSource::SelectedText;
+    selected.textStyle.fontSize = 18;
+    selected.textStyleMixed = SnowCanvasTextStyleMixedFontSize;
+    palette.setStyleToolbarState(selected);
+    auto* mixed = qobject_cast<Button*>(controlWithTooltip(palette, "Text font size S (18px)"));
+    require(mixed && setValues(Group::Size, {18, 18, 31, 6}) &&
+                mixed->accentRole() == Button::AccentRole::Neutral,
+            "preset refresh preserves the mixed selection state");
+}
+
+void presetCyclingSkipsValuesAlreadyActiveAfterResizing() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using snow_shot::storage::drawing_presets::Group;
+    using snow_shot::storage::drawing_presets::setValues;
+    require(setValues(Group::Size, {60, 31, 12, 31}) &&
+                setValues(Group::WatermarkFontSize, {60, 31, 12, 31}) &&
+                setValues(Group::StrokeWidth, {60, 31, 12}),
+            "configure unsorted presets for fractional values");
+    ScreenshotToolPalette::Options options;
+    options.showWatermarkTool = true;
+    ScreenshotToolPalette palette(options);
+    int edits = 0;
+    palette.setStyleEditHandler([&](const SnowCanvasStyleEdit&) {
+        ++edits;
+        return true;
+    });
+
+    // Multiplying a font size by a resize scale can leave it one ULP below an integer.
+    for (const auto& [value, expected] :
+         {std::pair{std::nextafter(31.0, 0.0), 60.0}, std::pair{30.5, 31.0}}) {
+        for (const auto& [tool, label] :
+             {std::pair{Tool::Text, "Text font size"},
+              std::pair{Tool::Watermark, "Watermark font size"},
+              std::pair{Tool::SequenceNumber, "Sequence number font size"},
+              std::pair{Tool::Shape, "Stroke width"}}) {
+            palette.setActiveTool(tool);
+            if (tool == Tool::Shape) {
+                auto defaults = palette.creationStyleDefaults();
+                defaults.rectangle.strokeWidth = value;
+                palette.setCreationStyleDefaults(defaults);
+            } else if (tool == Tool::Watermark) {
+                SnowCanvasWatermarkConfig watermark;
+                watermark.fontSize = value;
+                palette.setWatermarkConfig(watermark);
+            } else {
+                SnowCanvasStyleToolbarState state;
+                state.source = tool == Tool::Text
+                                   ? SnowCanvasStyleToolbarSource::SelectedText
+                                   : SnowCanvasStyleToolbarSource::DefaultSerialNumber;
+                state.textStyle.fontSize = value;
+                state.serialNumberStyle.fontSize = value;
+                palette.setStyleToolbarState(state);
+            }
+            auto* summary =
+                qobject_cast<adqt::widgets::AdButton*>(numericControlWithLabel(palette, label));
+            require(summary != nullptr, "find the numeric summary for each cycling tool");
+            const auto readValue = [summary] {
+                if (const auto* size = dynamic_cast<NumericValuePreviewButton*>(summary))
+                    return size->value();
+                const auto* stroke = dynamic_cast<StrokeWidthPreviewButton*>(summary);
+                require(stroke != nullptr, "the stroke summary displays a numeric width");
+                return stroke->strokeWidth();
+            };
+            require(readValue() == value, "a resize preserves the fractional model value");
+            edits = 0;
+            summary->click();
+            require(edits == 1 && readValue() == expected,
+                    "one click skips equivalent presets but keeps real fractional steps");
+        }
+    }
+}
+
 void customColorPresetsRefreshCurrentAndLazyDrawingEditors() {
     namespace storage = snow_shot::storage;
     using namespace snow_shot::presentation;
@@ -23797,7 +24018,7 @@ void fontEditorLoadsOnFirstOpen() {
     snow_shot::presentation::ScreenshotToolPaletteFontEditor editor;
     snow_shot::presentation::ScreenshotToolPaletteFontEditorConfig config;
     int commits = 0;
-    editor.build(&layout, &host, &host, config, 16, QStringLiteral("Segoe UI"), {}, {},
+    editor.build(&layout, &host, &host, config, 16, QStringLiteral("Segoe UI"), {},
                  [&commits](const QString&) { ++commits; }, {}, {});
     auto* select = editor.familySelect();
     auto* model = select->model();
@@ -23825,7 +24046,7 @@ void fontEditorLoadsOnFirstOpen() {
             "reopening reuses loaded toolbar fonts");
     select->hidePopup();
     editor.release();
-    editor.build(&layout, &host, &host, config, 16, QString(), {}, {}, {}, {}, {});
+    editor.build(&layout, &host, &host, config, 16, QString(), {}, {}, {}, {});
     select = editor.familySelect();
     editor.update(16, QString(), false, true, 2, 1, 2);
     require(select->model()->rowCount() == 2 &&
@@ -25097,6 +25318,14 @@ int main(int argc, char** argv) try {
     }
     if (application.arguments().contains(QStringLiteral("--annotation-option-cycle-only"))) {
         annotationShortcutCyclesPrimaryOptions();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--numeric-presets-only"))) {
+        strokeWidthSummaryUsesCanvasUnits();
+        sizePresetEditorsShareTheSizeCatalog();
+        customStrokeWidthsKeepIllustrationsAndUpdateOpenEditors();
+        customSizesFollowReusedEditorsAndKeepWatermarksIndependent();
+        presetCyclingSkipsValuesAlreadyActiveAfterResizing();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--custom-color-presets-only"))) {

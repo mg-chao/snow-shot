@@ -1808,6 +1808,14 @@
             <translation>%</translation>
         </message>
         <message>
+            <source>%1 (%2)</source>
+            <translation>%1（%2）</translation>
+        </message>
+        <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>10</source>
             <translation>10</translation>
         </message>
@@ -5172,12 +5180,20 @@
             <translation>服务器地址</translation>
         </message>
         <message>
+            <source>Set font sizes for the watermark tool</source>
+            <translation>设置水印工具的字号</translation>
+        </message>
+        <message>
             <source>Set how much Ctrl+mouse wheel changes pinned window opacity</source>
             <translation>设置 Ctrl+鼠标滚轮调整固定到屏幕窗口不透明度的步长</translation>
         </message>
         <message>
             <source>Set quality for image files saved outside the Snow Shot dialog</source>
             <translation>设置在 Snow Shot 对话框以外保存的图像文件质量</translation>
+        </message>
+        <message>
+            <source>Set sizes for text, serial numbers, symbols and brushes</source>
+            <translation>设置文本、序号、符号和画笔的大小</translation>
         </message>
         <message>
             <source>Set the border color of locked pinned screenshots</source>
@@ -5250,6 +5266,10 @@
         <message>
             <source>Set the target bitrate for each MP4 or M4A audio track</source>
             <translation>设置每条 MP4 或 M4A 音轨的目标比特率</translation>
+        </message>
+        <message>
+            <source>Set the three stroke widths for annotations</source>
+            <translation>设置标注的三种描边宽度</translation>
         </message>
         <message>
             <source>Set the zoom percentage levels used by the mouse wheel</source>
@@ -5468,6 +5488,14 @@
             <translation>静默执行</translation>
         </message>
         <message>
+            <source>Size %1</source>
+            <translation>大小 %1</translation>
+        </message>
+        <message>
+            <source>Size presets</source>
+            <translation>大小预设</translation>
+        </message>
+        <message>
             <source>Skin blur level</source>
             <translation>皮肤模糊程度</translation>
         </message>
@@ -5670,6 +5698,14 @@
         <message>
             <source>Stroke style preview</source>
             <translation>描边样式预览</translation>
+        </message>
+        <message>
+            <source>Stroke width preset %1</source>
+            <translation>描边宽度预设 %1</translation>
+        </message>
+        <message>
+            <source>Stroke width presets</source>
+            <translation>描边宽度预设</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>
@@ -6106,6 +6142,14 @@
         <message>
             <source>Watermark</source>
             <translation>水印</translation>
+        </message>
+        <message>
+            <source>Watermark font size %1</source>
+            <translation>水印字号 %1</translation>
+        </message>
+        <message>
+            <source>Watermark font size presets</source>
+            <translation>水印字号预设</translation>
         </message>
         <message>
             <source>WebP</source>

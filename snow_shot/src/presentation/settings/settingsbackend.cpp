@@ -2039,6 +2039,15 @@ bool BuiltInSettingsBackend::applyColorValue(SettingsColorBinding binding, const
     return false;
 }
 
+QVector<int> BuiltInSettingsBackend::numericPresets(storage::drawing_presets::Group group) const {
+    return storage::drawing_presets::values(group);
+}
+
+bool BuiltInSettingsBackend::applyNumericPresets(storage::drawing_presets::Group group,
+                                                 const QVector<int>& values) {
+    return storage::drawing_presets::setValues(group, values);
+}
+
 QVariant BuiltInSettingsBackend::radioValue(SettingsRadioBinding binding) const {
     switch (binding) {
     case SettingsRadioBinding::TrayIcon:

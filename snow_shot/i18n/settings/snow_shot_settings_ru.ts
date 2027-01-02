@@ -1808,6 +1808,14 @@
             <translation>%</translation>
         </message>
         <message>
+            <source>%1 (%2)</source>
+            <translation>%1 (%2)</translation>
+        </message>
+        <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>10</source>
             <translation>10</translation>
         </message>
@@ -5172,12 +5180,20 @@
             <translation>Адрес сервера</translation>
         </message>
         <message>
+            <source>Set font sizes for the watermark tool</source>
+            <translation>Задайте размеры шрифта для водяного знака</translation>
+        </message>
+        <message>
             <source>Set how much Ctrl+mouse wheel changes pinned window opacity</source>
             <translation>Настроить шаг изменения непрозрачности закреплённого окна при Ctrl+колесе мыши</translation>
         </message>
         <message>
             <source>Set quality for image files saved outside the Snow Shot dialog</source>
             <translation>Задать качество для файлов изображений, сохраняемых вне диалога Snow Shot</translation>
+        </message>
+        <message>
+            <source>Set sizes for text, serial numbers, symbols and brushes</source>
+            <translation>Задайте размеры текста, порядковых номеров, символов и кистей</translation>
         </message>
         <message>
             <source>Set the border color of locked pinned screenshots</source>
@@ -5250,6 +5266,10 @@
         <message>
             <source>Set the target bitrate for each MP4 or M4A audio track</source>
             <translation>Задать целевой битрейт каждой звуковой дорожки MP4 или M4A</translation>
+        </message>
+        <message>
+            <source>Set the three stroke widths for annotations</source>
+            <translation>Задайте три значения толщины линии для аннотаций</translation>
         </message>
         <message>
             <source>Set the zoom percentage levels used by the mouse wheel</source>
@@ -5468,6 +5488,14 @@
             <translation>Фоновое выполнение</translation>
         </message>
         <message>
+            <source>Size %1</source>
+            <translation>Размер %1</translation>
+        </message>
+        <message>
+            <source>Size presets</source>
+            <translation>Пресеты размера</translation>
+        </message>
+        <message>
             <source>Skin blur level</source>
             <translation>Уровень размытия оформления</translation>
         </message>
@@ -5670,6 +5698,14 @@
         <message>
             <source>Stroke style preview</source>
             <translation>Предпросмотр стиля линии</translation>
+        </message>
+        <message>
+            <source>Stroke width preset %1</source>
+            <translation>Пресет толщины линии %1</translation>
+        </message>
+        <message>
+            <source>Stroke width presets</source>
+            <translation>Пресеты толщины линии</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>
@@ -6106,6 +6142,14 @@
         <message>
             <source>Watermark</source>
             <translation>Водяной знак</translation>
+        </message>
+        <message>
+            <source>Watermark font size %1</source>
+            <translation>Размер шрифта водяного знака %1</translation>
+        </message>
+        <message>
+            <source>Watermark font size presets</source>
+            <translation>Пресеты размера шрифта водяного знака</translation>
         </message>
         <message>
             <source>WebP</source>

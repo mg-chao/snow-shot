@@ -477,6 +477,7 @@ bool SettingsRuntimeSession::reset(SettingsSectionReset resetGroup,
                 m_pendingResets.remove(descriptor.id);
             }
             updateState(descriptor.id, next);
+            emit fieldReset(descriptor.id);
         } else {
             // Retire older generations for rejected fields and retain their
             // draft/baseline. Successful independent fields settle above.
@@ -1014,6 +1015,8 @@ QVariant SettingsRuntimeSession::readValue(const SettingsFieldDescriptor& descri
                 return m_backend.colorValue(payload.binding);
             } else if constexpr (std::is_same_v<Payload, SettingsColorPaletteDefinition>) {
                 return QVariant::fromValue(m_backend.colorPaletteValue(payload.binding));
+            } else if constexpr (std::is_same_v<Payload, SettingsNumericPresetsDefinition>) {
+                return QVariant::fromValue(m_backend.numericPresets(payload.binding));
             } else if constexpr (std::is_same_v<Payload, SettingsRadioDefinition>) {
                 return m_backend.radioValue(payload.binding);
             } else if constexpr (std::is_same_v<Payload, SettingsFilePathDefinition>) {
@@ -1118,6 +1121,9 @@ bool SettingsRuntimeSession::writeValue(const SettingsFieldDescriptor& descripto
                 return value.canConvert<QVector<QColor>>() &&
                        m_backend.applyColorPaletteValue(payload.binding,
                                                         value.value<QVector<QColor>>());
+            } else if constexpr (std::is_same_v<Payload, SettingsNumericPresetsDefinition>) {
+                return value.metaType() == QMetaType::fromType<QVector<int>>() &&
+                       m_backend.applyNumericPresets(payload.binding, value.value<QVector<int>>());
             } else if constexpr (std::is_same_v<Payload, SettingsRadioDefinition>) {
                 return m_backend.applyRadioValue(payload.binding, value);
             } else if constexpr (std::is_same_v<Payload, SettingsFilePathDefinition>) {

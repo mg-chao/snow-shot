@@ -1,6 +1,7 @@
 #include "screenshottoolpalettebuttons.h"
 #include "screenshottoolpalettewheel.h"
 
+#include "snow_shot/presentation/components/drawingpreseticons.h"
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/pointerhoverevents.h"
@@ -1007,8 +1008,8 @@ QString strokeWidthText(double width) {
     return QStringLiteral("%1px").arg(width, 0, 'g', 3);
 }
 
-void drawStrokeWidthPreview(QPainter* painter, const QWidget* widget, double width, qreal scale,
-                            bool active, bool mixed, bool summary) {
+void drawStrokeWidthSummary(QPainter* painter, const QWidget* widget, double width, qreal scale,
+                            bool active, bool mixed) {
     const QColor color = strokeWidthPreviewColor(active);
     painter->setRenderHint(QPainter::Antialiasing, true);
     if (mixed) {
@@ -1019,26 +1020,20 @@ void drawStrokeWidthPreview(QPainter* painter, const QWidget* widget, double wid
     const qreal maxHeight =
         qMax<qreal>(minHeight, widget->height() - STROKE_WIDTH_PREVIEW_VERTICAL_RESERVED * scale);
     const QTransform device = painter->deviceTransform();
-    qreal previewHeight = width;
-    if (summary) {
-        // The summary follows canvas units, independently of the toolbar's control scale.
-#ifndef Q_OS_MACOS
-        previewHeight = width / device.m22();
+    // The summary follows canvas units, independently of the toolbar's control scale.
+#ifdef Q_OS_MACOS
+    const qreal previewHeight = width;
+#else
+    const qreal previewHeight = width / device.m22();
 #endif
-        if (previewHeight <= 0.0 || previewHeight > maxHeight) {
-            drawCompactValueText(painter, widget->rect(), widget->font(), strokeWidthText(width),
-                                 color, scale);
-            return;
-        }
-    } else {
-        previewHeight = std::clamp<qreal>(width * scale, minHeight, maxHeight);
+    if (previewHeight <= 0.0 || previewHeight > maxHeight) {
+        drawCompactValueText(painter, widget->rect(), widget->font(), strokeWidthText(width), color,
+                             scale);
+        return;
     }
-    qreal top = (widget->height() - previewHeight) / 2.0;
-    if (summary) {
-        // Align the top edge so a one-pixel stroke occupies a single device row.
-        const qreal deviceTop = device.map(QPointF(0, top)).y();
-        top = (std::round(deviceTop) - device.dy()) / device.m22();
-    }
+    // Align the top edge so a one-pixel stroke occupies a single device row.
+    const qreal deviceTop = device.map(QPointF(0, (widget->height() - previewHeight) / 2.0)).y();
+    const qreal top = (std::round(deviceTop) - device.dy()) / device.m22();
     const qreal inset = std::max<qreal>(1.0, STROKE_WIDTH_PREVIEW_HORIZONTAL_INSET * scale);
     const QRectF previewRect(inset, top, qMax<qreal>(1.0, widget->width() - inset * 2.0),
                              previewHeight);
@@ -1069,8 +1064,9 @@ void StylePreviewButton::setOutlined(bool outlined) {
     setAccentRole(adqt::widgets::AdButton::AccentRole::Neutral);
 }
 
-StrokeWidthPreviewButton::StrokeWidthPreviewButton(QWidget* parent)
-    : StylePreviewButton(parent), m_strokeWidth(DEFAULT_RECTANGLE_STROKE_WIDTH) {
+StrokeWidthPreviewButton::StrokeWidthPreviewButton(QWidget* parent, std::optional<int> presetIndex)
+    : StylePreviewButton(parent), m_strokeWidth(DEFAULT_RECTANGLE_STROKE_WIDTH),
+      m_presetIndex(presetIndex) {
     updateAccessibleWidth();
 }
 
@@ -1113,14 +1109,6 @@ void StrokeWidthPreviewButton::changeEvent(QEvent* event) {
         updateAccessibleWidth();
 }
 
-void StrokeWidthPreviewButton::setSummary(bool enabled) {
-    if (m_summary == enabled) {
-        return;
-    }
-    m_summary = enabled;
-    update();
-}
-
 void StrokeWidthPreviewButton::setPhysicalScale(qreal scale) {
     if (!std::isfinite(scale) || scale <= 0.0) {
         scale = 1.0;
@@ -1136,8 +1124,12 @@ void StrokeWidthPreviewButton::setPhysicalScale(qreal scale) {
 void StrokeWidthPreviewButton::paintEvent(QPaintEvent* event) {
     StylePreviewButton::paintEvent(event);
     QPainter painter(this);
-    drawStrokeWidthPreview(&painter, this, m_strokeWidth, m_physicalScale, m_active, m_mixed,
-                           m_summary);
+    if (m_presetIndex) {
+        snow_shot::presentation::drawing_preset_icons::paintStroke(
+            painter, size(), *m_presetIndex, m_physicalScale, strokeWidthPreviewColor(m_active));
+    } else {
+        drawStrokeWidthSummary(&painter, this, m_strokeWidth, m_physicalScale, m_active, m_mixed);
+    }
 }
 
 NumericValuePreviewButton::NumericValuePreviewButton(QWidget* parent) : StylePreviewButton(parent) {
@@ -2298,14 +2290,14 @@ adqt::widgets::AdButton* createScreenshotToolPaletteActionButton(
 
 StrokeWidthPreviewButton*
 createScreenshotToolPaletteStrokeWidthButton(QWidget* parent, const char* tooltip,
-                                             double strokeWidth, bool summary,
+                                             double strokeWidth, std::optional<int> presetIndex,
                                              const ScreenshotToolPaletteButtonMetrics& metrics) {
-    auto* button = new StrokeWidthPreviewButton(parent);
+    const bool summary = !presetIndex.has_value();
+    auto* button = new StrokeWidthPreviewButton(parent, presetIndex);
     configureScreenshotToolPaletteStyleButton(button, tooltip, metrics);
     button->setOutlined(summary);
     button->setStrokeWidth(strokeWidth);
     button->setActiveStrokeWidth(summary);
-    button->setSummary(summary);
     if (summary) {
         snow_shot::presentation::installWheelAdjustmentCursor(button);
     }

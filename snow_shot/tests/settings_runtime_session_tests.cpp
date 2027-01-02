@@ -1512,8 +1512,13 @@ void partialResetSettlesOnlySuccessfulFields() {
     backend.setResetFieldResult(theme, {false, QStringLiteral("theme reset rejected")});
     require(!backend.resetSection(settings::SettingsSectionReset::None),
             "the aggregate reset result must preserve a field failure");
+    QStringList resetFields;
+    QObject::connect(&session, &settings::SettingsRuntimeSession::fieldReset, &session,
+                     [&](const QString& fieldId) { resetFields.append(fieldId); });
     require(!session.reset(settings::SettingsSectionReset::None),
             "a partial reset must report aggregate failure");
+    require(!resetFields.contains(theme) && resetFields.count(tray) == 1,
+            "only accepted fields invalidate editor previews during a partial reset");
     const auto rejected = session.state(theme);
     const auto accepted = session.state(tray);
     require(rejected.phase == settings::SettingsWritePhase::Rejected && rejected.dirty &&

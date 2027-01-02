@@ -5,6 +5,7 @@
 #include "snow_shot/platform/applicationpath.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/drawingcursor.h"
+#include "snow_shot/storage/drawingpresets.h"
 #include "snow_shot/storage/shortcutmigration.h"
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/ocrtextoptions.h"
@@ -1871,10 +1872,14 @@ QJsonArray macGlobalShortcutDefault(const QString& portableText, quint32 virtual
 
 QVector<ConfigurationSchemaEntry> buildEntries() {
     QVector<ConfigurationSchemaEntry> result;
-    result.reserve(static_cast<qsizetype>(std::size(kEntryDescriptors) + exportTaskRows.size() +
-                                          window_memory::pinPreferences.size()));
+    result.reserve(static_cast<qsizetype>(
+        std::size(kEntryDescriptors) + std::size(drawing_presets::definitions) +
+        exportTaskRows.size() + window_memory::pinPreferences.size()));
     for (const SchemaEntryDescriptor& descriptor : kEntryDescriptors)
         result.push_back(materializeEntry(descriptor));
+    for (const auto& spec : drawing_presets::definitions)
+        result.push_back({spec.key.toString(), drawing_presets::toJson(spec.defaults),
+                          ConfigurationValueKind::Structured});
     for (const auto& pin : window_memory::pinPreferences)
         result.push_back(
             {window_memory::keyString(pin.key), pin.defaultValue, ConfigurationValueKind::Boolean});
@@ -2647,6 +2652,15 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     }
     if (isRgbaColorKey(key)) {
         return normalizeRgbaColor(value);
+    }
+    if (schemaEntry->valueKind == ConfigurationValueKind::Structured) {
+        for (const auto& spec : drawing_presets::definitions) {
+            if (key != spec.key)
+                continue;
+            if (spec.decode(value.toArray()).isEmpty())
+                return {};
+            return {value, true, false};
+        }
     }
     if (key == QStringLiteral("screenshot/stroke_color_presets") ||
         key == QStringLiteral("screenshot/fill_color_presets") ||

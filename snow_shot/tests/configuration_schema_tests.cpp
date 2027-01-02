@@ -252,6 +252,8 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
         }
 #endif
         if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
+            key != u"screenshot/stroke_width_presets" && key != u"screenshot/size_presets" &&
+            key != u"screenshot/watermark_font_size_presets" &&
             key != u"drawing/crosshair_cursor_type" &&
             key != u"screenshot/precise_scrolling_crop" &&
             key != u"screenshot_ui/toolbar_tooltip_delay" &&
@@ -349,6 +351,74 @@ void toolbarLayoutsNormalizeOnce() {
         require(actual == ids && actual.removeDuplicates() == 0,
                 "each supported control must appear exactly once in positions or hidden");
     }
+}
+
+void drawingPresetsAreValidatedAndPersisted() {
+    using snow_shot::storage::ConfigurationStore;
+    struct Row {
+        QString key;
+        QJsonArray defaults;
+        QJsonArray edited;
+        int minimum;
+        int maximum;
+    };
+    const Row rows[] = {
+        {QStringLiteral("screenshot/stroke_width_presets"), {2, 4, 8}, {72, 1, 1}, 1, 72},
+        {QStringLiteral("screenshot/size_presets"), {24, 30, 42, 54}, {72, 6, 24, 6}, 6, 72},
+        {QStringLiteral("screenshot/watermark_font_size_presets"),
+         {12, 16, 24, 30},
+         {83, 6, 6, 20},
+         6,
+         83},
+    };
+    QTemporaryDir directory;
+    require(directory.isValid(), "drawing presets require an isolated directory");
+    const auto path = directory.filePath(QStringLiteral("settings.json"));
+    {
+        ConfigurationStore store(path, true, true);
+        for (const auto& row : rows) {
+            require(store.value(row.key) == row.defaults &&
+                        !snow_shot::storage::cloudSettingSupported(row.key),
+                    "numeric presets preserve their local defaults");
+            require(store.setValue(row.key, row.edited), "accept repeated and unordered values");
+            auto invalid = row.edited;
+            for (const auto& value : QJsonArray{row.minimum - 1, row.maximum + 1, 6.5, false,
+                                                QStringLiteral("12"), QJsonValue::Null}) {
+                invalid[1] = value;
+                require(!ConfigurationSchema::normalize(row.key, invalid).valid,
+                        "every preset must be an integer in the correct range");
+            }
+            invalid = row.edited;
+            invalid.removeLast();
+            require(!store.setValue(row.key, invalid) && store.value(row.key) == row.edited,
+                    "reject partial lists without changing saved presets");
+            invalid = row.edited;
+            invalid.append(12);
+            require(!ConfigurationSchema::normalize(row.key, invalid).valid &&
+                        !ConfigurationSchema::normalize(row.key, 12).valid,
+                    "reject extra values and non-array presets");
+        }
+        require(store.flushNow().success, "flush drawing presets");
+    }
+    const ConfigurationStore restored(path, true, false);
+    for (const auto& row : rows)
+        require(restored.value(row.key) == row.edited, "restart preserves every preset position");
+
+    QFile file(path);
+    require(file.open(QIODevice::ReadOnly), "read saved drawing settings");
+    auto document = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    auto screenshot = document.value(QStringLiteral("screenshot")).toObject();
+    screenshot.insert(QStringLiteral("size_presets"), QJsonArray{10, 12, 14});
+    document.insert(QStringLiteral("screenshot"), screenshot);
+    require(file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(document).toJson()) > 0,
+            "simulate a malformed preset row on disk");
+    file.close();
+    const ConfigurationStore repaired(path, true, false);
+    require(repaired.value(rows[0].key) == rows[0].edited &&
+                repaired.value(rows[1].key) == rows[1].defaults &&
+                repaired.value(rows[2].key) == rows[2].edited,
+            "loading a damaged preset row resets only that row");
 }
 
 void toolbarTooltipDelayIsValidatedAndPersisted() {
@@ -1085,6 +1155,7 @@ int main(int argc, char** argv) {
                 !ConfigurationSchema::normalize(mergeText, QStringLiteral("true")).valid,
             "consecutive text grouping is an opt-in boolean in both editions");
     toolbarLayoutsNormalizeOnce();
+    drawingPresetsAreValidatedAndPersisted();
     toolbarTooltipDelayIsValidatedAndPersisted();
     historyViewModesAreValidatedAndPersisted();
     alwaysOnTopPreferencesSurviveReload();

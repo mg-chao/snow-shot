@@ -153,7 +153,8 @@
           "GlobalMouseAction",
           "MouseOperation",
           "Action",
-          "Custom"
+          "Custom",
+          "NumericPresets"
         ]
       },
       "settings_action_bindings": {
@@ -189,7 +190,8 @@
           "FloatingToolbarEditor",
           "RadialMenuEditor",
           "CloudSettingsSync",
-          "CloudUploadConfigurations"
+          "CloudUploadConfigurations",
+          "SpecificApps"
         ]
       },
       "canvas_style_sources": {

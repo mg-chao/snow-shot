@@ -26,13 +26,11 @@ class ScreenshotToolPaletteRectangleStyleModel final {
     [[nodiscard]] SnowCanvasBrushMode brushMode() const;
     [[nodiscard]] int cornerRadius() const;
     [[nodiscard]] SnowCanvasRectangleShape shape() const;
-    [[nodiscard]] const QVector<double>& strokeWidthValues() const;
     [[nodiscard]] QVector<QColor> strokeColorValues() const;
     [[nodiscard]] QVector<QColor> fillColorValues() const;
 
     [[nodiscard]] bool stepStrokeWidth(int direction);
     [[nodiscard]] bool setStrokeWidth(double strokeWidth);
-    [[nodiscard]] bool cycleStrokeWidth();
     [[nodiscard]] bool setStrokeColor(const QColor& color);
     [[nodiscard]] bool setStrokeStyle(SnowCanvasStrokeStyle strokeStyle);
     [[nodiscard]] bool setStrokeRenderingStyle(SnowCanvasStrokeRenderingStyle style);
@@ -48,7 +46,6 @@ class ScreenshotToolPaletteRectangleStyleModel final {
     [[nodiscard]] double clampedStrokeWidth(double strokeWidth) const;
     [[nodiscard]] static double clampedCornerRadius(double cornerRadius);
 
-    QVector<double> m_strokeWidthValues;
     double m_minimumStrokeWidth = 1.0;
     double m_strokeWidth = 2.0;
     QColor m_strokeColor;
@@ -73,14 +70,12 @@ class ScreenshotToolPaletteTextStyleModel final {
     [[nodiscard]] const SnowCanvasTextStyle& textStyle() const;
     void setTextStyle(const SnowCanvasTextStyle& style);
 
-    [[nodiscard]] const QVector<double>& fontSizeValues() const;
     [[nodiscard]] QVector<QColor> colorValues() const;
     [[nodiscard]] QVector<QColor> fillColorValues() const;
 
     [[nodiscard]] bool setColor(const QColor& color);
     [[nodiscard]] bool setFontSize(double fontSize);
     [[nodiscard]] bool stepFontSize(int direction);
-    [[nodiscard]] bool cycleFontSize();
     [[nodiscard]] bool setFontFamily(const QString& fontFamily);
     [[nodiscard]] bool setBold(bool bold);
     [[nodiscard]] bool setItalic(bool italic);
@@ -98,7 +93,6 @@ class ScreenshotToolPaletteTextStyleModel final {
     [[nodiscard]] static double clampedStrokeWidth(double strokeWidth);
     [[nodiscard]] static double clampedCornerRadius(double cornerRadius);
 
-    QVector<double> m_fontSizeValues;
     SnowCanvasTextStyle m_style;
 };
 

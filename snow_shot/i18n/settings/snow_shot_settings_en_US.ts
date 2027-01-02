@@ -1808,6 +1808,14 @@
             <translation>%</translation>
         </message>
         <message>
+            <source>%1 (%2)</source>
+            <translation>%1 (%2)</translation>
+        </message>
+        <message>
+            <source>%1 px</source>
+            <translation>%1 px</translation>
+        </message>
+        <message>
             <source>10</source>
             <translation>10</translation>
         </message>
@@ -5172,12 +5180,20 @@
             <translation>Server address</translation>
         </message>
         <message>
+            <source>Set font sizes for the watermark tool</source>
+            <translation>Set font sizes for the watermark tool</translation>
+        </message>
+        <message>
             <source>Set how much Ctrl+mouse wheel changes pinned window opacity</source>
             <translation>Set how much Ctrl+mouse wheel changes pinned window opacity</translation>
         </message>
         <message>
             <source>Set quality for image files saved outside the Snow Shot dialog</source>
             <translation>Set quality for image files saved outside the Snow Shot dialog</translation>
+        </message>
+        <message>
+            <source>Set sizes for text, serial numbers, symbols and brushes</source>
+            <translation>Set sizes for text, serial numbers, symbols and brushes</translation>
         </message>
         <message>
             <source>Set the border color of locked pinned screenshots</source>
@@ -5250,6 +5266,10 @@
         <message>
             <source>Set the target bitrate for each MP4 or M4A audio track</source>
             <translation>Set the target bitrate for each MP4 or M4A audio track</translation>
+        </message>
+        <message>
+            <source>Set the three stroke widths for annotations</source>
+            <translation>Set the three stroke widths for annotations</translation>
         </message>
         <message>
             <source>Set the zoom percentage levels used by the mouse wheel</source>
@@ -5468,6 +5488,14 @@
             <translation>Silent execution</translation>
         </message>
         <message>
+            <source>Size %1</source>
+            <translation>Size %1</translation>
+        </message>
+        <message>
+            <source>Size presets</source>
+            <translation>Size presets</translation>
+        </message>
+        <message>
             <source>Skin blur level</source>
             <translation>Skin blur level</translation>
         </message>
@@ -5670,6 +5698,14 @@
         <message>
             <source>Stroke style preview</source>
             <translation>Stroke style preview</translation>
+        </message>
+        <message>
+            <source>Stroke width preset %1</source>
+            <translation>Stroke width preset %1</translation>
+        </message>
+        <message>
+            <source>Stroke width presets</source>
+            <translation>Stroke width presets</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>
@@ -6106,6 +6142,14 @@
         <message>
             <source>Watermark</source>
             <translation>Watermark</translation>
+        </message>
+        <message>
+            <source>Watermark font size %1</source>
+            <translation>Watermark font size %1</translation>
+        </message>
+        <message>
+            <source>Watermark font size presets</source>
+            <translation>Watermark font size presets</translation>
         </message>
         <message>
             <source>WebP</source>

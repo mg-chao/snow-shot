@@ -543,6 +543,50 @@ void runMcpApplicationTests() {
             std::exit(1);
         }
     }
+    for (const auto& spec : storage::drawing_presets::definitions) {
+        const auto* field = registry.fieldForNumericPresets(spec.group);
+        require(field != nullptr, "drawing presets have registered settings");
+        const auto publicField = [&](const ScreenshotMcpResponse& response) {
+            for (const auto& value : response.result.value(QStringLiteral("fields")).toArray()) {
+                const auto object = value.toObject();
+                if (object.value(QStringLiteral("id")) == field->id)
+                    return object;
+            }
+            return QJsonObject{};
+        };
+        const auto info = publicField(snapshot);
+        const auto range = info.value(QStringLiteral("item_range")).toObject();
+        require(info.value(QStringLiteral("item_count")).toInt() == std::ssize(spec.defaults) &&
+                    range.value(QStringLiteral("minimum")) == spec.minimum &&
+                    range.value(QStringLiteral("maximum")) == spec.maximum &&
+                    range.value(QStringLiteral("step")) == 1,
+                "preset discovery exposes the exact slot count and element range");
+        const auto update = [&](const QJsonArray& values) {
+            return call(QStringLiteral("settings_update"),
+                        {{QStringLiteral("values"), QJsonObject{{field->id, values}}}},
+                        configuration.revision());
+        };
+        auto values = field->defaultValue.toArray();
+        values[0] = spec.maximum;
+        values[1] = spec.minimum;
+        values[2] = spec.maximum;
+        require(
+            update(values).ok && configuration.value(field->configurationKey) == values &&
+                publicField(call(QStringLiteral("settings_get"))).value(QStringLiteral("value")) ==
+                    values,
+            "MCP writes and reads repeated presets in slot order");
+        const auto revision = configuration.revision();
+        auto invalid = values;
+        invalid[0] = spec.maximum + 1;
+        auto shortRow = values;
+        shortRow.removeLast();
+        for (const auto& row : {invalid, shortRow}) {
+            require(update(row).errorCode == QStringLiteral("invalid_parameters") &&
+                        configuration.revision() == revision &&
+                        configuration.value(field->configurationKey) == values,
+                    "MCP rejects an invalid preset row before making any changes");
+        }
+    }
     const QVector<QColor> paletteColors{QColor(0, 17, 34, 0), QColor(51, 68, 85, 128),
                                         QColor(102, 119, 136, 255), QColor(153, 170, 187, 64),
                                         QColor(204, 221, 238, 192)};

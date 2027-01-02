@@ -3,6 +3,7 @@
 
 #include "screenshottoolpalettebuttons.h"
 #include "snow_draw_qt/snow_canvas_types.h"
+#include "snow_shot/storage/drawingpresets.h"
 
 #include <QColor>
 #include <QMetaObject>
@@ -320,51 +321,69 @@ class ScreenshotToolPaletteFillEditor final : public ScreenshotToolPaletteStyleE
 };
 
 struct ScreenshotToolPaletteNumericPresetEditorConfig {
-    ScreenshotToolPaletteNumericSliderConfig slider;
+    enum class SummaryClick { CyclePresets, Increment, None };
+    using Tooltip = std::function<ScreenshotToolPaletteTranslationText(int index, double value)>;
 
+    storage::drawing_presets::Group group = storage::drawing_presets::Group::StrokeWidth;
+    SummaryClick summaryClick = SummaryClick::CyclePresets;
+    ScreenshotToolPaletteNumericSliderConfig slider;
     QString summaryObjectName;
-    QString suffix;
-    QVector<double> values;
-    std::function<ScreenshotToolPaletteTranslationText(int index, double value)> presetTooltip;
-    std::function<QString(double value)> presetObjectName;
-    std::function<adqt::icons::IconRef(int index)> presetIcon;
-    bool strokePreview = false;
+    QString presetObjectNamePrefix;
+    Tooltip presetTooltip;
 };
 
-// The shared size editor: a summary button plus value presets. Renders as a
-// stroke-width preview row or an S/M/L/XL icon row depending on the config.
-// Used in the sub-toolbar and in outline popups.
-class ScreenshotToolPaletteNumericPresetEditor final
-    : public ScreenshotToolPaletteStyleEditorComponent {
+// A row can live in a standalone editor, a font editor, or a lazy outline popup.
+// The enclosing editor supplies its layout and owns the signal connection context.
+class ScreenshotToolPaletteNumericPresetRow final {
   public:
     void build(QBoxLayout* layout, QWidget* parent, QObject* receiver,
                const ScreenshotToolPaletteNumericPresetEditorConfig& config, double initialValue,
-               const std::function<void()>& cycleValue, const std::function<void(double)>& setValue,
+               const std::function<void(double)>& setValue,
                const ScreenshotToolPaletteButtonMetrics& metrics);
     void rebind(const ScreenshotToolPaletteNumericPresetEditorConfig& config,
-                const std::function<void()>& cycleValue,
                 const std::function<void(double)>& setValue);
     void update(double value, bool mixed);
-    void refreshMetrics(const ScreenshotToolPaletteButtonMetrics& metrics) override;
-    void release() override;
+    void refreshMetrics(const ScreenshotToolPaletteButtonMetrics& metrics);
+    void clear();
 
     [[nodiscard]] adqt::widgets::AdButton* summary() const {
         return m_summary;
     }
 
   private:
-    friend class ScreenshotToolPaletteWidthColorEditor;
-
-    void buildInRow(QBoxLayout* layout, QWidget* parent, QObject* receiver,
-                    const ScreenshotToolPaletteNumericPresetEditorConfig& config,
-                    double initialValue, const std::function<void(double)>& setValue,
-                    const ScreenshotToolPaletteButtonMetrics& metrics);
+    using SummaryClick = ScreenshotToolPaletteNumericPresetEditorConfig::SummaryClick;
+    void applyPresets();
+    void refreshPresets();
+    void updateActivePresets();
 
     adqt::widgets::AdButton* m_summary = nullptr;
     QVector<adqt::widgets::AdButton*> m_presets;
-    QVector<double> m_values;
-    std::shared_ptr<std::function<void()>> m_cycleValue;
-    std::shared_ptr<std::function<void(double)>> m_setValue;
+    storage::drawing_presets::Group m_group = storage::drawing_presets::Group::StrokeWidth;
+    QVector<int> m_values;
+    double m_currentValue = 0;
+    bool m_mixed = false;
+    ScreenshotToolPaletteNumericPresetEditorConfig::Tooltip m_presetTooltip;
+    SummaryClick m_summaryClick = SummaryClick::None;
+    std::function<void(double)> m_setValue;
+};
+
+class ScreenshotToolPaletteNumericPresetEditor final
+    : public ScreenshotToolPaletteStyleEditorComponent {
+  public:
+    void build(QBoxLayout* layout, QWidget* parent,
+               const ScreenshotToolPaletteNumericPresetEditorConfig& config, double initialValue,
+               const std::function<void(double)>& setValue,
+               const ScreenshotToolPaletteButtonMetrics& metrics);
+    void rebind(const ScreenshotToolPaletteNumericPresetEditorConfig& config, double value,
+                const std::function<void(double)>& setValue);
+    void update(double value, bool mixed) {
+        m_row.update(value, mixed);
+    }
+    void refreshMetrics(const ScreenshotToolPaletteButtonMetrics& metrics) override;
+    void release() override;
+
+  private:
+    ScreenshotToolPaletteNumericPresetRow m_row;
 };
 
 struct ScreenshotToolPaletteWidthColorEditorConfig {
@@ -373,7 +392,6 @@ struct ScreenshotToolPaletteWidthColorEditorConfig {
     QString popupObjectName;
     QString widthRowObjectName;
     QString colorRowObjectName;
-    QVector<double> widthValues;
     QVector<QColor> colorValues;
     ScreenshotToolPaletteColorPresetSource presetSource =
         ScreenshotToolPaletteColorPresetSource::Fixed;
@@ -414,7 +432,7 @@ class ScreenshotToolPaletteWidthColorEditor final
 
     adqt::widgets::AdColorPicker* m_picker = nullptr;
     ColorPickerTrigger* m_trigger = nullptr;
-    ScreenshotToolPaletteNumericPresetEditor m_widthEditor;
+    ScreenshotToolPaletteNumericPresetRow m_widthRow;
     ScreenshotToolPaletteColorPresets m_colorButtons;
     ScreenshotToolPaletteWidthColorEditorConfig m_config;
     double m_currentWidth = 0.0;
@@ -427,12 +445,9 @@ class ScreenshotToolPaletteWidthColorEditor final
 };
 
 struct ScreenshotToolPaletteFontEditorConfig {
-    ScreenshotToolPaletteNumericSliderConfig slider;
+    using Group = storage::drawing_presets::Group;
+    ScreenshotToolPaletteNumericPresetEditorConfig size{.group = Group::Size};
     QString accessibleName;
-
-    QString summaryObjectName;
-    QVector<double> sizeValues;
-    std::function<ScreenshotToolPaletteTranslationText(int index, double value)> presetTooltip;
     bool observePopup = false;
 };
 
@@ -442,32 +457,24 @@ class ScreenshotToolPaletteFontEditor final : public ScreenshotToolPaletteStyleE
   public:
     void build(QBoxLayout* layout, QWidget* parent, QObject* receiver,
                const ScreenshotToolPaletteFontEditorConfig& config, double initialSize,
-               const QString& initialFamily, const std::function<void()>& cycleSize,
-               const std::function<void(double)>& setSize,
+               const QString& initialFamily, const std::function<void(double)>& setSize,
                const std::function<void(const QString&)>& setFamily,
                const ScreenshotToolPaletteEditorServices& services,
                const ScreenshotToolPaletteButtonMetrics& metrics);
     void rebind(const ScreenshotToolPaletteFontEditorConfig& config,
-                const std::function<void()>& cycleSize, const std::function<void(double)>& setSize,
+                const std::function<void(double)>& setSize,
                 const std::function<void(const QString&)>& setFamily);
     void update(double size, const QString& family, bool sizeMixed, bool familyMixed,
                 quint32 groups, quint32 sizeGroup, quint32 familyGroup);
     void refreshMetrics(const ScreenshotToolPaletteButtonMetrics& metrics) override;
-    [[nodiscard]] NumericValuePreviewButton* sizeSummary() const {
-        return m_sizeSummary;
-    }
     [[nodiscard]] adqt::widgets::AdSelect* familySelect() const {
         return m_familySelect;
     }
     void release() override;
 
   private:
-    NumericValuePreviewButton* m_sizeSummary = nullptr;
-    QVector<adqt::widgets::AdButton*> m_sizePresets;
-    QVector<double> m_sizeValues;
+    ScreenshotToolPaletteNumericPresetRow m_sizeRow;
     adqt::widgets::AdSelect* m_familySelect = nullptr;
-    std::shared_ptr<std::function<void()>> m_cycleSize;
-    std::shared_ptr<std::function<void(double)>> m_setSize;
     std::shared_ptr<std::function<void(const QString&)>> m_setFamily;
     std::shared_ptr<bool> m_fontFamiliesLoaded;
 };

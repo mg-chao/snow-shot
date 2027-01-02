@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/settings/settingsformfield.h"
+#include "settingsnumericpresets_p.h"
 
 #include "snow_shot/app/edition.h"
 #if SNOW_SHOT_ENABLE_API_CONFIGURATION
@@ -213,6 +214,10 @@ struct SettingsFormField::Impl {
                     handle.editor->setAlphaChannelEnabled(payload.alphaChannelEnabled);
                     handle.editor->setAllowClear(false);
                     handle.editor->setTriggerTextVisible(true);
+                } else if constexpr (std::is_same_v<Payload, SettingsNumericPresetsDefinition>) {
+                    const auto handle = numericPresetsField(metadata, payload, options, session);
+                    field = handle.field;
+                    editor = handle.editor;
                 } else if constexpr (std::is_same_v<Payload, SettingsColorPaletteDefinition>) {
                     options.commitPolicy = fields::CommitPolicy::OnFinish;
                     auto* host = new QWidget;
@@ -645,8 +650,32 @@ struct SettingsFormField::Impl {
 };
 
 bool SettingsFormField::supports(const SettingsFieldDescriptor& descriptor) {
-    return descriptor.definition != nullptr && descriptor.kind >= SettingsFieldKind::Select &&
-           descriptor.kind <= SettingsFieldKind::Text;
+    if (!descriptor.definition)
+        return false;
+    using Kind = SettingsFieldKind;
+    switch (descriptor.kind) {
+    case Kind::Select:
+    case Kind::Switch:
+    case Kind::Integer:
+    case Kind::MultiSelect:
+    case Kind::Slider:
+    case Kind::Color:
+    case Kind::ColorPalette:
+    case Kind::NumericPresets:
+    case Kind::Radio:
+    case Kind::FilePath:
+    case Kind::DirectoryPath:
+    case Kind::Text:
+        return true;
+    case Kind::ShortcutAction:
+    case Kind::LocalShortcut:
+    case Kind::GlobalMouseAction:
+    case Kind::MouseOperation:
+    case Kind::Action:
+    case Kind::Custom:
+        return false;
+    }
+    Q_UNREACHABLE();
 }
 
 SettingsFormField* SettingsFormField::create(const SettingsFieldDescriptor& descriptor,

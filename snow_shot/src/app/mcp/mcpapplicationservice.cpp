@@ -208,6 +208,15 @@ struct McpApplicationService::Impl {
                     item.insert(QStringLiteral("allowed_values"),
                                 QJsonArray::fromStringList(schema->allowedStringValues));
             }
+            if (const auto* presets = std::get_if<settings::SettingsNumericPresetsDefinition>(
+                    &field.definition->payload)) {
+                const auto& spec = storage::drawing_presets::definition(presets->binding);
+                item.insert(QStringLiteral("item_count"), static_cast<int>(spec.defaults.size()));
+                item.insert(QStringLiteral("item_range"),
+                            QJsonObject{{QStringLiteral("minimum"), spec.minimum},
+                                        {QStringLiteral("maximum"), spec.maximum},
+                                        {QStringLiteral("step"), 1}});
+            }
             if (std::holds_alternative<settings::SettingsSelectDefinition>(
                     field.definition->payload)) {
                 const auto snapshot = session.options(field.id);

@@ -25,6 +25,8 @@ SettingsFieldKind fieldKind(const SettingsItemPayload& payload) {
                 return SettingsFieldKind::Color;
             } else if constexpr (std::is_same_v<Value, SettingsColorPaletteDefinition>) {
                 return SettingsFieldKind::ColorPalette;
+            } else if constexpr (std::is_same_v<Value, SettingsNumericPresetsDefinition>) {
+                return SettingsFieldKind::NumericPresets;
             } else if constexpr (std::is_same_v<Value, SettingsRadioDefinition>) {
                 return SettingsFieldKind::Radio;
             } else if constexpr (std::is_same_v<Value, SettingsFilePathDefinition>) {
@@ -406,6 +408,14 @@ const SettingsFieldDescriptor*
 SettingsRegistry::fieldForShortcut(GlobalShortcutAction action) const {
     const auto found = m_fieldIndexByShortcut.constFind(static_cast<int>(action));
     return found == m_fieldIndexByShortcut.cend() ? nullptr : &m_fields.at(found.value());
+}
+
+const SettingsFieldDescriptor*
+SettingsRegistry::fieldForNumericPresets(storage::drawing_presets::Group binding) const {
+    const auto* descriptor =
+        fieldForConfigurationKey(storage::drawing_presets::definition(binding).key.toString());
+    return descriptor && descriptor->kind == SettingsFieldKind::NumericPresets ? descriptor
+                                                                               : nullptr;
 }
 
 #define REGISTRY_INTEGER_LOOKUP(name, member, type)                                                \
