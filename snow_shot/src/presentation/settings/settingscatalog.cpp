@@ -716,6 +716,45 @@ SettingsItemDefinition highlightColorPresetsItem() {
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Highlight color preset %1"))}};
 }
 
+SettingsItemDefinition numericPresetsItem(const QString& id,
+                                          storage::drawing_presets::Group binding,
+                                          const char* title, const char* description,
+                                          const char* buttonLabel) {
+    return {id,
+            settingsText(title),
+            settingsText(description),
+            {},
+            storage::drawing_presets::definition(binding).key.toString(),
+            SettingsNumericPresetsDefinition{binding, settingsText(buttonLabel)}};
+}
+
+SettingsItemDefinition strokeWidthPresetsItem() {
+    return numericPresetsItem(
+        QStringLiteral("drawing.stroke-width-presets"),
+        storage::drawing_presets::Group::StrokeWidth,
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Stroke width presets"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Set the three stroke widths for annotations"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Stroke width preset %1"));
+}
+
+SettingsItemDefinition sizePresetsItem() {
+    return numericPresetsItem(
+        QStringLiteral("drawing.size-presets"), storage::drawing_presets::Group::Size,
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Size presets"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Set sizes for text, serial numbers, symbols and brushes"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Size %1"));
+}
+
+SettingsItemDefinition watermarkFontSizePresetsItem() {
+    return numericPresetsItem(
+        QStringLiteral("drawing.watermark-font-size-presets"),
+        storage::drawing_presets::Group::WatermarkFontSize,
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Watermark font size presets"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Set font sizes for the watermark tool"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Watermark font size %1"));
+}
+
 SettingsItemDefinition shortcutHintOpacityItem() {
     return {QStringLiteral("interface.screenshot.shortcut-hint-opacity"),
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Shortcut hint opacity")),
@@ -4797,6 +4836,9 @@ constexpr CatalogItemFactory catalogPageScreenshotsSectionDrawingSettingsItems[]
     {strokeColorPresetsItem},
     {fillColorPresetsItem},
     {highlightColorPresetsItem},
+    {strokeWidthPresetsItem},
+    {sizePresetsItem},
+    {watermarkFontSizePresetsItem},
 };
 
 constexpr CatalogItemFactory catalogPageScreenshotsSectionDrawingItems[] = {
@@ -7609,6 +7651,19 @@ QStringList SettingsCatalog::validationErrors() const {
                          schemaEntry->defaultValue.toArray().size() != palette->colorCount)) {
                         errors.push_back(QStringLiteral("color palette binding is incompatible: %1")
                                              .arg(itemDefinition.id));
+                    }
+                }
+                if (const auto* presets =
+                        std::get_if<SettingsNumericPresetsDefinition>(&itemDefinition.payload)) {
+                    const auto spec = storage::drawing_presets::definition(presets->binding);
+                    if (itemDefinition.configurationKey != spec.key || schemaEntry == nullptr ||
+                        schemaEntry->valueKind != storage::ConfigurationValueKind::Structured ||
+                        !presets->buttonLabel.isValid() ||
+                        schemaEntry->defaultValue !=
+                            storage::drawing_presets::toJson(spec.defaults)) {
+                        errors.push_back(
+                            QStringLiteral("numeric preset binding is incompatible: %1")
+                                .arg(itemDefinition.id));
                     }
                 }
                 if (const auto* radio =

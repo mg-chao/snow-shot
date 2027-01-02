@@ -1,11 +1,9 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTESTYLEPRESETS_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTESTYLEPRESETS_H
 
-#include "icon_core.h"
 #include "screenshottoolpalettebuttons.h"
 
 #include <QColor>
-#include <QStringList>
 #include <QVector>
 
 namespace snow_shot::presentation::style_presets {
@@ -27,30 +25,13 @@ namespace snow_shot::presentation::style_presets {
 // values come from the customizable screenshot fill presets.
 [[nodiscard]] QVector<QColor> textFillColors();
 
-// Stroke width presets for the shape/line/free-draw editors.
-[[nodiscard]] const QVector<double>& shapeStrokeWidths();
+// Match the equality used by the style setters, including fractional values after a resize.
+[[nodiscard]] inline bool matchesValue(int preset, double current) {
+    return qFuzzyCompare(preset + 1.0, current + 1.0);
+}
 
-// Stroke width presets shared by the arrow stroke editor and the text stroke
-// editor.
-[[nodiscard]] const QVector<double>& strokePresetWidths();
-
-// S/M/L/XL size preset values shared by the pen-highlight and pen-filter
-// width editors. They intentionally coincide with the font size presets.
-[[nodiscard]] const QVector<double>& sizePresetValues();
-
-// S/M/L/XL size preset labels shared by every editor that renders
-// sizePresetValues().
-[[nodiscard]] const QStringList& sizePresetLabels();
-
-// S/M/L/XL size preset icon shared by every editor that renders
-// sizePresetValues() or the font size presets.
-[[nodiscard]] adqt::icons::IconRef sizePresetIcon(int index);
-
-// Font size presets shared by the text and serial number font editors.
-[[nodiscard]] const QVector<double>& fontSizes();
-
-// Font size presets for the watermark font editor.
-[[nodiscard]] const QVector<double>& watermarkFontSizes();
+// Summary clicks advance numerically, even when slots are repeated or out of order.
+[[nodiscard]] int nextValue(const QVector<int>& values, double current);
 
 // Shared tooltip pattern for an S/M/L/XL preset: "<pattern> S (30px)".
 [[nodiscard]] ScreenshotToolPaletteTranslationText sizePresetTooltip(const char* pattern, int index,

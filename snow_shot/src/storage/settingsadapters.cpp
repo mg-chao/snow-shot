@@ -3,6 +3,7 @@
 #include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/storage/localshortcutconfiguration.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/storage/drawingpresets.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
 #include "snow_shot/storage/screenshottoolbarlayout.h"
 
@@ -213,6 +214,18 @@ bool setColorPresetValues(const QString& key, const QVector<QColor>& colors) {
     return cache().setValue(key, values);
 }
 } // namespace
+
+QVector<int> drawing_presets::values(Group group) {
+    const auto& spec = definition(group);
+    const auto result = spec.decode(cache().value(spec.key.toString()).toArray());
+    if (result.isEmpty())
+        return QVector<int>(spec.defaults.begin(), spec.defaults.end());
+    return result;
+}
+
+bool drawing_presets::setValues(Group group, const QVector<int>& values) {
+    return cache().setValue(definition(group).key.toString(), toJson(values));
+}
 
 QVector<QColor> ScreenshotColorPresetSettings::strokeColors() const {
     return colorPresetValues(QStringLiteral("screenshot/stroke_color_presets"));

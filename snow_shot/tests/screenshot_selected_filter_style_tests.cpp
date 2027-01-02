@@ -215,7 +215,7 @@ void selectedFiltersRememberOnlyTheirCreationFamily(bool pen) {
 
     if (pen) {
         auto* width = palette.findChild<adqt::widgets::AdButton*>(
-            QStringLiteral("screenshotPenFilterStrokeWidth54"));
+            QStringLiteral("screenshotPenFilterStrokeWidthPreset4"));
         require(width != nullptr, "selected pen filter exposes the stroke width preset");
         width->click();
         edited.strokeWidth = 54;

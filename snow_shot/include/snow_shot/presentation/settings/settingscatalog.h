@@ -8,6 +8,7 @@
 #include "snow_shot/presentation/globalmousetypes.h"
 #include "snow_shot/presentation/translatabletext.h"
 
+#include "snow_shot/storage/drawingpresets.h"
 #include "snow_shot/storage/exporttasks.h"
 #include <QMetaType>
 #include <QHash>
@@ -328,6 +329,11 @@ struct SettingsColorPaletteDefinition {
     TranslatableText buttonLabel;
 };
 
+struct SettingsNumericPresetsDefinition {
+    storage::drawing_presets::Group binding;
+    TranslatableText buttonLabel;
+};
+
 enum class SettingsRadioBinding {
     TrayIcon,
     TrayDarkIcon,
@@ -527,13 +533,15 @@ struct TrayCommandManifest {
                                               int screenshotDelaySeconds = 3) const;
 };
 
-using SettingsItemPayload = std::variant<
-    SettingsSelectDefinition, SettingsSwitchDefinition, SettingsIntegerDefinition,
-    SettingsMultiSelectDefinition, SettingsSliderDefinition, SettingsColorDefinition,
-    SettingsColorPaletteDefinition, SettingsRadioDefinition, SettingsFilePathDefinition,
-    SettingsDirectoryPathDefinition, SettingsTextDefinition, SettingsShortcutActionDefinition,
-    SettingsLocalShortcutDefinition, SettingsActionDefinition, SettingsCustomDefinition,
-    SettingsGlobalMouseActionDefinition, SettingsMouseOperationDefinition>;
+using SettingsItemPayload =
+    std::variant<SettingsSelectDefinition, SettingsSwitchDefinition, SettingsIntegerDefinition,
+                 SettingsMultiSelectDefinition, SettingsSliderDefinition, SettingsColorDefinition,
+                 SettingsColorPaletteDefinition, SettingsNumericPresetsDefinition,
+                 SettingsRadioDefinition, SettingsFilePathDefinition,
+                 SettingsDirectoryPathDefinition, SettingsTextDefinition,
+                 SettingsShortcutActionDefinition, SettingsLocalShortcutDefinition,
+                 SettingsActionDefinition, SettingsCustomDefinition,
+                 SettingsGlobalMouseActionDefinition, SettingsMouseOperationDefinition>;
 
 struct SettingsItemDefinition {
     // Item IDs are globally stable within a registry. They are used as the

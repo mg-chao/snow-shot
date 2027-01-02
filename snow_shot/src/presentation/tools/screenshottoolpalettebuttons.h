@@ -207,7 +207,8 @@ class StylePreviewButton : public adqt::widgets::AdButton {
 
 class StrokeWidthPreviewButton final : public StylePreviewButton {
   public:
-    explicit StrokeWidthPreviewButton(QWidget* parent = nullptr);
+    explicit StrokeWidthPreviewButton(QWidget* parent = nullptr,
+                                      std::optional<int> presetIndex = std::nullopt);
 
     void setStrokeWidth(double strokeWidth);
     double strokeWidth() const {
@@ -218,7 +219,6 @@ class StrokeWidthPreviewButton final : public StylePreviewButton {
     }
     void setActiveStrokeWidth(bool active);
     void setMixed(bool mixed);
-    void setSummary(bool enabled);
     void setPhysicalScale(qreal scale);
     void commitControlScale(const adqt::widgets::AdControlScaleContext& context) override;
 
@@ -233,7 +233,7 @@ class StrokeWidthPreviewButton final : public StylePreviewButton {
     qreal m_physicalScale = 1.0;
     bool m_active = false;
     bool m_mixed = false;
-    bool m_summary = false;
+    const std::optional<int> m_presetIndex;
 };
 
 class NumericValuePreviewButton final : public StylePreviewButton {
@@ -466,7 +466,7 @@ adqt::widgets::AdButton* createScreenshotToolPaletteActionButton(
 
 StrokeWidthPreviewButton*
 createScreenshotToolPaletteStrokeWidthButton(QWidget* parent, const char* tooltip,
-                                             double strokeWidth, bool summary,
+                                             double strokeWidth, std::optional<int> presetIndex,
                                              const ScreenshotToolPaletteButtonMetrics& metrics);
 
 ColorSwatchButton*

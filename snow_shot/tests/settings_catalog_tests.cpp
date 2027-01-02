@@ -1439,7 +1439,7 @@ void builtInCatalogIsCompleteAndValid() {
     require(cursorType != nullptr &&
                 cursorType->title.translated() == QStringLiteral("Crosshair cursor type") &&
                 cursorType->configurationKey == QStringLiteral("drawing/crosshair_cursor_type") &&
-                drawingSettingsSection.items.size() == 11 &&
+                drawingSettingsSection.items.size() == 14 &&
                 drawingSettingsSection.items.at(4).id == cursorType->id,
             "crosshair cursor type must immediately follow Delete text after the cursor");
     const auto& cursorSelect = std::get<settings::SettingsSelectDefinition>(cursorType->payload);
@@ -1516,9 +1516,8 @@ void builtInCatalogIsCompleteAndValid() {
                             .colorCount == 5,
                 "stroke, fill and highlight palettes expose five resettable color settings");
     }
-    const auto& highlightPresets = drawingSettingsSection.items.constLast();
-    require(drawingSettingsSection.items.at(drawingSettingsSection.items.size() - 2).id ==
-                    QStringLiteral("drawing.fill-color-presets") &&
+    const auto& highlightPresets = drawingSettingsSection.items.at(10);
+    require(drawingSettingsSection.items.at(9).id == QStringLiteral("drawing.fill-color-presets") &&
                 highlightPresets.id == QStringLiteral("drawing.highlight-color-presets") &&
                 highlightPresets.title.translated() == QStringLiteral("Highlight color presets") &&
                 highlightPresets.configurationKey ==
@@ -1526,6 +1525,17 @@ void builtInCatalogIsCompleteAndValid() {
                 std::get<settings::SettingsColorPaletteDefinition>(highlightPresets.payload)
                         .buttonLabel.translated() == QStringLiteral("Highlight color preset %1"),
             "highlight presets must immediately follow fill presets with accessible slot labels");
+    using storage::drawing_presets::Group;
+    int presetIndex = 11;
+    for (const auto group : {Group::StrokeWidth, Group::Size, Group::WatermarkFontSize}) {
+        const auto* field = paletteRegistry.fieldForNumericPresets(group);
+        const auto& item = drawingSettingsSection.items.at(presetIndex++);
+        require(field && field->id == item.id &&
+                    field->reset == settings::SettingsSectionReset::AnnotationTools &&
+                    std::get<settings::SettingsNumericPresetsDefinition>(item.payload).binding ==
+                        group,
+                "numeric presets follow highlight colors in drawing settings and reset with them");
+    }
 
     require(
         !catalog.item({QStringLiteral("pinned-windows"), QStringLiteral("pin-to-screen-settings"),
@@ -4013,6 +4023,13 @@ void registryCompilesOwnedIndexesAndProviderPlans() {
                                                   descriptor.definition->payload)
                                                   .binding) == &descriptor,
                 "color palette bindings must resolve through the registry index");
+            break;
+        case settings::SettingsFieldKind::NumericPresets:
+            require(registry.fieldForNumericPresets(
+                        std::get<settings::SettingsNumericPresetsDefinition>(
+                            descriptor.definition->payload)
+                            .binding) == &descriptor,
+                    "numeric presets resolve through the registry index");
             break;
         case settings::SettingsFieldKind::Radio:
             require(registry.fieldForRadio(

@@ -147,6 +147,14 @@ class SettingsBackend : public QObject {
         return false;
     }
 
+    [[nodiscard]] virtual QVector<int> numericPresets(storage::drawing_presets::Group) const {
+        return {};
+    }
+    [[nodiscard]] virtual bool applyNumericPresets(storage::drawing_presets::Group,
+                                                   const QVector<int>&) {
+        return false;
+    }
+
     [[nodiscard]] virtual QVariant radioValue(SettingsRadioBinding binding) const = 0;
     [[nodiscard]] virtual bool applyRadioValue(SettingsRadioBinding binding,
                                                const QVariant& value) = 0;
@@ -380,6 +388,9 @@ class BuiltInSettingsBackend final : public SettingsBackend {
     colorPaletteValue(SettingsColorPaletteBinding binding) const override;
     [[nodiscard]] bool applyColorPaletteValue(SettingsColorPaletteBinding binding,
                                               const QVector<QColor>& value) override;
+    [[nodiscard]] QVector<int> numericPresets(storage::drawing_presets::Group group) const override;
+    [[nodiscard]] bool applyNumericPresets(storage::drawing_presets::Group group,
+                                           const QVector<int>& values) override;
     [[nodiscard]] QVariant radioValue(SettingsRadioBinding binding) const override;
     [[nodiscard]] bool applyRadioValue(SettingsRadioBinding binding,
                                        const QVariant& value) override;

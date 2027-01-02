@@ -6910,13 +6910,9 @@ void ScreenshotToolPalette::createFilterEditor(Tool tool,
     };
     callbacks.setStrength = [this, tool](double strength) { setFilterStrength(tool, strength); };
     callbacks.stepStrength = [this, tool](int steps) { adjustFilterIntensity(tool, steps); };
-    const auto setBrushFilterWidth = [this, tool](double width) {
+    callbacks.setStrokeWidth = [this, tool](double width) {
         if (tool == Tool::BrushFilter)
             setBrushFilterStrokeWidth(width);
-    };
-    callbacks.setStrokeWidth = setBrushFilterWidth;
-    callbacks.cycleStrokeWidth = [this, setBrushFilterWidth]() {
-        setBrushFilterWidth(m_styleControls->styleState().brushFilterStyle.strokeWidth + 1.0);
     };
 
     const ScreenshotToolPaletteFilterFamilyResult familyResult =
@@ -9974,7 +9970,6 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
         QWidget* controls = m_styleControls->buildEraserFamily(
             static_cast<int>(tool), m_rectangleStylePanel, host,
             [this](double width) { setBrushEraserStrokeWidth(width); },
-            [this]() { static_cast<void>(stepBrushEraserStrokeWidth(1)); },
             styleButtonMetrics(m_physicalScale));
         auto* layout = static_cast<QBoxLayout*>(controls->layout());
         host.addGroupSeparator(layout);

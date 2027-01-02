@@ -1121,6 +1121,7 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     src/presentation/components/pathinput.cpp
     src/presentation/components/formfields.cpp
     src/presentation/settings/settingsformfield.cpp
+    src/presentation/settings/settingsnumericpresets.cpp
     src/presentation/components/pagecontainerwidget.cpp
     src/presentation/components/sectionheaderwidget.cpp
     src/presentation/components/screenshothistorypagewidget.cpp
@@ -3907,7 +3908,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     snow_shot_import_offscreen_platform(snow-shot-settings-slider-commit-tests)
     add_test(NAME snow-shot-settings-slider-commit-tests
         COMMAND snow-shot-settings-slider-commit-tests)
-    set_tests_properties(snow-shot-settings-slider-commit-tests PROPERTIES
+    add_test(NAME snow-shot-numeric-presets-settings-tests
+        COMMAND snow-shot-settings-slider-commit-tests --numeric-presets-only)
+    set_tests_properties(snow-shot-settings-slider-commit-tests
+        snow-shot-numeric-presets-settings-tests PROPERTIES
         LABELS "unit" TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
@@ -7659,6 +7663,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-screenshot-tool-palette-tests --custom-color-presets-only -platform offscreen)
     set_tests_properties(snow-shot-custom-color-presets-toolbar-tests PROPERTIES
         LABELS "unit" TIMEOUT 60
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_test(NAME snow-shot-numeric-presets-toolbar-tests
+        COMMAND snow-shot-screenshot-tool-palette-tests --numeric-presets-only -platform offscreen)
+    set_tests_properties(snow-shot-numeric-presets-toolbar-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60 SNOW_TEST_CROSS_PLATFORM TRUE
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-ocr-text-options-toolbar-tests
         COMMAND snow-shot-screenshot-tool-palette-tests --ocr-translation-only -platform offscreen)

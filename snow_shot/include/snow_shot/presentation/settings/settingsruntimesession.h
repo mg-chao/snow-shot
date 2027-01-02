@@ -228,6 +228,8 @@ class SettingsRuntimeSession final : public QObject {
     void operationMessage(const QString& message, bool warning);
     void fieldChanged(const QString& fieldId,
                       const snow_shot::presentation::settings::SettingsFieldState& state);
+    // An accepted reset also invalidates editor previews when the draft value is unchanged.
+    void fieldReset(const QString& fieldId);
     void optionsChanged(const QString& fieldId,
                         const snow_shot::presentation::settings::SettingsOptions& options);
     void commandStateChanged(snow_shot::presentation::settings::SettingsCommandKind commandKind,

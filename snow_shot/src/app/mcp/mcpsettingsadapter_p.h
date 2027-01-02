@@ -3,6 +3,7 @@
 #include "snow_shot/app/edition.h"
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/drawingpresets.h"
 #include <QJsonArray>
 #include <cmath>
 #include <optional>
@@ -55,6 +56,8 @@ inline QJsonValue settingsJson(const QVariant& value) {
     }
     if (value.metaType() == QMetaType::fromType<QColor>())
         return storage::colorToRgbaString(value.value<QColor>());
+    if (value.metaType() == QMetaType::fromType<QVector<int>>())
+        return storage::drawing_presets::toJson(value.value<QVector<int>>());
     if (value.metaType() == QMetaType::fromType<QVector<QColor>>()) {
         QJsonArray colors;
         for (const auto& color : value.value<QVector<QColor>>())
@@ -100,6 +103,16 @@ inline bool settingsValue(const settings::SettingsFieldDescriptor& field, const 
     using Kind = settings::SettingsFieldKind;
     if (!field.definition || field.kind == Kind::Action)
         return false;
+    if (const auto* presets =
+            std::get_if<settings::SettingsNumericPresetsDefinition>(&field.definition->payload)) {
+        // The schema uses the same strict decoder. Keep its typed result for the session.
+        const auto& spec = storage::drawing_presets::definition(presets->binding);
+        const auto values = spec.decode(json.toArray());
+        if (values.isEmpty())
+            return false;
+        *value = QVariant::fromValue(values);
+        return true;
+    }
     storage::ConfigurationNormalization normalized;
     if (field.kind != Kind::GlobalMouseAction && !field.configurationKey.isEmpty()) {
         normalized = storage::ConfigurationSchema::normalize(field.configurationKey, json);

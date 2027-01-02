@@ -114,26 +114,6 @@ bool hasUniformCornerRadius(const SnowCanvasCornerRadii& cornerRadii, double cor
            fuzzyEqual(cornerRadii.bottomLeft, cornerRadius);
 }
 
-bool containsStrokeWidth(const QVector<double>& values, double strokeWidth) {
-    return std::any_of(values.cbegin(), values.cend(), [strokeWidth](double value) {
-        return qFuzzyCompare(value + 1.0, strokeWidth + 1.0);
-    });
-}
-
-QVector<double> strokeWidthStepValues(const QVector<double>& presetValues,
-                                      double minimumStrokeWidth) {
-    QVector<double> values;
-    for (double presetValue : presetValues) {
-        const double clampedValue =
-            std::clamp(presetValue, minimumStrokeWidth, kMaxRectangleStrokeWidth);
-        if (!containsStrokeWidth(values, clampedValue)) {
-            values.push_back(clampedValue);
-        }
-    }
-    std::sort(values.begin(), values.end());
-    return values;
-}
-
 template <typename T> int indexOfValue(const QVector<T>& values, const T& value) {
     for (int index = 0; index < values.size(); ++index) {
         if (values.at(index) == value) {
@@ -150,8 +130,7 @@ SnowCanvasTextStyle defaultTextStyle() {
 
 ScreenshotToolPaletteRectangleStyleModel::ScreenshotToolPaletteRectangleStyleModel(
     double minimumStrokeWidth)
-    : m_strokeWidthValues{style_presets::shapeStrokeWidths()},
-      m_minimumStrokeWidth(std::clamp(minimumStrokeWidth, 0.0, kMaxRectangleStrokeWidth)) {
+    : m_minimumStrokeWidth(std::clamp(minimumStrokeWidth, 0.0, kMaxRectangleStrokeWidth)) {
     reset();
 }
 
@@ -254,10 +233,6 @@ int ScreenshotToolPaletteRectangleStyleModel::cornerRadius() const {
     return static_cast<int>(std::lround(m_cornerRadii.topLeft));
 }
 
-const QVector<double>& ScreenshotToolPaletteRectangleStyleModel::strokeWidthValues() const {
-    return m_strokeWidthValues;
-}
-
 QVector<QColor> ScreenshotToolPaletteRectangleStyleModel::strokeColorValues() const {
     return style_presets::strokeColors();
 }
@@ -287,22 +262,6 @@ bool ScreenshotToolPaletteRectangleStyleModel::setStrokeWidth(double strokeWidth
 
     m_strokeWidth = strokeWidth;
     return true;
-}
-
-bool ScreenshotToolPaletteRectangleStyleModel::cycleStrokeWidth() {
-    const QVector<double> stepValues =
-        strokeWidthStepValues(m_strokeWidthValues, m_minimumStrokeWidth);
-    if (stepValues.isEmpty()) {
-        return false;
-    }
-
-    for (double stepValue : stepValues) {
-        if (stepValue > m_strokeWidth) {
-            return setStrokeWidth(stepValue);
-        }
-    }
-
-    return setStrokeWidth(stepValues.first());
 }
 
 bool ScreenshotToolPaletteRectangleStyleModel::setStrokeColor(const QColor& color) {
@@ -396,8 +355,7 @@ double ScreenshotToolPaletteRectangleStyleModel::clampedCornerRadius(double corn
                       static_cast<double>(kMaxRectangleCornerRadius));
 }
 
-ScreenshotToolPaletteTextStyleModel::ScreenshotToolPaletteTextStyleModel()
-    : m_fontSizeValues{style_presets::fontSizes()} {
+ScreenshotToolPaletteTextStyleModel::ScreenshotToolPaletteTextStyleModel() {
     reset();
 }
 
@@ -427,10 +385,6 @@ void ScreenshotToolPaletteTextStyleModel::setTextStyle(const SnowCanvasTextStyle
     m_style.cornerRadii.topRight = clampedCornerRadius(style.cornerRadii.topRight);
     m_style.cornerRadii.bottomRight = clampedCornerRadius(style.cornerRadii.bottomRight);
     m_style.cornerRadii.bottomLeft = clampedCornerRadius(style.cornerRadii.bottomLeft);
-}
-
-const QVector<double>& ScreenshotToolPaletteTextStyleModel::fontSizeValues() const {
-    return m_fontSizeValues;
 }
 
 QVector<QColor> ScreenshotToolPaletteTextStyleModel::colorValues() const {
@@ -463,15 +417,6 @@ bool ScreenshotToolPaletteTextStyleModel::stepFontSize(int direction) {
         return false;
     }
     return setFontSize(m_style.fontSize + (direction > 0 ? 1.0 : -1.0));
-}
-
-bool ScreenshotToolPaletteTextStyleModel::cycleFontSize() {
-    for (double value : m_fontSizeValues) {
-        if (value > m_style.fontSize + 0.001) {
-            return setFontSize(value);
-        }
-    }
-    return setFontSize(m_fontSizeValues.front());
 }
 
 bool ScreenshotToolPaletteTextStyleModel::setFontFamily(const QString& fontFamily) {

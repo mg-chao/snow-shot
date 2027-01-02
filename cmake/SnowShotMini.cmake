@@ -386,6 +386,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         target_link_libraries(snow-shot-${_edition}-mcp-edition-tests PRIVATE
             snow_shot_edition_${_edition} Qt6::Gui)
     endforeach()
+    # Only the Full recognition export declarations include the image codec headers.
+    target_link_libraries(snow-shot-full-mcp-edition-tests PRIVATE
+        "$<COMPILE_ONLY:snow_image::snow_image>")
     get_target_property(_branding_sources snow-shot-about-page-tests SOURCES)
     list(REMOVE_ITEM _branding_sources tests/about_page_tests.cpp)
     foreach(_edition IN ITEMS full mini)

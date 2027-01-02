@@ -170,7 +170,6 @@ struct ScreenshotToolPaletteFilterCallbacks {
     std::function<void(const QColor&)> previewColor;
     std::function<void(double strength)> setStrength;
     std::function<void(int steps)> stepStrength;
-    std::function<void()> cycleStrokeWidth;
     std::function<void(double strokeWidth)> setStrokeWidth;
 };
 
@@ -250,7 +249,6 @@ class ScreenshotToolPaletteStyleControls final {
     [[nodiscard]] QWidget* buildEraserFamily(int tool, QWidget* panel,
                                              const ScreenshotToolPaletteStyleFamilyHost& host,
                                              const std::function<void(double)>& setWidth,
-                                             const std::function<void()>& cycleWidth,
                                              const ScreenshotToolPaletteButtonMetrics& metrics);
     [[nodiscard]] ScreenshotToolPaletteFilterFamilyResult
     buildFilterFamily(int tool, const ScreenshotToolPaletteFilterCallbacks& callbacks,
@@ -439,7 +437,6 @@ class ScreenshotToolPaletteStyleControls final {
     template <typename Apply> void commitWatermarkField(quint32 properties, Apply apply);
 
     void setStrokeWidth(double strokeWidth);
-    void cycleStrokeWidth();
     void setStrokeColor(const QColor& color);
     void setStrokeStyle(SnowCanvasStrokeStyle strokeStyle);
     void setStrokeRenderingStyle(SnowCanvasStrokeRenderingStyle style);
@@ -451,7 +448,6 @@ class ScreenshotToolPaletteStyleControls final {
     void setBrushHighlightColor(const QColor& color);
     void setBrushHighlightStrokeWidth(double strokeWidth);
     void setArrowStrokeWidth(double strokeWidth);
-    void cycleArrowStrokeWidth();
     void setArrowStrokeColor(const QColor& color);
     void setArrowStrokeStyle(SnowCanvasStrokeStyle strokeStyle);
     void setArrowStrokeRenderingStyle(SnowCanvasStrokeRenderingStyle style);
@@ -464,7 +460,6 @@ class ScreenshotToolPaletteStyleControls final {
     void setArrowhead(bool start, SnowCanvasArrowhead arrowhead);
     void setTextColor(const QColor& color);
     void setTextFontSize(double fontSize);
-    void cycleTextFontSize();
     void setTextFontFamily(const QString& fontFamily);
     void setTextEmphasis(quint32 property, bool enabled);
     void setTextStrokeColor(const QColor& color);
@@ -475,7 +470,6 @@ class ScreenshotToolPaletteStyleControls final {
     void setTextHorizontalAlign(SnowCanvasTextHorizontalAlign alignment);
     void setWatermarkColor(const QColor& color);
     void setWatermarkFontSize(double fontSize);
-    void cycleWatermarkFontSize();
     void setWatermarkFontFamily(const QString& fontFamily);
     void buildWatermarkTextPopover(QWidget* controls);
     QWidget* createWatermarkTextPopoverContent(QObject* context);
@@ -498,7 +492,6 @@ class ScreenshotToolPaletteStyleControls final {
     void setSequenceNumberFillStyle(SnowCanvasFillStyle fillStyle);
     void setSequenceNumber(qint64 number);
     void setSequenceNumberFontSize(double fontSize);
-    void cycleSequenceNumberFontSize();
     void setSequenceNumberFontFamily(const QString& fontFamily);
 
     [[nodiscard]] bool hasMixedProperty(quint32 property) const;
@@ -523,12 +516,12 @@ class ScreenshotToolPaletteStyleControls final {
                        bool speechBubble = false);
     void updateSpotlightShapeControls();
     void setSpotlightShape(SnowCanvasRectangleShape shape);
-    void buildBrushWidthEditor(std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor>& editor,
-                               QWidget* controls,
-                               const ScreenshotToolPaletteNumericPresetEditorConfig& config,
-                               double width, bool enabled, const std::function<void()>& cycleWidth,
-                               const std::function<void(double)>& setWidth,
-                               const ScreenshotToolPaletteButtonMetrics& metrics);
+    void buildNumericPresetEditor(std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor>& editor,
+                                  QWidget* controls, const char* role,
+                                  const ScreenshotToolPaletteNumericPresetEditorConfig& config,
+                                  double value, const std::function<void(double)>& setValue,
+                                  const ScreenshotToolPaletteButtonMetrics& metrics,
+                                  bool enabled = true);
     void buildCornerRadiusEditor(QWidget* controls, int radius,
                                  const ScreenshotToolPaletteStyleFamilyHost& host,
                                  const ScreenshotToolPaletteButtonMetrics& metrics);

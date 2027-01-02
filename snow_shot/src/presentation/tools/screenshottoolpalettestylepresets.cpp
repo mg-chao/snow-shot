@@ -1,14 +1,12 @@
 #include "screenshottoolpalettestylepresets.h"
 
-#include "snow_shot/presentation/components/icons/snowshoticons.h"
-#include "snow_shot/presentation/screenshotdefaultstyles.h"
+#include "snow_shot/presentation/components/drawingpreseticons.h"
 #include "snow_shot/storage/settingsadapters.h"
 
-namespace snow_shot::presentation::style_presets {
-namespace {
-namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
+#include <algorithm>
+#include <optional>
 
-} // namespace
+namespace snow_shot::presentation::style_presets {
 
 QVector<QColor> strokeColors() {
     return snow_shot::storage::ScreenshotColorPresetSettings{}.strokeColors();
@@ -30,65 +28,22 @@ QVector<QColor> textFillColors() {
     return shapeFillColors();
 }
 
-const QVector<double>& shapeStrokeWidths() {
-    static const QVector<double> values{
-        snow_shot::presentation::screenshotCanvasStyleDefaults().rectangle.strokeWidth,
-        4.0,
-        8.0,
-    };
-    return values;
-}
-
-const QVector<double>& strokePresetWidths() {
-    static const QVector<double> values{2.0, 4.0, 8.0};
-    return values;
-}
-
-const QVector<double>& sizePresetValues() {
-    static const QVector<double> values{24.0, 30.0, 42.0, 54.0};
-    return values;
-}
-
-const QStringList& sizePresetLabels() {
-    static const QStringList labels{
-        QStringLiteral("S"),
-        QStringLiteral("M"),
-        QStringLiteral("L"),
-        QStringLiteral("XL"),
-    };
-    return labels;
-}
-
-adqt::icons::IconRef sizePresetIcon(int index) {
-    switch (index) {
-    case 0:
-        return custom_outlined_icons::FontSizeSmall();
-    case 1:
-        return custom_outlined_icons::FontSizeMedium();
-    case 2:
-        return custom_outlined_icons::FontSizeLarge();
-    case 3:
-        return custom_outlined_icons::FontSizeVeryLarge();
-    default:
-        return custom_outlined_icons::FontSizeMedium();
+int nextValue(const QVector<int>& values, double current) {
+    Q_ASSERT(!values.isEmpty());
+    int smallest = values.front();
+    std::optional<int> next;
+    for (int value : values) {
+        smallest = std::min(smallest, value);
+        if (value > current && !matchesValue(value, current) && (!next || value < *next))
+            next = value;
     }
-}
-
-const QVector<double>& fontSizes() {
-    // The font size presets intentionally use the same S/M/L/XL values as the
-    // pen width presets; both render through sizePresetIcon/sizePresetLabels.
-    return sizePresetValues();
-}
-
-const QVector<double>& watermarkFontSizes() {
-    static const QVector<double> values{12.0, 16.0, 24.0, 30.0};
-    return values;
+    return next.value_or(smallest);
 }
 
 ScreenshotToolPaletteTranslationText sizePresetTooltip(const char* pattern, int index,
                                                        double value) {
     return ScreenshotToolPaletteTranslationText(pattern)
-        .arg(sizePresetLabels().value(index))
+        .arg(drawing_preset_icons::sizeGlyph(index).label)
         .arg(value, 0, 'g', 3);
 }
 
