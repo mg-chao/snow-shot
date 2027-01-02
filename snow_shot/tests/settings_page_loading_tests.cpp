@@ -2431,6 +2431,8 @@ void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
                 content->layout()->itemAt(0)->widget() == alert &&
                 alert->severity() == AdAlert::Severity::Info && alert->closable(),
             "global shortcut configuration must start with a dismissible info alert");
+    require(!content->findChild<QWidget*>(QStringLiteral("shortcutDefaultAppLink")),
+            "other global shortcut editors must not offer Windows capture setup");
     auto* message = qobject_cast<QLabel*>(alert->textWidget());
     const QString english =
         QStringLiteral("Global shortcuts work in any app. To use shortcuts only in Snow Shot, "
@@ -2507,6 +2509,81 @@ void globalShortcutInfoNavigates(const settings::SettingsRegistry& registry) {
     modal->reject();
     drainEvents();
 }
+
+#ifdef Q_OS_WIN
+void screenshotShortcutNavigates(const settings::SettingsRegistry& registry) {
+    using namespace snow_shot::presentation;
+    using adqt::widgets::AdButton;
+    const snow_shot::storage::GlobalShortcutSettings prefs;
+    require(prefs.dismissInfoAlert(), "hide the optional global shortcut tip");
+    const auto original = prefs.bindings(GlobalShortcutAction::Screenshot);
+    GlobalShortcutManager manager(std::make_unique<snow_shot::test::SettingsTestShortcutBackend>());
+    settings::BuiltInSettingsBackend backend(manager);
+    settings::SettingsRuntimeSession session(registry, backend);
+    SettingsPageWidget page(registry, QStringLiteral("global-hotkeys"), session);
+    page.resize(900, 760);
+    page.show();
+    page.reveal({page.pageId(), QStringLiteral("screenshot"), QStringLiteral("quick.screenshot")});
+    drainEvents();
+    auto* row = page.findChild<ShortcutKeyRow*>(QStringLiteral("settings-item-quick-screenshot"));
+    auto* button =
+        row ? row->findChild<adqt::widgets::AdButton*>(QStringLiteral("shortcutKeyButton"))
+            : nullptr;
+    require(button, "Screenshot has a global shortcut dialog");
+    button->click();
+    drainEvents();
+    auto* modal = row->findChild<adqt::widgets::AdModal*>();
+    require(modal && modal->isOpen(), "open Screenshot shortcuts");
+    auto* content =
+        modal->contentWidget()->findChild<QWidget*>(QStringLiteral("shortcutConfigContent"));
+    auto* link =
+        modal->contentWidget()->findChild<AdButton*>(QStringLiteral("shortcutDefaultAppLink"));
+    const auto title = QStringLiteral("Use Win+Shift+S or Print Screen to take a screenshot");
+    require(content && link && link->isVisible() && link->text() == title &&
+                link->accessibleName() == title &&
+                link->buttonStyle() == AdButton::ButtonStyle::Link &&
+                link->accentRole() == AdButton::AccentRole::Primary &&
+                !link->contentPaddingEnabled() && (link->focusPolicy() & Qt::TabFocus) &&
+                content->layout()->itemAt(content->layout()->count() - 1)->widget() == link &&
+                !content->findChild<QWidget*>(QStringLiteral("globalShortcutInfoAlert")),
+            "default app link stays below the editor even without the optional tip");
+    auto& language = LanguageManager::instance();
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "switch screenshot dialog language");
+        drainEvents();
+        require(
+            (link->text() == title) == (locale == u"en_US") &&
+                link->text().contains(u"Win+Shift+S") && link->text().contains(u"Print Screen") &&
+                link->accessibleName() == link->text() && link->width() >= link->sizeHint().width(),
+            "the full translated link must remain visible and accessible");
+    }
+    auto* keyButton = content->findChild<AdButton*>(QStringLiteral("shortcutConfigKeyButton"));
+    require(keyButton, "the screenshot shortcut is editable");
+    if (QWidget::keyboardGrabber() != content)
+        keyButton->click();
+    PhysicalKeyEvent key(QEvent::KeyPress, Qt::Key_F12, Qt::ControlModifier | Qt::AltModifier);
+    QCoreApplication::sendEvent(content, &key);
+    drainEvents();
+    require(keyButton->property("shortcutValidationState").toString() == u"valid" &&
+                QWidget::keyboardGrabber() == content,
+            "record a valid draft before opening the default app setting");
+    bool navigated = false;
+    QObject::connect(&page, &SettingsPageWidget::commandRequested, &page,
+                     [&](const settings::SettingsCommand& command) {
+                         navigated = !modal->isOpen() && QWidget::keyboardGrabber() != content &&
+                                     command.kind == settings::SettingsCommandKind::Navigate &&
+                                     command.location == settings::SettingsLocation{
+                                                             QStringLiteral("general"),
+                                                             QStringLiteral("system-general"),
+                                                             QStringLiteral("system.default-app")};
+                     });
+    link->click();
+    drainEvents();
+    require(navigated && prefs.bindings(GlobalShortcutAction::Screenshot) == original,
+            "navigation discards an unfinished binding before revealing Default app");
+}
+#endif
 
 void sharedShortcutEditorStaysCompact(SettingsPageWidget& page) {
     using adqt::widgets::AdButton;
@@ -3823,6 +3900,9 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--navigation-only"))) {
         globalShortcutInfoNavigates(registry);
+#ifdef Q_OS_WIN
+        screenshotShortcutNavigates(registry);
+#endif
         sectionJumpsAcrossDeferredToolbars(registry, session);
         sectionJumpSurvivesLateLayout(registry, session);
         inputSettingsPanelsNavigate(registry, session);

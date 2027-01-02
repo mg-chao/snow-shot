@@ -26,19 +26,22 @@ void launchArguments() {
                             QDir::temp().filePath(QStringLiteral("styles.CSS")),
                             QDir::temp().filePath(QStringLiteral("page.html")),
                             QDir::temp().filePath(QStringLiteral("notes.txt"))};
-    auto arguments = shellImageLaunchArguments(paths);
+    const QString flag = QStringLiteral("--edit-with-snow-shot");
+    QStringList typed;
+    for (const auto& path : paths)
+        typed << flag << path;
+    auto arguments = typed;
     arguments.prepend(QStringLiteral("snow-shot.exe"));
     arguments.append(QStringLiteral("--show-main-window"));
     arguments.append(QStringLiteral("--skip-startup-update"));
     const auto parsed = parseShellImageLaunchRequest(arguments);
-    require(parsed.requested && parsed.valid && parsed.paths == paths,
+    require(parsed.requested && parsed.valid && parsed.replayArguments == typed,
             "repeated shell operands preserve spaced Unicode paths and order");
     const auto normal = parseShellImageLaunchRequest(
         {QStringLiteral("snow-shot.exe"), QStringLiteral("--autostart")});
-    require(!normal.requested && normal.valid && normal.paths.isEmpty(),
+    require(!normal.requested && normal.valid && normal.replayArguments.isEmpty(),
             "normal launch flags do not become image requests");
 
-    const QString flag = QStringLiteral("--edit-with-snow-shot");
     for (const QStringList& invalid :
          {QStringList{flag}, QStringList{flag, QString{}},
           QStringList{flag, QStringLiteral("relative.png")},
@@ -47,7 +50,7 @@ void launchArguments() {
           QStringList{flag, paths.first() + QChar(127)}, QStringList{flag, paths.first() + u'\n'},
           QStringList{flag, paths.first() + u'"'}}) {
         const auto request = parseShellImageLaunchRequest(invalid);
-        require(request.requested && !request.valid && request.paths.isEmpty(),
+        require(request.requested && !request.valid && request.replayArguments.isEmpty(),
                 "malformed shell operands reject the whole request without activation");
     }
 #ifdef Q_OS_WIN
@@ -62,12 +65,9 @@ void launchArguments() {
             "a normal launch from another installation retains foreground activation, including "
             "legacy IPC frames that still contain the sender's executable");
     const auto forwarded = processLaunchOperands(secondCopy + windowsPaths);
-    require(forwarded == shellImageLaunchArguments(windowsPaths) &&
-                parseShellImageLaunchRequest(forwarded).paths == windowsPaths,
-            "Open with forwards every positional file as a typed operand");
-    require(parseShellImageLaunchRequest(shellImageLaunchArguments(windowsPaths)).paths ==
-                windowsPaths,
-            "drive and UNC operands survive forwarding without command-string parsing");
+    require(forwarded == QStringList{flag, windowsPaths.first(), flag, windowsPaths.last()} &&
+                parseShellImageLaunchRequest(forwarded).replayArguments == forwarded,
+            "Open with forwards drive and UNC paths as ordered typed operands");
 #endif
 }
 
@@ -103,8 +103,7 @@ void classicActionArguments() {
         arguments << flag << path;
     }
     const auto request = app::parseShellImageLaunchRequest(arguments);
-    require(request.requested && request.valid && request.replayArguments == arguments &&
-                request.paths.size() == 6,
+    require(request.requested && request.valid && request.replayArguments == arguments,
             "all classic actions preserve the action and path through replay");
     for (const QStringList& invalid :
          {QStringList{arguments.first()}, QStringList{arguments.first(), QStringLiteral("a.png")},

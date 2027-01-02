@@ -434,6 +434,7 @@ enum class SettingsActionBinding {
     ExportLogs,
     ExportConfiguration,
     ImportConfiguration,
+    OpenDefaultApps,
 };
 
 enum class SettingsActionAccent {
@@ -468,6 +469,8 @@ struct SettingsActionDefinition {
     std::optional<SettingsActionFileOpenDefinition> fileOpen;
     std::optional<TranslatableText> successMessage;
     std::optional<SettingsActionExportOptionsDefinition> exportOptions;
+    // Actions require explicit approval for automation. Others require a click in Settings.
+    bool automationEnabled = false;
 };
 
 enum class SettingsCustomRenderer {

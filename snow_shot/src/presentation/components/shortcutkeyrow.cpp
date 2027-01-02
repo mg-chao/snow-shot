@@ -925,7 +925,8 @@ ShortcutKeyRow::ShortcutKeyRow(
       m_shortcutValidator(config.shortcutValidator), m_conflictTitle(config.conflictTitle),
       m_commitEdit(config.commitEdit), m_clearConflict(config.clearConflict),
       m_suspendGlobalShortcuts(config.suspendGlobalShortcuts),
-      m_resumeGlobalShortcuts(config.resumeGlobalShortcuts) {
+      m_resumeGlobalShortcuts(config.resumeGlobalShortcuts),
+      m_showDefaultAppSetting(config.showDefaultAppSetting) {
     m_showRegistrationStatus = config.showRegistrationStatus;
     m_localCategory = config.localCategory;
     m_removalValidator = config.removalValidator;
@@ -1117,6 +1118,22 @@ void ShortcutKeyRow::openShortcutConfigDialog() {
             emit applicationShortcutsRequested();
         });
     }
+    using adqt::widgets::AdButton;
+    AdButton* defaultAppLink = nullptr;
+    if (m_showDefaultAppSetting) {
+        defaultAppLink = new AdButton(content);
+        defaultAppLink->setObjectName(QStringLiteral("shortcutDefaultAppLink"));
+        defaultAppLink->setButtonStyle(AdButton::ButtonStyle::Link);
+        defaultAppLink->setAccentRole(AdButton::AccentRole::Primary);
+        defaultAppLink->setContentPaddingEnabled(false);
+        content->layout()->addWidget(defaultAppLink);
+        content->layout()->setAlignment(defaultAppLink, Qt::AlignLeft);
+        connect(defaultAppLink, &QAbstractButton::clicked, this, [modal, rowGuard] {
+            modal->reject();
+            if (rowGuard)
+                rowGuard->m_showDefaultAppSetting();
+        });
+    }
     std::optional<quint64> suspension;
     if (!m_localCategory && m_suspendGlobalShortcuts) {
         suspension = m_suspendGlobalShortcuts();
@@ -1136,21 +1153,26 @@ void ShortcutKeyRow::openShortcutConfigDialog() {
             });
 
     modal->setOwnerWindow(hostWindow);
-    const auto setDialogTitle = [rowGuard, modal] {
+    const auto retranslateDialog = [rowGuard, modal, defaultAppLink] {
         if (!rowGuard)
             return;
         const auto title = rowGuard->delayDisplayTitle();
         modal->setWindowTitle(rowGuard->m_localCategory == LocalShortcutCategory::WindowsContextMenu
                                   ? tr("Set access key for \"%1\"").arg(title)
                                   : tr("%1 shortcut").arg(title));
+        modal->setAcceptText(tr("OK"));
+        modal->setRejectText(tr("Cancel"));
+        if (defaultAppLink) {
+            const auto label = tr("Use Win+Shift+S or Print Screen to take a screenshot");
+            defaultAppLink->setText(label);
+            defaultAppLink->setAccessibleName(label);
+        }
     };
-    setDialogTitle();
+    retranslateDialog();
     modal->setCentered(true);
     modal->setPreferredWidth(SHORTCUT_CONFIG_MODAL_WIDTH);
     modal->setCloseOnMaskClick(false);
     modal->setClosePolicy(adqt::widgets::AdModal::ClosePolicy::Manual);
-    modal->setAcceptText(tr("OK"));
-    modal->setRejectText(tr("Cancel"));
     modal->setStandardButtons(adqt::widgets::AdModal::StandardButton::Ok |
                               adqt::widgets::AdModal::StandardButton::Cancel);
     fields::Metadata metadata;
@@ -1170,12 +1192,8 @@ void ShortcutKeyRow::openShortcutConfigDialog() {
                 value.value<snow_shot::shortcuts::ShortcutBindingList>());
         }
     };
-    binding.retranslate = [contentGuard, rowGuard, modal, setDialogTitle] {
-        if (rowGuard) {
-            setDialogTitle();
-            modal->setAcceptText(tr("OK"));
-            modal->setRejectText(tr("Cancel"));
-        }
+    binding.retranslate = [contentGuard, retranslateDialog] {
+        retranslateDialog();
         if (contentGuard && !contentGuard->isVisible()) {
             contentGuard->retranslateUi();
         } else if (contentGuard) {

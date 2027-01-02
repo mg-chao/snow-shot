@@ -13,7 +13,6 @@
 #include "screenshot_controller_test_access.h"
 #include "snow_shot/app/applicationcontroller.h"
 #include "snow_shot/app/edition.h"
-#include "snow_shot/app/shellimagelaunch.h"
 #include "snow_shot/app/mcp/screenshotmcpsession.h"
 #include "snow_shot/network/snowshotapiclient.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
@@ -9840,10 +9839,14 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         require(source.save(path, "PNG"), "write shell startup fixture");
         for (const auto& selected : {path, directory.filePath(QStringLiteral("missing.png")),
                                      QStringLiteral("relative.png")}) {
-            snow_shot::app::ApplicationController controller(application);
+            snow_shot::app::ApplicationController controller(
+                application, snow_shot::app::ShellLaunchCoordinator::parse(
+                                 {QStringLiteral("--edit-with-snow-shot"), selected}));
+            int deliveries = 0;
             int maintenance = 0;
-            controller.start(snow_shot::app::shellImageLaunchArguments({selected}), [&] {
+            const auto maintain = [&] {
                 ++maintenance;
+                require(deliveries == 1, "launch delivery must be enabled before maintenance");
                 if (selected == path) {
                     const auto pins = visiblePins();
                     require(pins.size() == 1 &&
@@ -9854,12 +9857,18 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                                 pins.first()->persistenceSnapshot().image == source,
                             "startup maintenance runs only after the requested content frame");
                 }
-            });
-            require(maintenance == 0,
-                    "maintenance does not delay dispatch or run in the launch stack");
+            };
+            controller.start(
+                {.startLaunchDelivery = [&] { ++deliveries; }, .maintenance = maintain});
+            require(deliveries == 0 && maintenance == 0,
+                    "deferred work does not run in the launch stack");
+            // Deliver only the controller's posted calls, without driving the file loader.
+            QCoreApplication::sendPostedEvents(&controller, QEvent::MetaCall);
+            require(deliveries == 1 && maintenance == 0,
+                    "launch delivery starts independently of the first file frame");
             waitUntil([&] { return maintenance == 1; },
                       "startup resumes after presentation or failure");
-            controller.start({}, [&] { ++maintenance; });
+            controller.start({.maintenance = [&] { ++maintenance; }});
             require(maintenance == 1, "startup maintenance runs only once");
             closePins();
         }
@@ -9882,9 +9891,9 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
             const auto previousLocal = qgetenv("LOCALAPPDATA");
             qputenv("LOCALAPPDATA", directory.path().toUtf8());
             const auto restoreLocal = qScopeGuard([&] { qputenv("LOCALAPPDATA", previousLocal); });
-            const QDir batches(directory.filePath(QStringLiteral("SnowShot/ExplorerSelections")));
+            const QDir batches(directory.filePath(snow_shot::app::edition::registryName() +
+                                                  QStringLiteral("/ExplorerSelections")));
             require(batches.mkpath(QStringLiteral(".")), "create an isolated Explorer inbox");
-            snow_shot::app::ApplicationController controller(application);
             const auto stitch = QStringLiteral("--explorer-file=stitch_images");
             const auto first = directory.filePath(QStringLiteral("first 图片.png"));
             const auto second = directory.filePath(QStringLiteral("second image.png"));
@@ -9894,14 +9903,17 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
             secondImage.fill(Qt::blue);
             require(firstImage.save(first, "PNG") && secondImage.save(second, "PNG"),
                     "write distinct classic Stitch images fixtures");
-            controller.start({stitch, first});
+            snow_shot::app::ApplicationController controller(
+                application, snow_shot::app::ShellLaunchCoordinator::parse({stitch, first}));
+            controller.start();
             auto* stitching =
                 controller.findChild<snow_shot::presentation::ImageStitchingWindowCoordinator*>();
             require(stitching && stitching->window(), "classic Stitch opens a stitching session");
             auto* window = stitching->window();
-            controller.handleLaunchRequest({stitch, second});
             controller.handleLaunchRequest(
-                {stitch, directory.filePath(QStringLiteral("notes.md"))});
+                snow_shot::app::ShellLaunchCoordinator::parse({stitch, second}));
+            controller.handleLaunchRequest(snow_shot::app::ShellLaunchCoordinator::parse(
+                {stitch, directory.filePath(QStringLiteral("notes.md"))}));
             waitUntil([&] { return window->document()->items().size() == 2; },
                       "separate classic invocations finish in one document");
             const auto& items = window->document()->items();
@@ -9921,14 +9933,16 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                     stream << item << '\n';
                 stream.flush();
                 batch.close();
-                controller.handleLaunchRequest({QStringLiteral("--explorer-selection"), token});
+                controller.handleLaunchRequest(snow_shot::app::ShellLaunchCoordinator::parse(
+                    {QStringLiteral("--explorer-selection"), token}));
                 require(!batch.exists(), "consume the batch exactly once");
             };
             submitStitchBatch({path, directory.filePath(QStringLiteral("notes.md")),
                                directory.filePath(QStringLiteral("missing.png")), path});
             waitUntil([&] { return window->document()->items().size() == 4; },
                       "a legacy selection token adds its readable images");
-            controller.handleLaunchRequest({stitch, path});
+            controller.handleLaunchRequest(
+                snow_shot::app::ShellLaunchCoordinator::parse({stitch, path}));
             waitUntil([&] { return window->document()->items().size() == 5; },
                       "another classic invocation appends to the open document");
             closePins();

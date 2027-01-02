@@ -1,9 +1,15 @@
 #include "shell_context_menu_test_registry.h"
 #include "snow_shot/app/supportedpinfiles.h"
+#ifdef Q_OS_WIN
+#include "snow_shot/platform/windows/screenclipregistration.h"
+#include <qt_windows.h>
+#endif
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QSettings>
+#include <QTemporaryDir>
+#include <QUrlQuery>
 #include <QUuid>
 
 #include <cstdlib>
@@ -23,6 +29,173 @@ void require(bool condition, const char* message) {
         std::exit(EXIT_FAILURE);
     }
 }
+
+#ifdef Q_OS_WIN
+void screenClipRegistration() {
+    QTemporaryDir temp;
+    require(temp.isValid(), "isolated protocol settings");
+    const auto testRoot = QStringLiteral("HKEY_CURRENT_USER\\Software\\SnowShotTests");
+    const auto idRoot = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto root = testRoot + u'\\' + idRoot;
+    QSettings user(root + QStringLiteral("\\User"), QSettings::Registry64Format);
+    QSettings machine(root + QStringLiteral("\\Machine"), QSettings::Registry64Format);
+    const auto id = snow_shot::app::edition::registryName();
+    const auto productName = snow_shot::app::edition::productName();
+    const auto executable =
+        temp.filePath(QStringLiteral("A folder/bin/") + snow_shot::app::edition::executableName());
+    namespace clip = windows::screenclip;
+    const clip::Application app{id.toStdWString(), productName.toStdWString(),
+                                QDir::toNativeSeparators(executable).toStdWString()};
+    const auto prefix = QStringLiteral("Software\\SnowShotTests\\") + idRoot;
+    const auto userPath = prefix + QStringLiteral("\\User");
+    const auto machinePath = prefix + QStringLiteral("\\Machine");
+    windows::ScreenClipRegistration registration{executable,
+                                                 QStringLiteral("Store_Family"),
+                                                 {false, userPath.toStdWString()},
+                                                 {false, machinePath.toStdWString()}};
+    const auto store = registration.prepare();
+    require(QUrlQuery(store.page).queryItemValue(QStringLiteral("registeredAUMID")) ==
+                    u"Store_Family!SnowShot" &&
+                user.allKeys().isEmpty() && machine.allKeys().isEmpty(),
+            "Store registration is manifest-only");
+    registration.packageFamily.clear();
+
+    const auto userPage = QUrl(QStringLiteral("ms-settings:defaultapps?registeredAppUser=") + id);
+    const auto machinePage =
+        QUrl(QStringLiteral("ms-settings:defaultapps?registeredAppMachine=") + id);
+    const auto progId = id + QStringLiteral(".ScreenClip");
+    const auto classes = QStringLiteral("Classes/") + progId + u'/';
+    const auto command = classes + QStringLiteral("shell/open/command/.");
+    const auto listed = QStringLiteral("RegisteredApplications/") + id;
+    const auto capabilities =
+        QStringLiteral("Snow Apps/") + progId + QStringLiteral("/Capabilities/");
+    const auto name = capabilities + QStringLiteral("ApplicationName");
+    const auto description = capabilities + QStringLiteral("ApplicationDescription");
+    const auto association = capabilities + QStringLiteral("URLAssociations/ms-screenclip");
+    const auto commandFor = [](const QString& path) {
+        return u'"' + QDir::toNativeSeparators(path) + QStringLiteral("\" --screenclip \"%1\"");
+    };
+
+    // A nonvolatile child cannot be created under a volatile key. Force a real
+    // Windows failure after updating the class but before publishing capabilities.
+    const auto registrationPath = userPath + QStringLiteral("\\Snow Apps\\") + progId;
+    const auto capabilityPath = registrationPath + QStringLiteral("\\Capabilities");
+    const auto previous = commandFor(QStringLiteral("C:/previous.exe"));
+    user.setValue(command, previous);
+    HKEY volatileParent = nullptr;
+    require(RegCreateKeyExW(HKEY_CURRENT_USER, registrationPath.toStdWString().c_str(), 0, nullptr,
+                            REG_OPTION_VOLATILE, KEY_WRITE | KEY_WOW64_64KEY, nullptr,
+                            &volatileParent, nullptr) == ERROR_SUCCESS,
+            "create blocked capabilities");
+    RegCloseKey(volatileParent);
+    const auto failed = clip::install(registration.userSoftware, app);
+    require(!failed.ok() && failed.error == ERROR_CHILD_MUST_BE_VOLATILE &&
+                user.value(command).toString() == previous && !user.contains(listed),
+            "failed capability publication must roll back the new command");
+    const auto failedSettings = registration.prepare();
+    require(!failedSettings.registration.ok() && failedSettings.page == userPage &&
+                user.value(command).toString() == previous && !user.contains(listed),
+            "a failed settings registration rolls back and targets the same edition");
+    user.clear();
+
+    const auto userChoice = QStringLiteral(
+        "Microsoft/Windows/Shell/Associations/UrlAssociations/ms-screenclip/UserChoice/ProgId");
+    const auto otherApp = QStringLiteral("RegisteredApplications/OtherTool");
+    user.setValue(userChoice, QStringLiteral("OtherTool.ScreenClip"));
+    user.setValue(otherApp, QStringLiteral("OtherTool\\Capabilities"));
+    const auto initial = registration.prepare();
+    require(initial.registration.status == clip::Status::Changed && initial.page == userPage &&
+                user.value(command).toString() == commandFor(executable) &&
+                user.value(association).toString() == progId &&
+                user.value(name).toString() == productName &&
+                user.value(description).toString() == productName &&
+                user.value(listed).toString() == capabilityPath && machine.allKeys().isEmpty(),
+            "settings registers the edition name, ID and quoted command for the current user");
+    const auto keys = user.allKeys();
+    const auto unchanged = registration.prepare();
+    require(unchanged.page == userPage &&
+                unchanged.registration.status == clip::Status::Unchanged && keys == user.allKeys(),
+            "registration is idempotent");
+
+    require(clip::install(registration.userSoftware, app).status == clip::Status::Unchanged &&
+                user.allKeys() == keys,
+            "installer and settings share one registration for the same executable");
+    user.setValue(name, QStringLiteral("stale name"));
+    user.setValue(description, 42); // REG_DWORD is not a valid description.
+    require(registration.prepare().registration.status == clip::Status::Unchanged,
+            "display metadata alone does not require a new registration");
+    user.setValue(listed, QStringLiteral("stale capabilities"));
+    registration.executable =
+        temp.filePath(QStringLiteral("moved/bin/") + snow_shot::app::edition::executableName());
+    const auto moved = registration.prepare();
+    require(
+        moved.registration.status == clip::Status::Changed && moved.page == userPage &&
+            user.allKeys() == keys &&
+            user.value(command).toString() == commandFor(registration.executable) &&
+            user.value(name).toString() == productName &&
+            user.value(description).toString() == productName &&
+            user.value(listed).toString() == capabilityPath &&
+            user.value(userChoice).toString() == u"OtherTool.ScreenClip" &&
+            user.value(otherApp).toString() == u"OtherTool\\Capabilities",
+        "changing paths refreshes one entry without changing other apps or the Windows default");
+    require(clip::uninstall(registration.userSoftware, app).status == clip::Status::Unchanged &&
+                user.value(command).toString() == commandFor(registration.executable),
+            "uninstalling the previous path leaves the current command intact");
+
+    require(clip::install(registration.machineSoftware, app).ok(), "publish machine registration");
+    require(registration.prepare().page == userPage &&
+                user.value(command).toString() == commandFor(registration.executable),
+            "a machine command for a different path cannot take over the current executable");
+    registration.executable = executable;
+    machine.setValue(description, QStringLiteral("previous description"));
+    machine.remove(capabilities + QStringLiteral("ApplicationIcon"));
+    const auto machineSettings = registration.prepare();
+    require(machineSettings.registration.ok() && machineSettings.page == machinePage &&
+                !user.contains(command) && !user.contains(listed) && !user.contains(association) &&
+                machine.value(command).toString() == commandFor(executable) &&
+                user.value(userChoice).toString() == u"OtherTool.ScreenClip" &&
+                user.value(otherApp).toString() == u"OtherTool\\Capabilities",
+            "a working machine command needs no user override for display metadata");
+    machine.remove(listed);
+    const auto incomplete = registration.prepare();
+    require(incomplete.registration.ok() && incomplete.page == userPage &&
+                user.value(command).toString() == commandFor(executable),
+            "an incomplete machine registration uses the same edition ID for the current user");
+    user.remove(command);
+    require(clip::uninstall(registration.userSoftware, app).status == clip::Status::Unchanged &&
+                user.contains(listed) && user.contains(association),
+            "a missing command cannot authorize uninstall");
+    require(registration.prepare().registration.status == clip::Status::Changed &&
+                user.value(command).toString() == commandFor(executable),
+            "settings repairs a missing command");
+    user.setValue(command,
+                  commandFor(executable)
+                      .replace(QStringLiteral("--screenclip"), QStringLiteral("--SCREENCLIP")));
+    require(clip::uninstall(registration.userSoftware, app).status == clip::Status::Unchanged &&
+                registration.prepare().registration.status == clip::Status::Changed &&
+                user.value(command).toString() == commandFor(executable),
+            "only the exact activation flag belongs to the screenshot handler");
+    require(clip::install(registration.machineSoftware, app).ok(), "restore machine listing");
+    user.remove(listed);
+    require(registration.prepare().page == machinePage && !user.contains(command) &&
+                !user.contains(association) && !user.contains(listed),
+            "restoring the machine entry removes an incomplete user override");
+    require(clip::uninstall(registration.machineSoftware, app).status == clip::Status::Changed &&
+                !machine.contains(command) && !machine.contains(listed) &&
+                !user.contains(command) && !user.contains(listed),
+            "uninstall leaves no stale command for this edition");
+    require(registration.prepare().registration.ok(), "register for the current user");
+    user.setValue(listed, QStringLiteral("OtherTool\\Capabilities"));
+    require(clip::uninstall(registration.userSoftware, app).status == clip::Status::Changed &&
+                !user.contains(command) &&
+                user.value(listed).toString() == u"OtherTool\\Capabilities",
+            "uninstall preserves a redirected Default apps entry");
+    QSettings isolated(testRoot, QSettings::Registry64Format);
+    isolated.remove(idRoot);
+    isolated.sync();
+    require(isolated.status() == QSettings::NoError, "clean up only this test's registry data");
+}
+#endif
 
 void actionsAndRollback() {
     Registry registry;
@@ -287,6 +460,7 @@ int main(int argc, char** argv) {
     actionsAndRollback();
     migratesOwnedComVerbs();
 #ifdef Q_OS_WIN
+    screenClipRegistration();
     isolatedNativeRegistry();
 #endif
     std::cout << "Shell context menu registration tests passed\n";

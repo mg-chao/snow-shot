@@ -446,6 +446,8 @@ void checkRuntime(const storage::StorageLayout& paths) {
     put(QDir(sibling).filePath(app::edition::portableMarkerName()), "portable");
     forwardFrom(sibling, paths.systemData);
     require(received == 1, "different portable roots cannot both become primary");
+    require(!QFileInfo::exists(QDir(sibling).filePath(QStringLiteral("portable"))),
+            "forwarding to a running instance must leave the other portable root untouched");
     received = 0;
     bool rollback = true;
     change.checkpoint = [&](const QString& step) {

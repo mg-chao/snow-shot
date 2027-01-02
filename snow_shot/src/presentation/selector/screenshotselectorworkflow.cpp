@@ -19,6 +19,8 @@ void ScreenshotSelectorWorkflow::updateSmartSelectionMode(snow_shot::SmartSelect
     if (!m_context.intelligentSelection.updateSmartSelectionMode(mode) ||
         m_context.interaction.inactive())
         return;
+    // A mode change can clear the preview while the pointer stays on the same target.
+    m_context.selectorService.resetHitTestState();
     const bool hoverSelection =
         m_context.interaction.intelligentSelecting() ||
         (m_context.interaction.manualSelecting() && !m_context.interaction.dragging() &&

@@ -2,7 +2,7 @@
 #define SNOW_SHOT_APP_APPLICATIONCONTROLLER_H
 
 #include <QObject>
-#include <QStringList>
+#include "snow_shot/app/shelllaunchcoordinator.h"
 
 #include <memory>
 #include <functional>
@@ -14,15 +14,25 @@ class ApplicationController final : public QObject {
     Q_OBJECT
 
   public:
-    explicit ApplicationController(QApplication& application, QObject* parent = nullptr);
+    using Launch = ShellLaunchCoordinator::Request;
+    // The initial request determines which services are needed before the first frame.
+    explicit ApplicationController(QApplication& application, Launch initial = {},
+                                   QObject* parent = nullptr);
     ~ApplicationController() override;
 
-    // Explicit file launches present before background startup and maintenance.
-    void start(const QStringList& initialArguments = {}, std::function<void()> maintenance = {});
+    struct StartupTasks {
+        // Install the live handler and dispatch requests accepted during startup.
+        std::function<void()> startLaunchDelivery;
+        std::function<void()> maintenance;
+    };
+    // Present the initial request and drain queued launches before idle maintenance.
+    void start(StartupTasks tasks = {});
     void showMainWindow();
+    // Ordinary IPC is classified on delivery. Only updater handoff needs a
+    // prospective capacity check before acknowledging a transport receipt.
     [[nodiscard]] bool acceptsLaunchRequest(const QStringList& arguments) const;
-    void handleLaunchRequest(const QStringList& arguments,
-                             std::function<void()> firstFileFinished = {});
+    void handleLaunchRequest(const Launch& request,
+                             std::function<void()> firstPresentationFinished = {});
     void restorePinnedWindows();
 
   private:

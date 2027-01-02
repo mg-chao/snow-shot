@@ -19,7 +19,7 @@
 
 namespace snow_shot::storage {
 namespace {
-std::optional<StorageLayout> launch;
+std::optional<PathInputs> launchInputs;
 
 // Windows arbitrates across installations with a per-user kernel object.
 // On Unix the lock file itself must occupy the same path for every copy.
@@ -226,13 +226,16 @@ bool StorageLayout::matchesPortableRoot(const QString& directory) const {
 }
 
 void initializeStorageLayout(const PathInputs& inputs) {
-    Q_ASSERT(!launch);
-    launch.emplace(prepareStorageLayout(inspectStorageLayout(inputs)));
+    Q_ASSERT(!launchInputs);
+    launchInputs.emplace(inputs);
 }
 
 const StorageLayout& storageLayout() {
-    if (launch)
-        return *launch;
+    if (launchInputs) {
+        // Forwarding processes can exit without ever touching a portable installation.
+        static const auto layout = prepareStorageLayout(inspectStorageLayout(*launchInputs));
+        return layout;
+    }
     // Standalone tools have no marker or startup phase. Never probe a live profile here.
     static const auto platform = platformStorageLayout();
     return platform;

@@ -2912,6 +2912,14 @@
             <translation>Основные настройки приложения</translation>
         </message>
         <message>
+            <source>Could not open Windows Default apps settings</source>
+            <translation>Не удалось открыть настройки приложений по умолчанию в Windows</translation>
+        </message>
+        <message>
+            <source>Could not register Snow Shot in Windows Default apps</source>
+            <translation>Не удалось добавить Snow Shot в список приложений по умолчанию в Windows</translation>
+        </message>
+        <message>
             <source>Crash reports</source>
             <translation>Отчёты о сбоях</translation>
         </message>
@@ -3046,6 +3054,10 @@
         <message>
             <source>Default PDF page size</source>
             <translation>Размер страницы PDF по умолчанию</translation>
+        </message>
+        <message>
+            <source>Default app</source>
+            <translation>Приложение по умолчанию</translation>
         </message>
         <message>
             <source>Default device</source>
@@ -4236,6 +4248,10 @@
             <translation>Открыть перевод выделенного текста в отдельном окне</translation>
         </message>
         <message>
+            <source>Open settings</source>
+            <translation>Открыть настройки</translation>
+        </message>
+        <message>
             <source>Open the folder where recorded videos are saved</source>
             <translation>Открыть папку с записанными видео</translation>
         </message>
@@ -5174,6 +5190,10 @@
         <message>
             <source>Server address</source>
             <translation>Адрес сервера</translation>
+        </message>
+        <message>
+            <source>Set Snow Shot as your default screenshot app (MS-SCREENCLIP) to quickly launch it with system screenshot shortcuts</source>
+            <translation>Сделайте Snow Shot приложением по умолчанию для снимков экрана (MS-SCREENCLIP), чтобы быстро запускать его с помощью системных сочетаний клавиш для создания снимков экрана</translation>
         </message>
         <message>
             <source>Set font sizes for the watermark tool</source>
@@ -6495,6 +6515,10 @@ Unavailable: %2</source>
         <message>
             <source>This shortcut is temporarily disabled and released for use by other applications. It will be restored when global shortcuts are enabled and the focused window allows them</source>
             <translation>Это сочетание временно отключено и освобождено для других приложений. Оно будет восстановлено, когда глобальные горячие клавиши включены и активное окно это допускает</translation>
+        </message>
+        <message>
+            <source>Use Win+Shift+S or Print Screen to take a screenshot</source>
+            <translation>Снимок экрана с помощью Win+Shift+S или Print Screen</translation>
         </message>
     </context>
     <context>

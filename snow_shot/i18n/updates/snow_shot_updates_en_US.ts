@@ -208,8 +208,8 @@
             <translation>Could not stage the verified update package</translation>
         </message>
         <message>
-            <source>Could not update Snow Shot context menu registration</source>
-            <translation>Could not update Snow Shot context menu registration</translation>
+            <source>Could not update Snow Shot shell registration</source>
+            <translation>Could not update Snow Shot shell registration</translation>
         </message>
         <message>
             <source>Could not update the registered application version</source>

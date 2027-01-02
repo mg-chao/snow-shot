@@ -208,8 +208,8 @@
             <translation>Не удалось подготовить проверенный пакет обновления</translation>
         </message>
         <message>
-            <source>Could not update Snow Shot context menu registration</source>
-            <translation>Не удалось обновить регистрацию контекстного меню Snow Shot</translation>
+            <source>Could not update Snow Shot shell registration</source>
+            <translation>Не удалось обновить регистрацию Snow Shot в оболочке Windows</translation>
         </message>
         <message>
             <source>Could not update the registered application version</source>

@@ -1342,6 +1342,9 @@ add_library(snow_shot_administrator STATIC
 target_include_directories(snow_shot_administrator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(snow_shot_administrator PUBLIC Qt6::Core Qt6::Network)
 if(WIN32)
+    target_sources(snow_shot_administrator PRIVATE src/platform/windows/screenclipregistration.cpp
+        src/platform/windows/screenclipregistry.cpp)
+    target_link_libraries(snow_shot_administrator PRIVATE KtmW32)
     target_link_libraries(snow_shot_administrator PRIVATE taskschd ole32 oleaut32 advapi32 shell32 uuid comsuppw windowsapp)
 endif()
 if(SNOW_SHOT_BUILD_TESTS)
@@ -1368,7 +1371,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-shell-image-launch-tests PROPERTIES LABELS "unit" TIMEOUT 30
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_executable(snow-shot-shell-launch-coordinator-tests
-        tests/shell_launch_coordinator_tests.cpp src/app/shelllaunchcoordinator.cpp)
+        tests/shell_launch_coordinator_tests.cpp src/app/shelllaunchcoordinator.cpp src/app/screencliplaunch.cpp)
     target_include_directories(snow-shot-shell-launch-coordinator-tests PRIVATE include)
     target_link_libraries(snow-shot-shell-launch-coordinator-tests PRIVATE Qt6::Core)
     add_test(NAME snow-shot-shell-launch-coordinator-tests
@@ -2280,6 +2283,8 @@ set(PROJECT_CXX_SOURCES
     src/presentation/capture/camerashuttersound.cpp
     src/app/applicationcontroller.cpp
     src/app/shelllaunchcoordinator.cpp
+    src/app/screencliplaunch.cpp
+    $<$<PLATFORM_ID:Windows>:src/app/startuplaunch.cpp>
     src/app/mcp/screenshotmcpsession.cpp
     src/app/mcp/screenshotmcpserver.cpp
     src/app/mcp/mcpapplicationservice.cpp
@@ -2689,6 +2694,11 @@ if(SNOW_SHOT_BUILD_TESTS)
             set_tests_properties(snow-shot-installer-upgrade-tests PROPERTIES
                 LABELS "unit;windows" TIMEOUT 180)
         endif()
+        add_test(NAME snow-shot-installer-screenclip-tests
+            COMMAND "${SNOW_SHOT_INSTALLER_TEST_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
+                -File "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/test-snow-shot-installer-screenclip.ps1")
+        set_tests_properties(snow-shot-installer-screenclip-tests PROPERTIES
+            LABELS "unit;windows" TIMEOUT 60)
         add_test(NAME snow-shot-installer-i18n-tests
             COMMAND "${SNOW_SHOT_INSTALLER_TEST_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
                 -File "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/test-snow-shot-installer-i18n.ps1")
@@ -11674,6 +11684,17 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
     target_link_libraries(snow-shot-shell-launch-performance-benchmark PRIVATE
         snow_shot_distribution Qt6::Core Qt6::Network)
 
+    if(WIN32)
+        add_executable(snow-shot-screenclip-forwarding-performance-benchmark
+            tests/screenclip_forwarding_performance_benchmark.cpp
+            include/snow_shot/app/singleinstancecoordinator.h
+            src/app/singleinstancecoordinator.cpp
+            src/app/screencliplaunch.cpp src/app/shelllaunchcoordinator.cpp)
+        target_include_directories(snow-shot-screenclip-forwarding-performance-benchmark PRIVATE include)
+        target_link_libraries(snow-shot-screenclip-forwarding-performance-benchmark PRIVATE
+            snow_shot_distribution Qt6::Widgets Qt6::Network)
+    endif()
+
     add_executable(snow-shot-file-pin-batch-performance-benchmark
         src/presentation/services/pinnedtextstylecapture.cpp
         src/presentation/imageediting/imageeditingsource.cpp
@@ -13145,12 +13166,6 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 60
         ENVIRONMENT "${_snow_controller_reselection_qpa_environment}")
     unset(_snow_controller_reselection_qpa_environment)
-    if(WIN32)
-        add_test(NAME snow-shot-shell-file-startup-tests COMMAND snow_shot --shell-file-startup-tests)
-        set_tests_properties(snow-shot-shell-file-startup-tests PROPERTIES
-            LABELS unit TIMEOUT 60 RUN_SERIAL TRUE
-            ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
-    endif()
     add_test(NAME snow-shot-image-editing-pin-controller-tests
         COMMAND snow_shot --image-editor-pin-tests)
     set_tests_properties(snow-shot-image-editing-pin-controller-tests PROPERTIES
@@ -14629,14 +14644,35 @@ if(SNOW_SHOT_BUILD_TESTS)
 endif()
 
 if(SNOW_SHOT_BUILD_TESTS AND WIN32)
+    snow_shot_offscreen_qpa_environment(_shell_test_environment)
     foreach(_shell_edition IN ITEMS full mini)
         set(_shell_suffix "")
+        set(_shell_test_prefix "snow-shot")
         if(_shell_edition STREQUAL "mini")
             if(NOT TARGET snow_shot_settings_mini)
                 continue()
             endif()
             set(_shell_suffix "_mini")
+            set(_shell_test_prefix "snow-shot-mini")
         endif()
+        add_test(NAME ${_shell_test_prefix}-screen-clip-tests
+            COMMAND snow_shot${_shell_suffix} --screen-clip-tests)
+        set_tests_properties(${_shell_test_prefix}-screen-clip-tests PROPERTIES
+            LABELS "unit;windows" TIMEOUT 30 ENVIRONMENT "${_shell_test_environment}")
+        add_test(NAME ${_shell_test_prefix}-shell-file-startup-tests
+            COMMAND snow_shot${_shell_suffix} --shell-file-startup-tests)
+        set_tests_properties(${_shell_test_prefix}-shell-file-startup-tests PROPERTIES
+            LABELS "unit;windows" TIMEOUT 60 RUN_SERIAL TRUE
+            ENVIRONMENT "${_shell_test_environment}")
+        if(NOT SNOW_SHOT_DISTRIBUTION_CHANNEL STREQUAL "store")
+            set(_layout_test "snow-shot-update-layout-${_shell_edition}-tests")
+            add_executable(${_layout_test} tests/update_transaction_layout_tests.cpp)
+            target_link_libraries(${_layout_test} PRIVATE snow_shot_updates${_shell_suffix}
+                snow_shot_edition_${_shell_edition} Qt6::Core)
+            add_test(NAME ${_layout_test} COMMAND ${_layout_test})
+            set_tests_properties(${_layout_test} PROPERTIES LABELS "unit;windows" TIMEOUT 30)
+        endif()
+
         set(_shell_registration_test "snow-shot-shell-context-menu-registration-${_shell_edition}-tests")
         add_executable(${_shell_registration_test} tests/shell_context_menu_registration_tests.cpp)
         target_link_libraries(${_shell_registration_test} PRIVATE snow_shot_administrator${_shell_suffix})
@@ -14657,9 +14693,10 @@ if(SNOW_SHOT_BUILD_TESTS AND WIN32)
         endif()
         add_test(NAME ${_shell_settings_test} COMMAND ${_shell_settings_test} -platform offscreen)
         set_tests_properties(${_shell_settings_test} PROPERTIES LABELS "unit;windows" TIMEOUT 60
-            ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+            ENVIRONMENT "${_shell_test_environment}"
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endforeach()
+    unset(_shell_test_environment)
 endif()
 
 if(SNOW_SHOT_BUILD_TESTS)

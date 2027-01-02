@@ -41,6 +41,7 @@ class ScreenRecordingController final : public QObject {
     setPreviewPermissionSnapshot(const snow_shot::presentation::AppPermissionSnapshot& snapshot);
 #endif
     bool isOpen() const;
+    [[nodiscard]] bool desktopCaptureActive() const;
     bool isRecording() const;
     [[nodiscard]] bool blocksMemoryTrimming() const;
     [[nodiscard]] bool hasPendingExports() const;

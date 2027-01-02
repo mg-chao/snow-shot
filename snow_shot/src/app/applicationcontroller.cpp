@@ -104,6 +104,7 @@
 #include <QUuid>
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <future>
 #include <thread>
@@ -159,15 +160,15 @@ storage::PinnedWindowRepository* initializedPinnedWindowRepository() {
     if (!applicationStorage.isInitialized())
         return nullptr;
     auto& pins = applicationStorage.pinnedWindows();
-    pins.setLegacyTextRenderer(
-        [](const storage::PinnedWindowRecord& pin, const std::function<bool(qint64)>& allocate,
-           const std::function<bool()>& cancelled) {
-            const ScreenshotClipboardOriginalContent original{
-                pin.originalHtml, pin.originalText, {}, pin.textStyle, pin.textFormat};
-            const auto content = ScreenshotClipboardContentReader::renderOriginalText(
-                original, pin.firstCreationTextDpi, {.allocate = allocate, .cancelled = cancelled});
-            return content ? content->image : QImage{};
-        });
+    pins.setLegacyTextRenderer([](const storage::PinnedWindowRecord& pin,
+                                  const std::function<bool(qint64)>& allocate,
+                                  const std::function<bool()>& cancelled) {
+        const ScreenshotClipboardOriginalContent original{
+            pin.originalHtml, pin.originalText, {}, pin.textStyle, pin.textFormat};
+        const auto content = ScreenshotClipboardContentReader::renderOriginalText(
+            original, pin.firstCreationTextDpi, {.allocate = allocate, .cancelled = cancelled});
+        return content ? content->image : QImage{};
+    });
     return &pins;
 }
 } // namespace
@@ -178,9 +179,9 @@ class ApplicationController::Impl {
     enum class QuickActionRouting { Default, TryActiveScreenshot };
     enum class OwnedPause { None, Relocation, UpdateHandoff };
 
-    Impl(ApplicationController& owner, QApplication& application)
-        : q(owner), app(application), restartCoordinator(application),
-          groupManager(initializedPinnedWindowRepository()),
+    Impl(ApplicationController& owner, QApplication& application, Launch initial)
+        : q(owner), app(application), initialLaunch(std::move(initial)),
+          restartCoordinator(application), groupManager(initializedPinnedWindowRepository()),
           systemTray(presentation::settings::builtInTrayCommandManifest(), &groupManager, &q) {
         QObject::connect(&floatingToolbar,
                          &presentation::FloatingToolbarController::actionRequested, &q,
@@ -360,32 +361,31 @@ class ApplicationController::Impl {
 #endif
                 systemTray.showCaptureMessage(message, true);
             });
-        QObject::connect(&globalMouseManager, &presentation::GlobalMouseManager::dragEvent, &q,
-                         [this](const presentation::GlobalMouseDragEvent& event) {
-                             using Kind = presentation::GlobalMouseDragEvent::Kind;
-                             if (event.kind == Kind::Begin) {
-                                 const QPointer<ApplicationController> lifetime(&q);
-                                 static_cast<void>(actionGate.beginGesture(
-                                     [this, lifetime, id = event.id] {
-                                         if (lifetime)
-                                             globalMouseManager.cancelGesture(id);
-                                     },
-                                     [this, event] { dispatchGlobalMouseEvent(event); },
-                                     [this, event] {
-                                         using Admission =
-                                             presentation::AppPermissionService::Admission;
-                                         return allowPermissions(
-                                             presentation::requiredPermissions(
-                                                 event.action, permissions.microphoneEnabled()),
-                                             event.fromSettingsButton
-                                                 ? Admission::CheckedAtGesturePress
-                                                 : Admission::Fresh);
-                                     }));
-                                 return;
-                             }
-                             static_cast<void>(actionGate.dispatch(
-                                 [this, event]() { dispatchGlobalMouseEvent(event); }));
-                         });
+        QObject::connect(
+            &globalMouseManager, &presentation::GlobalMouseManager::dragEvent, &q,
+            [this](const presentation::GlobalMouseDragEvent& event) {
+                using Kind = presentation::GlobalMouseDragEvent::Kind;
+                if (event.kind == Kind::Begin) {
+                    const QPointer<ApplicationController> lifetime(&q);
+                    static_cast<void>(actionGate.beginGesture(
+                        [this, lifetime, id = event.id] {
+                            if (lifetime)
+                                globalMouseManager.cancelGesture(id);
+                        },
+                        [this, event] { dispatchGlobalMouseEvent(event); },
+                        [this, event] {
+                            using Admission = presentation::AppPermissionService::Admission;
+                            return allowPermissions(
+                                presentation::requiredPermissions(event.action,
+                                                                  permissions.microphoneEnabled()),
+                                event.fromSettingsButton ? Admission::CheckedAtGesturePress
+                                                         : Admission::Fresh);
+                        }));
+                    return;
+                }
+                static_cast<void>(
+                    actionGate.dispatch([this, event]() { dispatchGlobalMouseEvent(event); }));
+            });
         auto& applicationStorage = storage::ApplicationStorage::instance();
         auto* stacking = groupManager.stackingCoordinator();
         QObject::connect(&applicationStorage, &storage::ApplicationStorage::checkpointRequested,
@@ -543,10 +543,9 @@ class ApplicationController::Impl {
             });
         QObject::connect(&applicationStorage, &storage::ApplicationStorage::directoryChangeFinished,
                          &q, [this] {
-                             const auto intent = shellLaunches.takeStorage();
-                             if (intent.fileArguments.isEmpty())
-                                 return;
-                             q.handleLaunchRequest(intent.replayArguments());
+                             const auto files = shellLaunches.takeStorage();
+                             if (!files.arguments.isEmpty() || files.foreground)
+                                 q.handleLaunchRequest(files);
                          });
 #endif
         QObject::connect(updates, &update::UpdateService::restartRequested, &q, [this] {
@@ -656,22 +655,8 @@ class ApplicationController::Impl {
         applyRuntimeConfiguration(configuration.value(kPinLockedShadowColorKey),
                                   kPinLockedShadowColorKey);
         applyRuntimeConfiguration(configuration.value(kTrayEnabledKey), kTrayEnabledKey);
-        applyRuntimeConfiguration(configuration.value(kTrayUseSystemIconColorKey),
-                                  kTrayUseSystemIconColorKey);
-        applyRuntimeConfiguration(configuration.value(kTrayIconKey), kTrayIconKey);
-        applyRuntimeConfiguration(configuration.value(kTrayCustomIconKey), kTrayCustomIconKey);
-        applyRuntimeConfiguration(configuration.value(kTrayDarkIconKey), kTrayDarkIconKey);
-        applyRuntimeConfiguration(configuration.value(kTrayDarkCustomIconKey),
-                                  kTrayDarkCustomIconKey);
-        applyRuntimeConfiguration(configuration.value(kTrayLeftClickActionKey),
-                                  kTrayLeftClickActionKey);
-        applyRuntimeConfiguration(configuration.value(kTrayMiddleClickActionKey),
-                                  kTrayMiddleClickActionKey);
-        systemTray.setMenuOptions(stringList(configuration.value(kTrayMenuOptionsKey)));
-        applyRuntimeConfiguration(configuration.value(kScreenshotDelaySecondsKey),
-                                  kScreenshotDelaySecondsKey);
-        applyRuntimeConfiguration(configuration.value(kWindowSuppressionKey),
-                                  kWindowSuppressionKey);
+        if (!deferDesktop())
+            configureTray();
         QObject::connect(&configuration, &storage::ConfigurationStore::valueChanged, &q,
                          [this](const QString& key, const QJsonValue& value) {
                              applyRuntimeConfiguration(value, key);
@@ -698,7 +683,7 @@ class ApplicationController::Impl {
                 const bool modelChanged = values.contains(kOcrModelTypeKey);
                 if (modelChanged)
                     deferSynchronizedOcrModel = origin == storage::ConfigurationWriteOrigin::Remote;
-                if (started &&
+                if (phase == StartupPhase::Running &&
                     (modelChanged || values.contains(kOcrTextDetectionProcessingKey) ||
                      values.contains(QStringLiteral("text_recognition/resident_process")) ||
                      values.contains(QStringLiteral("text_recognition/model_hot_start")) ||
@@ -1047,11 +1032,11 @@ class ApplicationController::Impl {
             (handoffPause && handoffPause->committed()))
             return;
 #ifdef Q_OS_WIN
-        const auto intent = shellLaunches.takeUpdate();
+        const auto files = shellLaunches.takeUpdate();
         updates->clearRelaunchArguments();
-        if (!intent.fileArguments.isEmpty())
-            dispatchShellFiles(intent.fileArguments);
-        if (intent.foreground)
+        if (!files.arguments.isEmpty())
+            dispatchShellFiles(files.arguments);
+        if (files.foreground)
             showMainWindow();
 #endif
     }
@@ -1073,7 +1058,7 @@ class ApplicationController::Impl {
 #ifdef Q_OS_WIN
     void dispatchShellFiles(const QStringList& arguments, std::function<void()> finished = {}) {
         using platform::windows::ShellAction;
-        ShellLaunchCoordinator::FirstFileCompletion completion(std::move(finished));
+        presentation::FirstPresentation completion(std::move(finished));
         QStringList plainPins;
         auto dispatch = [&](ShellAction action, QStringList paths) {
             if (paths.isEmpty())
@@ -1155,12 +1140,15 @@ class ApplicationController::Impl {
         dispatch(ShellAction::Pin, std::move(plainPins));
     }
 
-    void preserveShellLaunchForUpdate(const ShellLaunchCoordinator::Request& request) {
-        const auto intent = shellLaunches.retainUpdate(request);
-        // Transport admission checked the cumulative intent before its receipt. Retain
-        // accepted paths until helper acknowledgement or normal replay after failure.
-        updates->setRelaunchArguments(
-            update::startupUpdateShellArguments(intent.foreground, intent.fileArguments));
+    bool acceptsLaunchDuringUpdate(const Launch& request) const {
+        return shellLaunches.acceptsUpdate(request, [this](const QStringList& arguments) {
+            return updates->acceptsRelaunchArguments(arguments);
+        });
+    }
+
+    void preserveShellLaunchForUpdate(const Launch& request) {
+        shellLaunches.retainUpdate(request);
+        updates->setRelaunchArguments(shellLaunches.updateArguments());
     }
 #endif
 
@@ -1180,6 +1168,8 @@ class ApplicationController::Impl {
     }
 
     void reconcileMcpConfiguration() {
+        if (deferDesktop())
+            return;
         const bool enabled =
             storage::ApplicationStorage::instance().configuration().value(kMcpEnabledKey).toBool();
         if (!enabled)
@@ -1483,12 +1473,17 @@ class ApplicationController::Impl {
         return outcome;
     }
 
-    void start(const QStringList& initialArguments, std::function<void()> maintenance) {
-        if (started) {
-            return;
-        }
-        started = true;
+    void configureTray() {
+        const auto& configuration = storage::ApplicationStorage::instance().configuration();
+        for (const auto& key :
+             {kTrayUseSystemIconColorKey, kTrayIconKey, kTrayCustomIconKey, kTrayDarkIconKey,
+              kTrayDarkCustomIconKey, kTrayLeftClickActionKey, kTrayMiddleClickActionKey,
+              kScreenshotDelaySecondsKey, kWindowSuppressionKey})
+            applyRuntimeConfiguration(configuration.value(key), key);
+        systemTray.setMenuOptions(stringList(configuration.value(kTrayMenuOptionsKey)));
+    }
 
+    void initializeDesktop() {
 #ifdef Q_OS_MACOS
         permissions.setMicrophoneEnabled(storage::RecordingSettings().microphoneEnabled());
         globalMouseManager.usePermissionSnapshot(false, false);
@@ -1530,31 +1525,75 @@ class ApplicationController::Impl {
 #endif
                              }
                          });
+    }
+
+    void start(StartupTasks tasks) {
+        if (phase != StartupPhase::Pending)
+            return;
+        phase = deferDesktop() ? StartupPhase::PresentingCapture : StartupPhase::Running;
+        const auto initial = std::move(initialLaunch);
+        if (phase == StartupPhase::Running)
+            initializeDesktop();
         const QPointer<ApplicationController> guard(&q);
-        auto resume = [guard, maintenance = std::move(maintenance)]() mutable {
+        launchDeliveryPending = static_cast<bool>(tasks.startLaunchDelivery);
+        auto resume = [guard, maintenance = std::move(tasks.maintenance)]() mutable {
             if (guard)
                 guard->m_impl->finishStartup(std::move(maintenance));
         };
-        if (parseShellImageLaunchRequest(initialArguments).requested)
-            q.handleLaunchRequest(initialArguments, std::move(resume));
+        if (!std::holds_alternative<ShellLaunchCoordinator::Activation>(initial))
+            q.handleLaunchRequest(initial, std::move(resume));
         else
             resume();
+
+        // Enable IPC on the first event-loop turn even if the initial file is still loading.
+        // A queued capture can have interrupted an update on an otherwise ordinary launch.
+        // Hold maintenance through the entire drain, including any nested event loops.
+        if (guard && tasks.startLaunchDelivery) {
+            QTimer::singleShot(0, guard, [guard, deliver = std::move(tasks.startLaunchDelivery)] {
+                deliver();
+                if (guard) {
+                    guard->m_impl->launchDeliveryPending = false;
+                    guard->m_impl->deferredStartup.resume();
+                }
+            });
+        }
     }
 
     void finishStartup(std::function<void()> maintenance) {
-        deferredStartup.start({[this] { updates->start(); }, std::move(maintenance),
+        DeferredStartup::Steps desktop;
+        if (deferDesktop()) {
+            desktop.emplace_back([this] {
+                configureTray();
+                initializeDesktop();
+            });
+            desktop.emplace_back([this] {
+                phase = StartupPhase::Running;
+                reconcileMcpConfiguration();
+            });
+        }
+        desktop.emplace_back([this] { applyOcrConfiguration(); });
+        deferredStartup.start(std::move(desktop),
+                              {[this] { updates->start(); }, std::move(maintenance),
                                [this] {
                                    if (auto* controller = ensureScreenshotController())
                                        controller->prewarmResources();
                                },
-                               [this] { restorePinnedWindows(); },
-                               [this] { applyOcrConfiguration(); }});
+                               [this] { restorePinnedWindows(); }});
+    }
+
+    [[nodiscard]] bool deferDesktop() const {
+        return phase == StartupPhase::PresentingCapture ||
+               (phase == StartupPhase::Pending &&
+                std::holds_alternative<CaptureLaunch>(initialLaunch));
     }
 
     ScreenshotController* ensureScreenshotController() {
         if (screenshotController == nullptr) {
             screenshotController = std::make_unique<ScreenshotController>(
                 &q, &groupManager, ocrRecognition.get(), apiClient(), screenshotCopies);
+            QObject::connect(screenshotController.get(),
+                             &ScreenshotController::captureIdleAvailable, &q,
+                             [this] { deferredStartup.resume(); });
             screenshotController->setCaptureSuspended(applicationSuspended());
             screenshotController->setGlobalMouseDragKeys({
                 [this] { return globalMouseManager.heldActivationModifiers(); },
@@ -2008,11 +2047,12 @@ class ApplicationController::Impl {
 
     void dispatchQuickAction(presentation::GlobalShortcutAction action,
                              QuickActionRouting routing = QuickActionRouting::Default,
-                             CaptureOrigin origin = CaptureOrigin::Other) {
+                             CaptureOrigin origin = CaptureOrigin::Other,
+                             presentation::FirstPresentation completion = {}) {
         runtime::RuntimeActivityTracker::shared().markActivity();
         static_cast<void>(actionGate.dispatch(
-            [this, action, routing, origin] {
-                dispatchAvailableQuickAction(action, routing, origin);
+            [this, action, routing, origin, &completion] {
+                dispatchAvailableQuickAction(action, routing, origin, std::move(completion));
             },
             [this, action] {
                 return allowPermissions(
@@ -2021,14 +2061,16 @@ class ApplicationController::Impl {
     }
 
     void dispatchAvailableQuickAction(presentation::GlobalShortcutAction action,
-                                      QuickActionRouting routing, CaptureOrigin origin) {
+                                      QuickActionRouting routing, CaptureOrigin origin,
+                                      presentation::FirstPresentation completion) {
         if (routing == QuickActionRouting::TryActiveScreenshot && screenshotController &&
             screenshotController->handleActiveScreenshotShortcut(action, origin))
             return;
         switch (action) {
         case presentation::GlobalShortcutAction::Screenshot:
             if (ScreenshotController* controller = ensureScreenshotController()) {
-                controller->startCapture();
+                controller->requestInteractiveCapture(
+                    ScreenshotController::InteractiveCapture::Screenshot, std::move(completion));
             }
             break;
         case presentation::GlobalShortcutAction::ScreenshotDelay:
@@ -2105,7 +2147,8 @@ class ApplicationController::Impl {
         }
         case presentation::GlobalShortcutAction::ScreenRecord:
             if (ScreenshotController* controller = ensureScreenshotController()) {
-                controller->captureAndStartScreenRecording();
+                controller->requestInteractiveCapture(
+                    ScreenshotController::InteractiveCapture::Recording, std::move(completion));
             }
             break;
         case presentation::GlobalShortcutAction::ScreenRecordCopy:
@@ -2443,6 +2486,10 @@ class ApplicationController::Impl {
 
     ApplicationController& q;
     QApplication& app;
+    enum class StartupPhase { Pending, PresentingCapture, Running };
+    Launch initialLaunch;
+    StartupPhase phase = StartupPhase::Pending;
+    bool launchDeliveryPending = false;
     ApplicationRestartCoordinator restartCoordinator;
     ApplicationInputGuard* migrationInput = nullptr;
     ApplicationInputGuard* handoffInput = nullptr;
@@ -2498,6 +2545,9 @@ class ApplicationController::Impl {
     std::shared_ptr<presentation::ScreenshotCopyTracker> screenshotCopies =
         std::make_shared<presentation::ScreenshotCopyTracker>(QApplication::clipboard());
     std::unique_ptr<ScreenshotController> screenshotController;
+    DeferredStartup deferredStartup{
+        q, [this] { return !launchDeliveryPending && actionsAvailable(); },
+        [this] { return !screenshotController || screenshotController->captureIdle(); }};
     std::unique_ptr<presentation::GlobalCanvasController> globalCanvasController;
     // Graph cancellation borrows direct capture even when construction unwinds before Impl's
     // destructor can run its explicit shutdown sequence. Destroy both MCP owners first.
@@ -2518,9 +2568,7 @@ class ApplicationController::Impl {
 #ifdef Q_OS_MACOS
     std::unique_ptr<platform::macos::ApplicationReopenHandler> reopenHandler;
 #endif
-    bool started = false;
     bool shuttingDown = false;
-    DeferredStartup deferredStartup{q, [this] { return actionsAvailable(); }};
     std::unique_ptr<runtime::MemoryOptimizationController> memoryOptimization;
     std::unique_ptr<StoreUpdateLifecycle> storeLifecycle;
     update::UpdateService* updates = nullptr;
@@ -2529,14 +2577,14 @@ class ApplicationController::Impl {
 #endif
 };
 
-ApplicationController::ApplicationController(QApplication& application, QObject* parent)
-    : QObject(parent), m_impl(std::make_unique<Impl>(*this, application)) {}
+ApplicationController::ApplicationController(QApplication& application, Launch initial,
+                                             QObject* parent)
+    : QObject(parent), m_impl(std::make_unique<Impl>(*this, application, std::move(initial))) {}
 
 ApplicationController::~ApplicationController() = default;
 
-void ApplicationController::start(const QStringList& initialArguments,
-                                  std::function<void()> maintenance) {
-    m_impl->start(initialArguments, std::move(maintenance));
+void ApplicationController::start(StartupTasks tasks) {
+    m_impl->start(std::move(tasks));
 }
 
 void ApplicationController::showMainWindow() {
@@ -2545,59 +2593,64 @@ void ApplicationController::showMainWindow() {
 
 bool ApplicationController::acceptsLaunchRequest(const QStringList& arguments) const {
 #ifdef Q_OS_WIN
-    if (m_impl->updates && m_impl->updates->handoffPending()) {
-        return m_impl->shellLaunches.acceptsUpdate(
-            ShellLaunchCoordinator::parse(arguments), m_impl->updates->acceptsRelaunchArguments({}),
-            [this](const auto& intent) {
-                return m_impl->updates->acceptsRelaunchArguments(
-                    update::startupUpdateShellArguments(intent.foreground, intent.fileArguments));
-            });
-    }
+    if (m_impl->updates && m_impl->updates->handoffPending())
+        return m_impl->acceptsLaunchDuringUpdate(ShellLaunchCoordinator::parse(arguments));
 #else
     static_cast<void>(arguments);
 #endif
     return true;
 }
 
-void ApplicationController::handleLaunchRequest(const QStringList& arguments,
-                                                std::function<void()> firstFileFinished) {
-    ShellLaunchCoordinator::FirstFileCompletion completion(std::move(firstFileFinished));
-    if (!acceptsLaunchRequest(arguments)) {
+void ApplicationController::handleLaunchRequest(const Launch& request,
+                                                std::function<void()> firstPresentationFinished) {
+    presentation::FirstPresentation completion(std::move(firstPresentationFinished));
+    const bool moving = storage::ApplicationStorage::instance().directoryChanging() ||
+                        (m_impl->migrationInput && m_impl->migrationInput->active);
+#ifdef Q_OS_WIN
+    const bool updating = (m_impl->updates && m_impl->updates->handoffPending()) ||
+                          (m_impl->handoffInput && m_impl->handoffInput->active);
+    if (const auto* capture = std::get_if<CaptureLaunch>(&request)) {
+        if (moving || updating || !m_impl->actionsAvailable())
+            return;
+        const auto* controller = m_impl->ensureScreenshotController();
+        if (!controller || !controller->captureAvailable() || controller->recordingOpen())
+            return;
+        using Action = presentation::GlobalShortcutAction;
+        m_impl->dispatchQuickAction(
+            *capture == CaptureLaunch::ScreenRecord ? Action::ScreenRecord : Action::Screenshot,
+            Impl::QuickActionRouting::Default, Impl::CaptureOrigin::Other, std::move(completion));
+        return;
+    }
+    if (const auto* error = std::get_if<ShellLaunchCoordinator::Invalid>(&request)) {
+        if (*error == ShellLaunchCoordinator::Invalid::Files)
+            m_impl->reportSelectedFilePinFailure(tr("The selected file path is invalid"));
+        return;
+    }
+    if (m_impl->updates && m_impl->updates->handoffPending() &&
+        !m_impl->acceptsLaunchDuringUpdate(request)) {
         m_impl->reportSelectedFilePinFailure(QCoreApplication::translate(
             "UpdateErrors", "The selected files exceed the update restart limit"));
         return;
     }
-#ifdef Q_OS_WIN
-    const auto request = ShellLaunchCoordinator::parse(arguments);
-    if (request.filesRequested) {
-        if (!request.valid) {
-            m_impl->reportSelectedFilePinFailure(tr("The selected file path is invalid"));
-            return;
-        }
-        if (storage::ApplicationStorage::instance().directoryChanging() ||
-            (m_impl->migrationInput && m_impl->migrationInput->active)) {
-            m_impl->shellLaunches.retainStorage(request);
-        } else if ((m_impl->updates && m_impl->updates->handoffPending()) ||
-                   (m_impl->handoffInput && m_impl->handoffInput->active)) {
+    if (const auto* files = std::get_if<ShellLaunchCoordinator::Files>(&request)) {
+        if (moving) {
+            m_impl->shellLaunches.retainStorage(*files);
+        } else if (updating) {
             m_impl->preserveShellLaunchForUpdate(request);
         } else {
-            if (!request.fileArguments.isEmpty())
-                m_impl->dispatchShellFiles(request.fileArguments, completion.take());
-            if (request.foreground)
+            if (!files->arguments.isEmpty())
+                m_impl->dispatchShellFiles(files->arguments, completion.take());
+            if (files->foreground)
                 m_impl->showMainWindow();
         }
         return;
     }
 #endif
-    if (storage::ApplicationStorage::instance().directoryChanging() ||
-        (m_impl->migrationInput && m_impl->migrationInput->active))
+    const auto* activation = std::get_if<ShellLaunchCoordinator::Activation>(&request);
+    if (moving || !activation || *activation == ShellLaunchCoordinator::Activation::Autostart)
         return;
-    if (arguments.contains(QStringLiteral("--autostart"))) {
-        return;
-    }
 #ifdef Q_OS_WIN
-    if ((m_impl->updates && m_impl->updates->handoffPending()) ||
-        (m_impl->handoffInput && m_impl->handoffInput->active)) {
+    if (updating) {
         m_impl->preserveShellLaunchForUpdate(request);
         return;
     }

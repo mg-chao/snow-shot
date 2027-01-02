@@ -330,6 +330,31 @@ and opens the verified release page for manual installation.
 
 ## Operator setup and commands
 
+### Windows screenshot shortcuts
+
+The Full and Mini installers and the Store package register Snow Shot as a
+candidate for the Windows `ms-screenclip` protocol. Windows leaves the choice of
+handler to the user. In Snow Shot, go to **General → Startup & updates → Default
+app** and click **Open settings**. Choose Snow Shot for `MS-SCREENCLIP` in
+Windows Default apps. **Win+Shift+S** opens the usual screenshot interface.
+For **Print Screen**, enable screen snipping under Windows keyboard settings.
+
+Full and Mini each use one registration ID across the installer, ZIP and
+Scoop distributions. If you move Snow Shot or switch copies, close the
+running copy, start the one you want and click **Open settings**. Snow Shot
+uses the machine registration if it launches this copy. Otherwise it updates
+the current user's entry. Windows keeps control of the default.
+
+Relocation and uninstall remove a shortcut only if its command still points
+to the departing copy. Cleanup failures are logged and do not block installation
+or removal. Signed-out users can refresh a stale shortcut with **Open settings**.
+
+Snow Shot treats `ms-screenclip` as a shortcut. Image requests open the usual
+screenshot interface. Video requests and `type=recording` on a shell shortcut
+open the normal recording controls with the saved format. The caller cannot
+override selection tools, export settings or auto-save. Snow Shot does not
+return files or invoke callback URLs.
+
 ### Portable storage
 
 Each Windows ZIP selects `bin\portable` through the edition's marker in `bin`.

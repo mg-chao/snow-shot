@@ -71,6 +71,11 @@
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>
+        <uap3:Extension Category="windows.protocol">
+          <uap3:Protocol Name="ms-screenclip" Parameters="--screenclip &quot;%1&quot;">
+            <uap:DisplayName>ms-resource:DisplayName</uap:DisplayName>
+          </uap3:Protocol>
+        </uap3:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap3:FileTypeAssociation Name="snowshotfiles" Parameters="--edit-with-snow-shot &quot;%1&quot;" MultiSelectModel="Document">
             <uap:DisplayName>ms-resource:FileTypesDisplayName</uap:DisplayName>

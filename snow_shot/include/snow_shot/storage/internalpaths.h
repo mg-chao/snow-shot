@@ -27,6 +27,8 @@ struct PathInputs {
 // selects one complete layout, including the system fallback if required.
 [[nodiscard]] StorageLayout inspectStorageLayout(const PathInputs& inputs = {});
 [[nodiscard]] StorageLayout prepareStorageLayout(StorageLayout paths);
+// Set the process inputs once at startup. The first storageLayout() call resolves and
+// prepares the layout, so forwarding to a running instance can skip all profile I/O.
 void initializeStorageLayout(const PathInputs& inputs = {});
 [[nodiscard]] const StorageLayout& storageLayout();
 // Startup health checks run without inspecting the installation or its user profile.

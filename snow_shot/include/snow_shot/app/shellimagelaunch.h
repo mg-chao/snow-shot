@@ -33,7 +33,6 @@ namespace snow_shot::app {
 struct ShellImageLaunchRequest {
     bool requested = false;
     bool valid = true;
-    QStringList paths;
     QStringList replayArguments;
 };
 
@@ -100,23 +99,12 @@ parseShellImageLaunchRequest(const QStringList& arguments) {
             request.valid = false;
             break;
         }
-        request.paths.append(path);
         request.replayArguments << argument << path;
     }
     if (!request.valid) {
-        request.paths.clear();
         request.replayArguments.clear();
     }
     return request;
-}
-
-[[nodiscard]] inline QStringList shellImageLaunchArguments(const QStringList& paths) {
-    QStringList arguments;
-    for (const QString& path : paths) {
-        arguments.append(QStringLiteral("--edit-with-snow-shot"));
-        arguments.append(path);
-    }
-    return arguments;
 }
 
 } // namespace snow_shot::app

@@ -33,6 +33,10 @@ class ScreenshotDelayedCapture final {
         stop();
     }
 
+    [[nodiscard]] bool active() const {
+        return static_cast<bool>(m_state->activity);
+    }
+
     bool request(int delaySeconds) {
         const auto state = m_state;
         if (state->stopped)

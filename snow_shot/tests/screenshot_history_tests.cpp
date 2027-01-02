@@ -5706,6 +5706,7 @@ void historicalReselectionRestoresToolAfterManualConfirmation() {
 
     class ReadySelector final : public ScreenshotSelectorServicePort {
       public:
+        void resetHitTestState() override {}
         void discardInitialResult() override {}
         bool ready() const override {
             return true;
@@ -7001,6 +7002,7 @@ void startupInputWaitsForRevealAndIgnoresSyntheticEvents() {
 namespace {
 class InputSelector final : public ScreenshotSelectorServicePort {
   public:
+    void resetHitTestState() override {}
     bool available = true;
     int requests = 0;
     int discarded = 0;

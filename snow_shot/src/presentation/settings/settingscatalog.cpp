@@ -2902,6 +2902,7 @@ SettingsItemDefinition launchAsAdministratorItem() {
 }
 SettingsItemDefinition restartAsAdministratorItem() {
     SettingsActionDefinition payload;
+    payload.automationEnabled = true;
     payload.binding = SettingsActionBinding::RestartAsAdministrator;
     payload.iconFactory = [] { return outlined_icons::Reload(); };
     payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Restart"));
@@ -2938,6 +2939,22 @@ SettingsItemDefinition autoStartItem() {
 }
 
 #ifdef Q_OS_WIN
+SettingsItemDefinition defaultAppItem() {
+    SettingsActionDefinition payload;
+    payload.binding = SettingsActionBinding::OpenDefaultApps;
+    payload.iconFactory = [] { return outlined_icons::Export(); };
+    payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Open settings"));
+    return {QStringLiteral("system.default-app"),
+            settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Default app")),
+            settingsText(QT_TRANSLATE_NOOP(
+                "SettingsCatalog",
+                "Set Snow Shot as your default screenshot app (MS-SCREENCLIP) to quickly launch "
+                "it with system screenshot shortcuts")),
+            {},
+            {},
+            std::move(payload)};
+}
+
 SettingsItemDefinition contextMenuOptionsItem() {
     SettingsMultiSelectDefinition payload;
     payload.binding = SettingsMultiSelectBinding::ContextMenuOptions;
@@ -3625,6 +3642,7 @@ SettingsItemDefinition historyIntegerItem(const QString& id, TranslatableText ti
 
 SettingsItemDefinition clearHistoryItem() {
     SettingsActionDefinition payload;
+    payload.automationEnabled = true;
     payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Clear"));
     payload.accent = SettingsActionAccent::Danger;
     payload.iconFactory = []() { return outlined_icons::Rest(); };
@@ -3650,6 +3668,7 @@ SettingsItemDefinition clearHistoryItem() {
 
 SettingsItemDefinition clearPinnedHistoryItem() {
     SettingsActionDefinition payload;
+    payload.automationEnabled = true;
     payload.binding = SettingsActionBinding::ClearPinnedHistory;
     payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Clear"));
     payload.accent = SettingsActionAccent::Danger;
@@ -3708,6 +3727,7 @@ SettingsItemDefinition storageStatusItem() {
 
 SettingsItemDefinition exportLogsItem() {
     SettingsActionDefinition payload;
+    payload.automationEnabled = true;
     payload.binding = SettingsActionBinding::ExportLogs;
     payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Copy"));
     payload.iconFactory = []() { return outlined_icons::Copy(); };
@@ -3728,6 +3748,7 @@ SettingsItemDefinition exportLogsItem() {
 
 SettingsItemDefinition clearRecordingTempItem() {
     SettingsActionDefinition payload;
+    payload.automationEnabled = true;
     payload.binding = SettingsActionBinding::ClearRecordingTemp;
     payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Delete"));
     payload.iconFactory = []() { return outlined_icons::IconDelete(); };
@@ -3753,6 +3774,7 @@ SettingsItemDefinition clearRecordingTempItem() {
 
 SettingsItemDefinition exportConfigurationItem() {
     SettingsActionDefinition payload;
+    payload.automationEnabled = true;
     payload.binding = SettingsActionBinding::ExportConfiguration;
     payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Export"));
     payload.iconFactory = []() { return custom_outlined_icons::ExportConfiguration(); };
@@ -3778,6 +3800,7 @@ SettingsItemDefinition exportConfigurationItem() {
 
 SettingsItemDefinition importConfigurationItem() {
     SettingsActionDefinition payload;
+    payload.automationEnabled = true;
     payload.binding = SettingsActionBinding::ImportConfiguration;
     payload.buttonText = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Import"));
     payload.iconFactory = []() { return custom_outlined_icons::ImportConfiguration(); };
@@ -4681,6 +4704,7 @@ constexpr CatalogItemFactory catalogPageGeneralSectionSystemGeneralItems[] = {
     {restartAsAdministratorItem},
 #endif
 #if defined(Q_OS_WIN)
+    {defaultAppItem},
     {contextMenuOptionsItem},
     {contextMenuMergeItem},
     {contextMenuModeItem},

@@ -869,6 +869,7 @@ void builtInCatalogIsCompleteAndValid() {
         QStringLiteral("system.launch-as-administrator"),
         QStringLiteral("system.restart-as-administrator"),
         QStringLiteral("system.context-menu-mode"),
+        QStringLiteral("system.default-app"),
         QStringLiteral("system.context-menu-options"),
         QStringLiteral("system.context-menu-merge"),
         QStringLiteral("windows-context-menu-shortcut.pin_to_screen"),
@@ -4748,9 +4749,24 @@ int main(int argc, char** argv) {
             "macOS must omit Windows-only administrator controls");
 #else
     bool foundAdministratorControls = false;
+    bool foundDefaultApp = false;
     for (const auto& page : adminCatalog.pages()) {
         for (const auto& section : page.sections) {
             for (qsizetype i = 0; i + 2 < section.items.size(); ++i) {
+                if (section.items[i].id == u"system.default-app") {
+                    const auto& item = section.items[i];
+                    foundDefaultApp =
+                        page.id == u"general" && section.id == u"system-general" &&
+                        section.items[i + 1].id == u"system.context-menu-options" &&
+                        item.title.translated() == u"Default app" &&
+                        item.description.translated() ==
+                            u"Set Snow Shot as your default screenshot app (MS-SCREENCLIP) to "
+                            u"quickly launch it with system screenshot shortcuts" &&
+                        std::get<settings::SettingsActionDefinition>(item.payload).binding ==
+                            settings::SettingsActionBinding::OpenDefaultApps &&
+                        !std::get<settings::SettingsActionDefinition>(item.payload)
+                             .automationEnabled;
+                }
                 if (section.items[i].id != u"system.auto-start-at-boot")
                     continue;
                 require(section.items[i + 1].id == u"system.launch-as-administrator" &&
@@ -4764,6 +4780,14 @@ int main(int argc, char** argv) {
             }
         }
     }
+    const auto* screenshots = adminCatalog.page(QStringLiteral("screenshots"));
+    require(screenshots && std::ranges::none_of(screenshots->relatedLinks,
+                                                [](const auto& link) {
+                                                    return link.location.itemId ==
+                                                           u"system.default-app";
+                                                }),
+            "the screenshot settings panel must not duplicate the shortcut editor link");
+    require(foundDefaultApp, "the Windows Default app action precedes Explorer options");
     require(foundAdministratorControls,
             "administrator controls must exist in the settings catalog");
 #endif

@@ -17,8 +17,10 @@ $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'NSIS is required.' }
 $extractor = Join-Path $BuildDirectory 'installer-payload/Release/snow-shot-payload-extractor.exe'
 if (-not (Test-Path -LiteralPath $extractor -PathType Leaf)) { throw "Build the extractor first: $extractor" }
-$identity = 'SnowShotPayloadTest-' + [guid]::NewGuid().ToString('N')
-$testRoot = Join-Path $repoRoot "build/nsis-payload-tests-$identity"
+$testId = [guid]::NewGuid().ToString('N')
+$identity = 'SnowShotPayloadTest-' + $testId
+# Keep the nested Visual Studio try-compile paths below MAX_PATH.
+$testRoot = Join-Path $repoRoot "build/nsis-$testId"
 $source = Join-Path $testRoot 'source'
 New-Item -ItemType Directory -Path $source -Force | Out-Null
 $registrations = [Collections.Generic.List[string]]::new()
@@ -72,10 +74,35 @@ function Get-TreeManifest([string]$Directory, [string[]]$Exclude = @()) {
 function Assert-NoFixtureRegistration([string]$Key) {
     foreach ($hive in @('HKCU', 'HKLM')) {
         foreach ($path in @("${hive}:\Software\$identity\$Key",
+            "${hive}:\Software\$identity\Classes\$Key.ScreenClip",
+            "${hive}:\Software\$identity\Snow Apps\$Key.ScreenClip",
             "${hive}:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Key")) {
-            if (Test-Path -LiteralPath $path) { throw "Failed extraction registered an installation: $path" }
+            if (Test-Path -LiteralPath $path) { throw "Unexpected installer registry key: $path" }
+        }
+        $applications = "${hive}:\Software\$identity\RegisteredApplications"
+        if ((Test-Path -LiteralPath $applications) -and
+            $null -ne (Get-Item -LiteralPath $applications).GetValue($Key)) {
+            throw "Unexpected Default apps entry for $Key under $applications"
         }
     }
+}
+
+function Assert-FixtureRegistry([string]$Output, [string]$Key) {
+    $generated = @(Get-ChildItem -LiteralPath $Output -Recurse -Filter project.nsi)
+    if ($generated.Count -ne 1) { throw 'Expected exactly one generated CPack NSIS program.' }
+    $program = [IO.File]::ReadAllText($generated[0].FullName)
+    foreach ($definition in @('!define SNOW_SHOT_SCREENCLIP_KEY "{0}"' -f $Key
+        '!define SNOW_SHOT_SCREENCLIP_ROOT "Software\{0}"' -f $identity
+        '!define MUI_LANGDLL_REGISTRY_KEY "Software\{0}\{1}"' -f $identity, $Key)) {
+        if (-not $program.Contains($definition)) {
+            throw "Unsafe installer registry definition, expected $definition"
+        }
+    }
+    foreach ($action in @('install', 'remove')) {
+        $macro = '!insertmacro SnowShotScreenClip "' + $action + '" "${SNOW_SHOT_SCREENCLIP_ROOT}"'
+        if (-not $program.Contains($macro)) { throw "Unsafe screen clipping registration hook: $action" }
+    }
+    return $generated[0]
 }
 
 function New-VariantConfig([string]$Path, [string]$Base, [string]$Stage, [string]$Output,
@@ -83,10 +110,6 @@ function New-VariantConfig([string]$Path, [string]$Base, [string]$Stage, [string
     $basePath = $Base.Replace('\', '/')
     $stagePath = $Stage.Replace('\', '/')
     $outputPath = $Output.Replace('\', '/')
-    # Mini's real generator uses its normal registry leaf. Only this fixture's
-    # unique vendor/leaf is substituted; installed files and payload hooks match.
-    $oldMiniKey = "Software\$identity\SnowShotMini"
-    $newMiniKey = "Software\$identity\$Key"
     @"
 include([==[$basePath]==])
 set(CPACK_INSTALL_CMAKE_PROJECTS "")
@@ -96,7 +119,6 @@ set(CPACK_PACKAGE_FILE_NAME "$Name")
 set(CPACK_PACKAGE_INSTALL_REGISTRY_KEY "$Key")
 set(CPACK_PACKAGE_EXECUTABLES "")
 set(CPACK_CREATE_DESKTOP_LINKS "")
-string(REPLACE [==[$oldMiniKey]==] [==[$newMiniKey]==] CPACK_NSIS_DEFINES "`${CPACK_NSIS_DEFINES}")
 $Definitions
 "@ | Set-Content -LiteralPath $Path -Encoding utf8NoBOM
 }
@@ -145,7 +167,7 @@ include("$repoCmake/cmake/SnowShotInstaller.cmake")
 include(CPack)
 include("$repoCmake/cmake/SnowShotMiniPackage.cmake")
 "@ | Set-Content -LiteralPath (Join-Path $source 'CMakeLists.txt') -Encoding utf8NoBOM
-    $configuration = Join-Path $testRoot 'configuration'
+    $configuration = Join-Path $testRoot 'cfg'
     Invoke-CheckedTool cmake @('-S', $source, '-B', $configuration) (Join-Path $testRoot 'configure.log')
 
     # Instrument only copies generated for this fixture. Production template
@@ -154,6 +176,8 @@ include("$repoCmake/cmake/SnowShotMiniPackage.cmake")
     foreach ($directory in @('snow-shot-nsis', 'snow-shot-mini-nsis')) {
         $template = Join-Path $configuration "$directory/NSIS.template.in"
         $text = [IO.File]::ReadAllText($template)
+        $text = $text.Replace('!define SNOW_SHOT_SCREENCLIP_ROOT "Software"',
+            ('!define SNOW_SHOT_SCREENCLIP_ROOT "Software\{0}"' -f $identity))
         $text = $text.Replace('RequestExecutionLevel admin', 'RequestExecutionLevel user')
         $text = $text.Replace('!insertmacro SnowShotLanguageContext', 'SetShellVarContext current')
         $text = $text.Replace('SetShellVarContext all', 'SetShellVarContext current')
@@ -211,14 +235,13 @@ include("$repoCmake/cmake/SnowShotMiniPackage.cmake")
         Invoke-CheckedTool cpack @('--config', $config, '-G', 'NSIS', '-C', 'Release') `
             (Join-Path $caseRoot 'cpack.log')
         $installer = Join-Path $output "$name.exe"
-        $generated = @(Get-ChildItem -LiteralPath $output -Recurse -Filter project.nsi)
-        if ($generated.Count -ne 1) { throw 'Expected exactly one generated CPack NSIS program.' }
-        $programBytes = [IO.File]::ReadAllBytes($generated[0].FullName)
+        $generated = Assert-FixtureRegistry $output $key
+        $programBytes = [IO.File]::ReadAllBytes($generated.FullName)
         if ([Convert]::ToHexString($programBytes[0..2]) -cne 'EFBBBF' -or
             [Convert]::ToHexString($programBytes[3..5]) -ceq 'EFBBBF') {
             throw 'CPack must preserve the NSIS template UTF-8 BOM.'
         }
-        $program = [IO.File]::ReadAllText($generated[0].FullName)
+        $program = [IO.File]::ReadAllText($generated.FullName)
         $core = [regex]::Match($program, '(?s)Section "-Core installation".*?SectionEnd').Value
         if (-not $core.Contains('!insertmacro SnowShotInstallPayload') -or
             $core.IndexOf('!insertmacro SnowShotInstallPayload') -gt $core.IndexOf('WriteRegStr SHCTX')) {
@@ -235,7 +258,13 @@ include("$repoCmake/cmake/SnowShotMiniPackage.cmake")
             throw 'Payload packages must retain the shared owned-file uninstall guard.'
         }
         $preprocessed = Join-Path $caseRoot 'preprocessed.nsi'
-        Invoke-CheckedTool $compiler @('/PPO', '/V1', $generated[0].FullName) $preprocessed
+        # /PPO ignores !addplugindir. Omit plug-in calls only in the
+        # inspection copy. The executable above was compiled with the real plugin.
+        $inspection = Join-Path $generated.DirectoryName 'inspect.nsi'
+        $sourceText = $program -replace '(?m)^\s*!insertmacro SnowShotInstallDirectoryPage .*$', '  !insertmacro MUI_PAGE_DIRECTORY'
+        $sourceText = $sourceText -replace '(?m)^\s*!insertmacro SnowShotScreenClip .*$', ''
+        [IO.File]::WriteAllText($inspection, $sourceText, [Text.UTF8Encoding]::new($true))
+        Invoke-CheckedTool $compiler @('/PPO', '/V1', $inspection) $preprocessed
         $expanded = [IO.File]::ReadAllText($preprocessed)
         $expandedCore = [regex]::Match($expanded, '(?s)Section "-Core installation".*?SectionEnd').Value
         $resources = [regex]::Match($expanded,
@@ -277,6 +306,17 @@ include("$repoCmake/cmake/SnowShotMiniPackage.cmake")
                 -not (Test-Path -LiteralPath "HKCU:\Software\$identity\$key")) {
                 throw 'Successful extraction must reach completion and register the isolated installation.'
             }
+            $command = "HKCU:\Software\$identity\Classes\$key.ScreenClip\shell\open\command"
+            if ((Get-Item -LiteralPath $command).GetValue('') -cne
+                ('"' + (Join-Path $destination "bin\$application") + '" --screenclip "%1"')) {
+                throw 'The isolated screen clipping command must launch the installed edition.'
+            }
+            $applications = Get-Item -LiteralPath "HKCU:\Software\$identity\RegisteredApplications"
+            $capabilities = "Software\$identity\Snow Apps\$key.ScreenClip\Capabilities"
+            if ($applications.GetValue($key) -cne $capabilities -or
+                (Get-Item -LiteralPath "HKCU:\$capabilities\URLAssociations").GetValue('ms-screenclip') -cne "$key.ScreenClip") {
+                throw 'The isolated Default apps entry must reference this edition and protocol.'
+            }
             Remove-Item -LiteralPath (Join-Path $destination 'payload-install-complete.txt')
             $exit = Invoke-Fixture (Join-Path $destination $uninstallerName) ("/S _?=$destination")
             if ($exit -ne 0) { throw "$edition generated uninstaller failed with exit $exit." }
@@ -292,6 +332,7 @@ include("$repoCmake/cmake/SnowShotMiniPackage.cmake")
         New-VariantConfig $badConfig $base $stage $output "$name-bad-hash" $key $badDefinitions
         Invoke-CheckedTool cpack @('--config', $badConfig, '-G', 'NSIS', '-C', 'Release') `
             (Join-Path $caseRoot 'cpack-bad-hash.log')
+        $null = Assert-FixtureRegistry $output $key
         $failedDestination = Join-Path $caseRoot 'failed installation'
         $exit = Invoke-Fixture (Join-Path $output "$name-bad-hash.exe") ("/S /D=$failedDestination")
         if ($exit -ne 14) { throw "Extraction integrity failure must exit14; received $exit." }
@@ -328,8 +369,8 @@ include("$repoCmake/cmake/SnowShotMiniPackage.cmake")
         }
     }
     $vendor = "HKCU:\Software\$identity"
-    if ((Test-Path -LiteralPath $vendor) -and @(Get-ChildItem -LiteralPath $vendor).Count -eq 0) {
-        Remove-Item -LiteralPath $vendor
+    if ($identity -cmatch '^SnowShotPayloadTest-[a-f0-9]{32}$' -and (Test-Path -LiteralPath $vendor)) {
+        Remove-Item -LiteralPath $vendor -Recurse -Force
     }
     Write-Output "Installer payload test artifacts: $testRoot"
 }

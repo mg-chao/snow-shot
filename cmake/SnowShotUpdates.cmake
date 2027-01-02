@@ -2,10 +2,20 @@ if(NOT APPLE AND NOT SNOW_SHOT_DISTRIBUTION_CHANNEL STREQUAL "store")
     # Full and Mini build the same pinned updater with different Cargo features.
     set(_snow_shot_updater_manifest_dir
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/snow-shot-updater")
-    if(NOT EXISTS "${_snow_shot_updater_manifest_dir}/Cargo.toml")
+    set(_layout_path "${_snow_shot_updater_manifest_dir}/resources/installation-layout.json")
+    if(NOT EXISTS "${_snow_shot_updater_manifest_dir}/Cargo.toml" OR NOT EXISTS "${_layout_path}")
         message(FATAL_ERROR
-            "Initialize Snow Updater with git submodule update --init --recursive -- snow_shot/rust/snow-shot-updater")
+            "The Snow Updater submodule is missing or out of date. Run "
+            "git submodule update --init --recursive -- snow_shot/rust/snow-shot-updater")
     endif()
+    # Use the updater's own layout for the desktop no-journal fast path.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_layout_path}")
+    file(READ "${_layout_path}" _layout)
+    foreach(_key IN ITEMS full mini journal)
+        string(JSON _update_${_key} GET "${_layout}" ${_key})
+    endforeach()
+    configure_file(src/update/installationlayout.h.in
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/installationlayout.h" @ONLY)
     set(_snow_shot_updater_environment
         ${SNOW_UPDATER_CRASH_ENVIRONMENT}
         "SNOW_SHOT_UPDATE_KEYS_PATH=${_snow_shot_updater_manifest_dir}/resources/update-trusted-keys.json"
@@ -54,6 +64,7 @@ add_library(snow_shot_updates STATIC
     # This file is an extraction-only inventory for stable translated Rust error messages.
     src/update/updateerrors.cpp)
 target_include_directories(snow_shot_updates PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(snow_shot_updates PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(snow_shot_updates PUBLIC Qt6::Core)
 target_link_libraries(snow_shot_updates PRIVATE snow_shot_distribution)
 if(APPLE)
@@ -121,6 +132,7 @@ if(SNOW_SHOT_BUILD_UPDATE_TESTS)
         set_tests_properties(snow-shot-macos-update-tests PROPERTIES LABELS "unit" TIMEOUT 30)
         add_executable(snow-shot-update-adapter-tests tests/update_adapter_tests.cpp)
         add_executable(snow-shot-startup-update-tests tests/startup_update_tests.cpp
+            src/app/startuplaunch.cpp src/app/shelllaunchcoordinator.cpp src/app/screencliplaunch.cpp
             src/app/singleinstancecoordinator.cpp
             include/snow_shot/app/singleinstancecoordinator.h)
         target_link_libraries(snow-shot-startup-update-tests PRIVATE

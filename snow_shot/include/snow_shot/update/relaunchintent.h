@@ -6,6 +6,21 @@
 
 namespace snow_shot::update {
 
+inline constexpr auto kSkipStartupUpdate = "--skip-startup-update";
+
+// Use the same representation for prospective capacity checks and committed handoffs.
+[[nodiscard]] inline QStringList startupUpdateShellArguments(bool foregroundRequested,
+                                                             const QStringList& fileArguments) {
+    QStringList arguments;
+    if (foregroundRequested)
+        arguments.append(QStringLiteral("--show-main-window"));
+    else if (fileArguments.isEmpty())
+        arguments.append(QStringLiteral("--autostart"));
+    arguments.append(fileArguments);
+    arguments.append(QString::fromLatin1(kSkipStartupUpdate));
+    return arguments;
+}
+
 // Shared with protocol.rs. Count compact UTF-8 JSON, including escaping, rather than
 // paths or characters. The remaining frame capacity belongs to the protocol envelope.
 inline constexpr qsizetype kMaximumRelaunchArgumentsBytes = 24 * 1024;

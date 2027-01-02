@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTCONTROLLER_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCONTROLLER_H
 
+#include "snow_shot/presentation/firstpresentation.h"
 #include <QObject>
 #include <QImage>
 #include <QJsonObject>
@@ -90,6 +91,11 @@ class ScreenshotController : public QObject {
     ~ScreenshotController() override;
     void pinSelectedFilesToScreen(snow_shot::platform::SelectedFileTarget target);
     [[nodiscard]] bool captureAvailable() const;
+    [[nodiscard]] bool recordingOpen() const;
+    [[nodiscard]] bool captureIdle() const;
+    enum class InteractiveCapture { Screenshot, Recording };
+    void requestInteractiveCapture(InteractiveCapture kind,
+                                   snow_shot::presentation::FirstPresentation completion = {});
     // Runs on the GUI thread and returns an optional wait for this capture's worker.
     void setPrepareCaptureAcquisition(std::function<std::function<void()>()> prepare);
     void setCaptureSuspended(bool suspended);
@@ -167,13 +173,11 @@ class ScreenshotController : public QObject {
     void showPinnedRecords(const QStringList& ids);
     void destroyPinnedRecords(const QVector<QString>& ids);
     void restoreActivePinnedGroupWindows();
-    void startCapture();
     void startDelayedCapture(int delaySeconds);
     void captureAndPinSelection();
     void captureAndRecognizeText();
     void captureAndTranslateText();
     void captureAndCopySelection();
-    void captureAndStartScreenRecording();
     void startOrStopScreenRecordingAndCopy();
     void openScreenRecordingFolder();
     void editHistoryRecord(const QString& recordId);
@@ -202,6 +206,7 @@ class ScreenshotController : public QObject {
     void accessibilityPermissionRequested();
     void translationPageRequested(const QString& text);
     void captureAvailabilityChanged(bool available);
+    void captureIdleAvailable();
     void globalMouseSampleRequested(quint64 gestureId, bool includeTerminal);
     void globalMouseCaptureEnded(quint64 gestureId);
     void mcpCapturePresented();

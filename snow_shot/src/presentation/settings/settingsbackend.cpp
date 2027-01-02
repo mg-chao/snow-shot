@@ -51,6 +51,10 @@
 #include <QTimer>
 #include <QtConcurrentRun>
 #include <QUrl>
+#ifdef Q_OS_WIN
+#include "snow_shot/platform/windows/screenclipregistration.h"
+#include <QDesktopServices>
+#endif
 #include <QUuid>
 
 #include <algorithm>
@@ -2455,6 +2459,12 @@ bool BuiltInSettingsBackend::applyGlobalMouseCombination(
 SettingsActionState BuiltInSettingsBackend::actionState(SettingsActionBinding binding) const {
     const storage::StorageStatus status = storage::ApplicationStorage::instance().status();
     switch (binding) {
+    case SettingsActionBinding::OpenDefaultApps:
+#ifdef Q_OS_WIN
+        return {true, false};
+#else
+        return {false, false};
+#endif
     case SettingsActionBinding::RestartAsAdministrator: {
         const auto state = platform::windows::administratorPresentation(
             platform::windows::administratorState(), storage::SystemSettings().autoStartAtBoot(),
@@ -2493,6 +2503,25 @@ SettingsActionState BuiltInSettingsBackend::actionState(SettingsActionBinding bi
 bool BuiltInSettingsBackend::triggerAction(SettingsActionBinding binding, const QString& filePath,
                                            bool includeToolbarStyles) {
     switch (binding) {
+    case SettingsActionBinding::OpenDefaultApps: {
+#ifdef Q_OS_WIN
+        const auto result = platform::windows::prepareScreenClipSettings();
+        if (!result.registration.ok()) {
+            emit operationMessage(
+                QCoreApplication::translate("SettingsCatalog",
+                                            "Could not register Snow Shot in Windows Default apps"),
+                false);
+        }
+        if (QDesktopServices::openUrl(result.page) ||
+            QDesktopServices::openUrl(QUrl(QStringLiteral("ms-settings:defaultapps"))))
+            return result.registration.ok();
+        emit operationMessage(
+            QCoreApplication::translate("SettingsCatalog",
+                                        "Could not open Windows Default apps settings"),
+            false);
+#endif
+        return false;
+    }
     case SettingsActionBinding::RestartAsAdministrator: {
         emit synchronized();
         const auto result = platform::windows::restartAsAdministrator(

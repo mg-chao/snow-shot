@@ -1,3 +1,4 @@
+#include "nsisstack.h"
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
@@ -23,20 +24,6 @@ struct PickerOptions {
     std::wstring title;
     int stringCapacity;
 };
-
-// Unicode NSIS plug-in stack entries are allocated with GlobalAlloc.
-struct NsisStackEntry {
-    NsisStackEntry* next;
-    wchar_t text[1];
-};
-
-std::wstring popString(NsisStackEntry*& top) {
-    auto* entry = top;
-    top = entry->next;
-    std::wstring value(entry->text);
-    GlobalFree(entry);
-    return value;
-}
 
 void setInitialFolder(IFileDialog& dialog, const wchar_t* currentPath) {
     ComPtr<IShellItem> folder;
